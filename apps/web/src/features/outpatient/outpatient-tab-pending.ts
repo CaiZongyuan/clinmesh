@@ -131,7 +131,9 @@ function resolveMedicationName(
   if (catalogItemId !== undefined) {
     const fromCatalog = ctx.catalog?.medications.find(item => item.id === catalogItemId)
     if (fromCatalog !== undefined) return ctx.zh ? fromCatalog.nameZh : fromCatalog.nameEn ?? fromCatalog.nameZh
-    const fromRx = ctx.detail.medicationConclusion?.prescription?.items.find(item => item.catalogItemId === catalogItemId)
+    const fromRx = ctx.detail.medicationConclusion?.prescriptions
+      ?.flatMap(rx => rx.items)
+      .find(item => item.catalogItemId === catalogItemId)
     if (fromRx !== undefined) return fromRx.display
   }
   return stringProp(rawValue, 'display') ?? stringProp(rawValue, 'name')

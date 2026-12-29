@@ -171,6 +171,9 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           readOutpatientPrescriptionDraftItems(scope, caseId) {
             return pharmacyPeerRef?.readOutpatientPrescriptionDraftItems(scope, caseId) ?? []
           },
+          readActiveOutpatientPrescriptionItems(scope, caseId) {
+            return pharmacyPeerRef?.readActiveOutpatientPrescriptionItems?.(scope, caseId) ?? []
+          },
           readLocalPrescriptionMetaByMedicationRequestId(scope) {
             return pharmacyPeerRef?.readLocalPrescriptionMetaByMedicationRequestId(scope) ?? new Map()
           },

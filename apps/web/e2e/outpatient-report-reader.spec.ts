@@ -6,19 +6,19 @@ import { test, expect } from './fixtures.ts'
 import { startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { openOutpatientReportReaderWorkspace, makeNextOutpatientStudyUnavailable, prepareOutpatientReportReader, runOutpatientReportReaderJourney } from './outpatient-report-reader.journey.ts'
 
-test('门诊医生从真实三份签发报告进入同一连续阅读窗口，从第一份开始并仅记录已打开报告的查看', async ({ page, webRoot }) => {
+test('门诊医生在检验页行内抽屉展开第一份签发报告，仅记录已展开报告的查看而不弹出弹窗', async ({ page, webRoot }) => {
   const app = await startInvestigationBillingServer(webRoot, true, { includeCbc: true })
   try {
     const subject = await prepareOutpatientReportReader(page, app)
-    await page.getByRole('button', { name: /^阅读：/ }).first().click()
-    const dialog = page.getByRole('dialog', { name: '本次报告', exact: true })
-    await expect(dialog).toBeVisible()
-    const reportButtons = dialog.getByRole('button', { name: /^打开报告：/ })
-    await expect(reportButtons).toHaveCount(3)
-    // 从排序后的第一份开始阅读并记录查看，其余未打开的两份保持「未查看」。
-    await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toBeVisible()
-    await expect(reportButtons.filter({ hasText: '已查看待复核' })).toHaveCount(1)
-    await expect(reportButtons.filter({ hasText: '待查看' })).toHaveCount(2)
+    const reportsRegion = page.getByRole('region', { name: /^报告 3 份/ })
+    await reportsRegion.getByRole('button', { name: /^阅读：/ }).first().click()
+    await expect(page.getByRole('dialog', { name: '本次报告', exact: true })).toHaveCount(0)
+    const rows = reportsRegion.getByRole('listitem')
+    await expect(rows).toHaveCount(3)
+    // 从排序后的第一份开始行内展开并记录查看，其余未展开的两份保持「待查看」。
+    await expect(reportsRegion.getByRole('article', { name: '当前报告全文', exact: true })).toHaveCount(1)
+    await expect(rows.filter({ hasText: '已查看待复核' })).toHaveCount(1)
+    await expect(rows.filter({ hasText: '待查看' })).toHaveCount(2)
     expect(subject.reports).toHaveLength(3)
   } finally { await app.close() }
 })
@@ -53,15 +53,14 @@ test('门诊连续阅读可重读暂不可用的影像，成功显示前不记�
     const subject = await prepareOutpatientReportReader(page, app, { mixed: true })
     const report = subject.reports.find(item => item.kind === 'imaging')!
     await makeNextOutpatientStudyUnavailable(page)
-    await page.getByRole('button', { name: /^阅读：/ }).first().click()
-    const dialog = page.getByRole('dialog', { name: '本次报告', exact: true })
-    const imagingButton = dialog.getByRole('button', { name: `打开报告：${report.name}`, exact: true })
-    await imagingButton.click()
-    await expect(dialog.getByRole('button', { name: '重新读取影像或切片', exact: true })).toBeVisible()
-    await expect(imagingButton).toContainText('待查看')
+    const reportsRegion = page.getByRole('region', { name: /^报告 3 份/ })
+    const imagingRow = reportsRegion.getByRole('listitem').filter({ hasText: report.name })
+    await imagingRow.getByRole('button', { name: `阅读：${report.name}`, exact: true }).click()
+    await expect(imagingRow.getByRole('button', { name: '重新读取影像或切片', exact: true })).toBeVisible()
+    await expect(imagingRow).toContainText('待查看')
     expect(viewWrites.some(item => item.reportId === report.diagnosticReportId)).toBe(false)
-    await dialog.getByRole('button', { name: '重新读取影像或切片', exact: true }).click()
-    await expect(imagingButton).toContainText('已查看待复核')
+    await imagingRow.getByRole('button', { name: '重新读取影像或切片', exact: true }).click()
+    await expect(imagingRow).toContainText('已查看待复核')
     await expect.poll(() => viewWrites.some(item => item.reportId === report.diagnosticReportId && item.version === report.version)).toBe(true)
     expect(ackWrites).toEqual([])
   } finally { await app.close() }
@@ -84,15 +83,14 @@ test('DR-08 完诊核对定位唯一未查看报告并随签署一并复核三�
       expectedVersions: { [`Encounter/${encounter.id}`]: encounter.versionId }, input: { expectedDraftVersion: 0 },
     })
     await openOutpatientReportReaderWorkspace(page, subject, async () => { await page.reload() })
+    const reportsRegion = page.getByRole('region', { name: /^报告 3 份/ })
     const reader = page.getByRole('dialog', { name: '本次报告' })
     const [first, second, last] = subject.reports
     if (!first || !second || !last) throw new Error('缺少本次报告')
-    await page.getByRole('button', { name: '阅读：' + first.name }).click()
-    const viewed = (name: string) => expect(reader.getByRole('button', { name: '打开报告：' + name })).toContainText('已查看待复核')
-    await viewed(first.name)
-    await reader.getByRole('button', { name: '打开报告：' + second.name }).click()
-    await viewed(second.name)
-    await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
+    await reportsRegion.getByRole('button', { name: '阅读：' + first.name }).click()
+    await expect(reportsRegion.getByRole('listitem').filter({ hasText: first.name })).toContainText('已查看待复核')
+    await reportsRegion.getByRole('button', { name: '阅读：' + second.name }).click()
+    await expect(reportsRegion.getByRole('listitem').filter({ hasText: second.name })).toContainText('已查看待复核')
     await expect(page.getByRole('region', { name: '报告 3 份 · 待查看 1' })).toBeVisible()
     const complete = page.getByRole('button', { name: /^完诊核对 / })
     await complete.click()
@@ -103,7 +101,7 @@ test('DR-08 完诊核对定位唯一未查看报告并随签署一并复核三�
     await expect(checks.getByRole('listitem').filter({ hasText: '报告' })).toContainText('1 份未查看')
     expect((await missing.boundingBox())!.x).toBeGreaterThan((await dialog.getByRole('button', { name: '返回', exact: true }).boundingBox())!.x)
     await missing.click()
-    await viewed(last.name)
+    await expect(reader.getByRole('button', { name: '打开报告：' + last.name })).toContainText('已查看待复核')
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     // 医生放弃自动整理的病历修订，只剩报告待复核。
     const subjectPath = 'clinical-changesets?subjectKind=outpatient&subjectId=' + caseId

@@ -102,7 +102,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await expect(summaryDialog).toHaveCount(0)
   await openWorkspaceTab(page, '处方')
   await expect(pending.getByText('1 味药不能开具', { exact: true })).toBeVisible()
-  expect((await readCase()).medicationConclusion?.prescription).toBeUndefined()
+  expect((await readCase()).medicationConclusion?.prescriptions ?? []).toHaveLength(0)
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   const before = await readCase()
   const savedDiagnosis = await page.request.put(`${browserApp.origin}/api/his/v1/encounters/${before.encounter.id}/diagnosis/draft`, {
@@ -159,10 +159,11 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await expect(signBar).toHaveCount(0)
   expect(signPosts).toHaveLength(2)
   const final = await readCase()
-  expect(final.medicationConclusion?.prescription?.items.map(item => item.catalogItemId)).toEqual(medications.map(item => item.id))
-  expect(final.medicationConclusion?.prescription?.items[0]?.doseText).toBe(revisedDose)
-  expect(final.medicationConclusion?.prescription?.items[1]?.doseText).toBe(medications[1]!.defaultDoseText)
-  expect(final.medicationConclusion?.prescription?.status).toBe('signed')
+  const finalPrescription = final.medicationConclusion!.prescriptions![0]!
+  expect(finalPrescription.items.map(item => item.catalogItemId)).toEqual(medications.map(item => item.id))
+  expect(finalPrescription.items[0]?.doseText).toBe(revisedDose)
+  expect(finalPrescription.items[1]?.doseText).toBe(medications[1]!.defaultDoseText)
+  expect(finalPrescription.status).toBe('signed')
   const records = page.getByRole('region', { name: '药品列表', exact: true })
   for (const medication of medications) await expect(records.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()
   await step('07 · 一张正式处方含两种药品且保留更新剂量；响应丢失后无重复开具')
@@ -170,7 +171,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   return {
     posts: signPosts.length,
     originalKey: signPosts[1]!.key,
-    prescription: final.medicationConclusion!.prescription!,
+    prescription: finalPrescription,
     pageErrors: errors,
   }
 }

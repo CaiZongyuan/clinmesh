@@ -352,7 +352,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
         alerts: [expect.objectContaining({ code: 'RENAL_CREATININE_MISSING' })],
       },
     })
-    expect((await fixture.read('doctor', `/api/his/v1/doctor/cases/${renalVisit.caseId}`, doctorCaseDetailSchema)).medicationConclusion?.prescription).toBeUndefined()
+    expect((await fixture.read('doctor', `/api/his/v1/doctor/cases/${renalVisit.caseId}`, doctorCaseDetailSchema)).medicationConclusion?.prescriptions ?? []).toHaveLength(0)
 
     const dapaMissingDraft = await saveOutpatientPrescriptionDraft(
       fixture, renalVisit.encounterId, afterDiag.encounter.versionId,
@@ -522,7 +522,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
         .get(scenario.workspaceId, scenario.epoch, renalVisit.patient.id),
     ).count
     expect(zeroOverridesCount).toBe(0)
-    expect((await fixture.read('doctor', `/api/his/v1/doctor/cases/${renalVisit.caseId}`, doctorCaseDetailSchema)).medicationConclusion?.prescription).toBeUndefined()
+    expect((await fixture.read('doctor', `/api/his/v1/doctor/cases/${renalVisit.caseId}`, doctorCaseDetailSchema)).medicationConclusion?.prescriptions ?? []).toHaveLength(0)
 
     // --- 2. Outpatient Prescription: viral URI + antibiotic Tier-2 alert -> atomic Clinical Override + receipt + Audit + Trace + replay ---
     const viralVisit = await createOutpatientVisit(fixture, {

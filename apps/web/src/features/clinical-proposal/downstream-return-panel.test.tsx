@@ -284,3 +284,66 @@ it('inpatient-order 关联空草稿不阻塞重签，仅含部分医生内容（
   fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
   expect(resubmit).not.toHaveBeenCalled()
 })
+
+it('多张处方裂变后仅退回 Rx-2 时展示处方号与同批序号，且修改后重签仅回填 Rx-2 药品', async () => {
+  const resubmit = vi.fn().mockResolvedValue(undefined)
+  const rx1Committed: ClinicalChangesetGroupView = {
+    ...returned,
+    groupId: 'rx-split-1',
+    createdSeq: 1,
+    downstreamStatus: null,
+    downstreamStatusSeq: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+    prescriptionMeta: {
+      prescriptionId: 'rx-id-1',
+      prescriptionNumber: 'CM-RX-20260824-0001',
+      category: 'western-or-patent',
+      batchId: 'batch-1',
+      batchSequence: 1,
+      batchTotal: 2,
+    },
+    payload: {
+      items: [{ rowId: 'rx-1', catalogItemId: 'med-a', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14, courseDays: 14 }],
+    },
+  }
+  const rx2Returned: ClinicalChangesetGroupView = {
+    ...returned,
+    groupId: 'rx-split-2',
+    createdSeq: 2,
+    downstreamStatus: 'returned',
+    downstreamStatusSeq: 1,
+    downstreamReason: '仅退回第 2 张处方',
+    prescriptionMeta: {
+      prescriptionId: 'rx-id-2',
+      prescriptionNumber: 'CM-RX-20260824-0002',
+      category: 'western-or-patent',
+      batchId: 'batch-1',
+      batchSequence: 2,
+      batchTotal: 2,
+    },
+    payload: {
+      items: [{ rowId: 'rx-6', catalogItemId: 'med-b', doseText: '0.5 mg', frequencyCode: 'PRN', routeCode: 'SL', quantity: 1, courseDays: 14 }],
+    },
+  }
+  render(
+    <DownstreamReturnPanel
+      changesetId="cs-multi"
+      groups={[rx1Committed, rx2Returned]}
+      locale="zh-CN"
+      onResubmit={resubmit}
+    />,
+  )
+  expect(screen.queryByText('CM-RX-20260824-0001')).toBeNull()
+  expect(screen.getByText('CM-RX-20260824-0002')).toBeTruthy()
+  expect(screen.queryByText('2/2')).toBeNull()
+  expect(screen.getByText('1 味药')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
+  await waitFor(() => expect(resubmit).toHaveBeenCalledWith(expect.objectContaining({
+    groupKind: 'prescription-sheet',
+    returnSource: { changesetId: 'cs-multi', groupId: 'rx-split-2', downstreamStatusSeq: 1 },
+    operations: [{ kind: 'set', fieldPath: 'prescription.items', value: rx2Returned.payload.items }],
+  })))
+})

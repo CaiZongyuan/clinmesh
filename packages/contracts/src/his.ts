@@ -822,31 +822,36 @@ export const prescriptionConflictReasonSchema = z.enum([
   'PRESCRIPTION_ENCOUNTER_NOT_ACTIVE',
   'PRESCRIPTION_NO_MEDICATION_RECORDED',
   'PRESCRIPTION_DRAFT_STALE',
-  'PRESCRIPTION_ALREADY_ISSUED',
   'PRESCRIPTION_ALLERGY_CONFLICT',
   'PRESCRIPTION_DIAGNOSIS_UNCONFIRMED',
   'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
   'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
   'PRESCRIPTION_ROUTE_NOT_ALLOWED',
   'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
-  'PRESCRIPTION_MIXED_CATALOG_SOURCES',
 ])
 export type PrescriptionConflictReason = z.infer<typeof prescriptionConflictReasonSchema>
 
+export const prescriptionCategorySchema = z.enum([
+  'western-or-patent',
+  'external',
+  'herbal-decoction',
+])
+export type PrescriptionCategory = z.infer<typeof prescriptionCategorySchema>
+
 /** `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED` 错误 `details`：全部适应证不符的药品目录项。 */
 export const prescriptionDiagnosisNotAllowedDetailsSchema = z.object({
-  medicationCatalogItemIds: z.array(z.string().min(1)).min(1).max(8),
+  medicationCatalogItemIds: z.array(z.string().min(1)).min(1).max(32),
 })
 
 export const prescriptionDraftContentSchema = z.object({
-  items: z.array(prescriptionDraftItemSchema).min(1).max(8),
+  items: z.array(prescriptionDraftItemSchema).min(1).max(32),
 }).strict()
 
 export const savePrescriptionDraftRequestSchema = z.object({
   expectedVersions: fhirExpectedVersionsSchema,
   input: z.object({
     expectedDraftVersion: z.number().int().nonnegative(),
-    items: z.array(prescriptionDraftItemSchema.omit({ referenceProduct: true })).min(1).max(8),
+    items: z.array(prescriptionDraftItemSchema.omit({ referenceProduct: true })).min(1).max(32),
   }).strict(),
 }).strict()
 
@@ -883,6 +888,10 @@ export const issuedPrescriptionSchema = z.object({
   authoredAt: z.iso.datetime({ offset: true }),
   authoredByName: z.string().min(1).optional(),
   authoredByPractitionerRoleId: z.string().min(1),
+  batchId: z.string().min(1).optional(),
+  batchSequence: z.number().int().positive().optional(),
+  batchTotal: z.number().int().positive().optional(),
+  category: prescriptionCategorySchema.optional(),
   id: z.string().min(1),
   items: z.array(issuedPrescriptionItemSchema).min(1).max(8),
   number: z.string().min(1),
@@ -905,7 +914,7 @@ export const issuePrescriptionRequestSchema = z.object({
 
 export const issuePrescriptionResponseSchema = commandResponseSchema(z.object({
   draftVersion: z.number().int().positive(),
-  prescription: issuedPrescriptionSchema,
+  prescriptions: z.array(issuedPrescriptionSchema).min(1),
 }).strict())
 
 export const noMedicationConclusionWithdrawalSchema = z.object({
@@ -991,7 +1000,7 @@ export const medicationConclusionStateSchema = z.object({
   draftVersion: z.number().int().positive(),
   noMedication: noMedicationConclusionSchema.optional(),
   noMedicationHistory: z.array(noMedicationConclusionSchema).optional(),
-  prescription: issuedPrescriptionSchema.optional(),
+  prescriptions: z.array(issuedPrescriptionSchema).optional(),
   prescriptionHistory: z.array(issuedPrescriptionSchema).optional(),
 }).strict()
 
@@ -1288,6 +1297,7 @@ export function outpatientReportStatus(
 }
 
 export const encounterCompletionPreviewSchema = z.object({
+  canConfirmNoMedication: z.boolean().optional(),
   reports: z.array(z.object({
     reportId: z.string().min(1), version: z.string().regex(/^[1-9]\d*$/),
     name: z.string().min(1), revision: z.number().int().positive(),
@@ -2435,7 +2445,7 @@ export const doctorCompletedCaseDetailSchema = z.object({
   medicationConclusion: z.object({
     noMedication: noMedicationConclusionSchema.optional(),
     noMedicationHistory: z.array(noMedicationConclusionSchema).optional(),
-    prescription: completedCasePrescriptionSchema.optional(),
+    prescriptions: z.array(completedCasePrescriptionSchema).optional(),
     prescriptionHistory: z.array(completedCasePrescriptionSchema).optional(),
   }).strict().optional(),
   patient: patientSummarySchema,
@@ -2457,6 +2467,7 @@ export const sameVisitReportViewSchema = z.object({
 export const sameVisitReportViewResponseSchema = commandResponseSchema(sameVisitReportViewSchema)
 
 export const doctorCaseDetailSchema = z.object({
+  requiresSameVisitReview: z.boolean().optional(),
   timeAdvances: z.array(z.object({
     calibration: z.boolean().optional(),
     minutes: z.number().int().positive(),
@@ -2830,6 +2841,9 @@ export const pharmacyQueueSchema = z.object({
       unitPriceFen: z.number().int().nonnegative(),
     })),
     patient: patientSummarySchema,
+    batchId: z.string().min(1).optional(),
+    batchSequence: z.number().int().positive().optional(),
+    batchTotal: z.number().int().positive().optional(),
     prescriptionId: z.string().min(1),
     prescriptionNumber: z.string().min(1),
     prescriptionStatus: z.string().min(1),

@@ -276,6 +276,8 @@ export interface CommandInvocation<Input, Data> {
   input: Input
   /** 仅用于重放升级前以旧请求哈希写入的已提交回执（新写入始终记录当前 `commandRequestHash`）。 */
   legacyRequestHashes?: readonly string[]
+  /** 仅用于将升级前持久回执的 `data` 归一化为当前 `dataSchema`（不修改原库回执记录）。 */
+  normalizeReplayData?: (rawData: unknown) => unknown
   mapExpectedVersionConflict?: (error: ExpectedVersionConflictError) => Error
   operation: string
   /** 调用方自行管理外层 SQLite 事务时传入的后置动作暂存句柄；经 `SqliteUnitOfWork`/`CommandExecutor.runInTransaction` 时自动管理。 */
@@ -1259,7 +1261,7 @@ export class CommandExecutor {
   replayIfExists<Input, Data>(
     invocation: Pick<
       CommandInvocation<Input, Data>,
-      'context' | 'dataSchema' | 'expectedVersions' | 'idempotencyKey' | 'idempotencyScope' | 'input' | 'legacyRequestHashes' | 'operation' | 'replay'
+      'context' | 'dataSchema' | 'expectedVersions' | 'idempotencyKey' | 'idempotencyScope' | 'input' | 'legacyRequestHashes' | 'normalizeReplayData' | 'operation' | 'replay'
     >,
   ): CommandResponse<Data> | null {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
@@ -1320,9 +1322,11 @@ export class CommandExecutor {
       if (invocation.replay === 'reject') {
         throw new CommandConflictError('The one-time command result cannot be replayed')
       }
-      return storedCommandResponseSchema.extend({
-        data: invocation.dataSchema,
-      }).parse(JSON.parse(existing.response_json))
+      return this.#parseStoredResponse(
+        existing.response_json,
+        invocation.dataSchema,
+        invocation.normalizeReplayData,
+      )
     }
 
     if (isNested) {
@@ -1338,6 +1342,21 @@ export class CommandExecutor {
       if (this.#database.driver.inTransaction) this.#database.driver.exec('ROLLBACK')
       this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
       throw error
+    }
+  }
+
+  #parseStoredResponse<Data>(
+    rawResponseJson: string,
+    dataSchema: z.ZodType<Data>,
+    normalizeReplayData?: (rawData: unknown) => unknown,
+  ): CommandResponse<Data> {
+    const envelope = storedCommandResponseSchema.parse(JSON.parse(rawResponseJson) as unknown)
+    const normalizedData = normalizeReplayData === undefined
+      ? envelope.data
+      : normalizeReplayData(envelope.data)
+    return {
+      ...envelope,
+      data: dataSchema.parse(normalizedData),
     }
   }
 
@@ -1618,9 +1637,11 @@ export class CommandExecutor {
             throw new CommandConflictError('The one-time command result cannot be replayed')
           }
           invocation.beforeReplay?.()
-          const response = storedCommandResponseSchema.extend({
-            data: invocation.dataSchema,
-          }).parse(JSON.parse(existing.response_json))
+          const response = this.#parseStoredResponse(
+            existing.response_json,
+            invocation.dataSchema,
+            invocation.normalizeReplayData,
+          )
           if (savepointName !== undefined) {
             this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
             savepointOpen = false

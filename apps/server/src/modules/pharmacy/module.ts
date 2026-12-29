@@ -274,8 +274,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         assertNoLegacyPrescriptionOwner(actor, caseId) {
           requireOutpatientPeer('assertNoLegacyPrescriptionOwner').assertNoLegacyPrescriptionOwner(actor, caseId)
         },
-        assertOutpatientOrderPrerequisites(actor, caseId) {
-          outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId)
+        assertOutpatientOrderPrerequisites(actor, caseId, purpose = 'prescription') {
+          outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId, purpose)
         },
         requireDoctorCase(actor, caseId) {
           requireOutpatientPeer('requireDoctorCase').requireDoctorCase(actor, caseId)
@@ -285,6 +285,17 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         },
         readCaseById(scope, caseId) {
           return outpatientPeer?.readCaseById(scope, caseId)
+        },
+        readCasesByIds(scope, caseIds) {
+          if (outpatientPeer?.readCasesByIds !== undefined) {
+            return outpatientPeer.readCasesByIds(scope, caseIds)
+          }
+          const map = new Map<string, ReturnType<NonNullable<typeof outpatientPeer>['readCaseById']> & object>()
+          for (const id of caseIds) {
+            const row = outpatientPeer?.readCaseById(scope, id)
+            if (row !== undefined) map.set(id, row)
+          }
+          return map
         },
         listPharmacyQueueCases(scope, input) {
           if (outpatientPeer === undefined) return { total: 0, rows: [] }
@@ -300,6 +311,13 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         markCaseCompletedIfAwaitingDispense(scope, caseId, updatedAt) {
           requireOutpatientPeer('markCaseCompletedIfAwaitingDispense')
             .markCaseCompletedIfAwaitingDispense(scope, caseId, updatedAt)
+        },
+        reconcileCaseStatusAfterPrescriptionChange(actor, caseId, updatedAt) {
+          if (outpatientPeer?.reconcileCaseStatusAfterPrescriptionChange !== undefined) {
+            outpatientPeer.reconcileCaseStatusAfterPrescriptionChange(actor, caseId, updatedAt)
+          } else {
+            outpatientPeer?.markCaseCompletedIfAwaitingDispense(actor, caseId, updatedAt)
+          }
         },
         confirmedDiagnoses(actor, caseId) {
           return outpatientPeer?.confirmedDiagnoses(actor, caseId)
@@ -511,6 +529,9 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         {
           readOutpatientPrescriptionDraftItems: (scope, caseId) => (
             repository.readOutpatientPrescriptionDraftItems(scope, caseId)
+          ),
+          readActiveOutpatientPrescriptionItems: (scope, caseId) => (
+            repository.readActiveOutpatientPrescriptionItems(scope, caseId)
           ),
           readLocalPrescriptionMetaByMedicationRequestId: (scope) => (
             repository.readLocalPrescriptionMetaByMedicationRequestId(scope)

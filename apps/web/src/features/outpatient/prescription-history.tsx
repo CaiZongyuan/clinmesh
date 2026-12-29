@@ -9,8 +9,8 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { resolveMedicationDisplayMeta } from './medication-display.ts'
 
 type PrescriptionHistoryRecord = NonNullable<
-  NonNullable<DoctorCaseDetail['medicationConclusion']>['prescription']
->
+  NonNullable<DoctorCaseDetail['medicationConclusion']>['prescriptions']
+>[number]
 
 type NoMedicationHistoryRecord = NonNullable<
   NonNullable<DoctorCaseDetail['medicationConclusion']>['noMedication']
@@ -58,6 +58,7 @@ function summarizePrescriptionItems(
 export function PrescriptionHistory({
   activeNoMedicationId,
   activePrescriptionId,
+  activePrescriptionIds,
   catalogById,
   locale,
   noMedications = [],
@@ -67,6 +68,7 @@ export function PrescriptionHistory({
 }: {
   activeNoMedicationId?: string | undefined
   activePrescriptionId?: string | undefined
+  activePrescriptionIds?: ReadonlySet<string> | undefined
   catalogById: ReadonlyMap<string, ClinicalCatalog['medications'][number]>
   locale: WorkspaceLocale
   noMedications?: readonly NoMedicationHistoryRecord[] | undefined
@@ -85,8 +87,8 @@ export function PrescriptionHistory({
     })
     .map((record, index): UnifiedHistoryEntry => ({
       authoredAt: record.authoredAt,
-      isCurrent: activePrescriptionId !== undefined
-        && record.id === activePrescriptionId
+      isCurrent: ((activePrescriptionIds !== undefined && activePrescriptionIds.has(record.id))
+        || (activePrescriptionId !== undefined && record.id === activePrescriptionId))
         && record.status !== 'withdrawn'
         && record.status !== 'returned',
       key: `prescription:${record.id}`,
@@ -174,6 +176,9 @@ export function PrescriptionHistory({
                       <Badge variant="outline">
                         {zh ? `第 ${sequenceNumber} 次开方` : `Prescription #${sequenceNumber}`}
                       </Badge>
+                      {record.category === 'external' ? (
+                        <Badge variant="outline">{zh ? '外延' : 'External'}</Badge>
+                      ) : null}
                       {isCurrent
                         ? <Badge variant="secondary">{zh ? '当前生效' : 'Current'}</Badge>
                         : isWithdrawn

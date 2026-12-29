@@ -3,6 +3,7 @@ import type {
   DoctorCompletedCaseDetail,
   DoctorCompletedCaseTimelineEvent,
 } from '@clinmesh/contracts/his'
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
@@ -511,7 +512,7 @@ function describeEvent(
     case 'prescription-issued': {
       const { allPrescriptions } = resolveCompletedMedicationHistory(detail.medicationConclusion)
       const prescription = allPrescriptions.find(item => `Prescription/${item.id}` === event.reference)
-        ?? detail.medicationConclusion?.prescription
+        ?? detail.medicationConclusion?.prescriptions?.[0]
       if (prescription === undefined) return { detailLines: [], tone: 'success' }
       const names = prescription.items.slice(0, 3).map(item => item.display)
       const summary = prescription.items.length > 3
@@ -528,7 +529,7 @@ function describeEvent(
       const prescription = allPrescriptions.find(
         item => (item.withdrawal !== undefined && `PrescriptionWithdrawal/${item.withdrawal.id}` === event.reference)
           || event.relatedReferences.includes(`Prescription/${item.id}`),
-      ) ?? detail.medicationConclusion?.prescription
+      ) ?? detail.medicationConclusion?.prescriptions?.[0]
       return {
         badge: prescription === undefined ? undefined : { label: prescription.number, variant: 'outline' },
         detailLines: [],
@@ -567,10 +568,12 @@ function describeEvent(
       if (activeInvestigations > 0) {
         parts.push(zh ? `有效检查／检验 ${activeInvestigations} 项` : `${activeInvestigations} active investigation(s)`)
       }
-      if (detail.medicationConclusion?.prescription !== undefined && detail.medicationConclusion.prescription.withdrawal === undefined) {
+      const activePrescriptions = (detail.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+      if (activePrescriptions.length > 0) {
+        const totalItems = activePrescriptions.reduce((sum, rx) => sum + rx.items.length, 0)
         parts.push(zh
-          ? `处方 ${detail.medicationConclusion.prescription.items.length} 种药品`
-          : `${detail.medicationConclusion.prescription.items.length} prescribed medication(s)`)
+          ? `处方 ${totalItems} 种药品`
+          : `${totalItems} prescribed medication(s)`)
       } else if (detail.medicationConclusion?.noMedication !== undefined) {
         parts.push(zh ? '无需用药' : 'No medication')
       }

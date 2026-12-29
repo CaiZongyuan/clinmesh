@@ -1055,7 +1055,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       }),
       'encounter.prescription.issue',
       issuePrescriptionResponseSchema,
-    ).data.prescription
+    ).data.prescriptions[0]!
     const completionPreview = cliData(
       await execute(doctorToken, [
         'encounter', 'completion', 'preview', '--encounter-id', doctorItem.encounterId,

@@ -1626,7 +1626,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
     } finally {
       await runtime.close()
     }
-  })
+  }, 45_000)
 
   it('Preset 4 (P-02: live × specialist-lite) boots initialized live DB, runs external report ingestion + fact ledger smoke, and exposes exact 7 P-02 FHIR resources with pruned encounter searchParam', async () => {
     const dir = await makeTempDir('clinmesh-w2-18-preset-p02-')

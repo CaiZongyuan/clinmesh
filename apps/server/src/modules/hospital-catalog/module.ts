@@ -23,7 +23,10 @@ import { syncDefaultDisplayNames } from './domain/display-name-sync.ts'
 import { syntheticNhsaMedicationProductSnapshot } from './domain/medication-product-snapshot.ts'
 import { createHospitalCatalogRouter } from './http/routes.ts'
 import { ConceptMappingRepository } from './infra/concept-mapping-repository.ts'
-import { HospitalCatalogRepository } from './infra/hospital-catalog-repository.ts'
+import {
+  HospitalCatalogRepository,
+  toDiagnosisCatalogSeedEntry,
+} from './infra/hospital-catalog-repository.ts'
 import { SqliteReferenceProvider } from './infra/sqlite-reference-provider.ts'
 import {
   HOSPITAL_CATALOG_REPOSITORY_PORT,
@@ -277,8 +280,20 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
             const { workspaceId, epoch } = current
             if (clockState.hasEpochState(workspaceId, epoch)) {
               const bootstrapAccounts = identity.listBootstrapAccounts?.() ?? []
+              const existingBaseline = hospitalPackService.createBaselineForEpoch(
+                workspaceId,
+                epoch,
+                syntheticNhsaMedicationProductSnapshot,
+                syntheticNhcMedicalServiceSnapshot,
+                syntheticWstValueSetSnapshot,
+              )
               database.driver.transaction(() => {
                 syncDefaultDisplayNames(fhir, { workspaceId, epoch }, bootstrapAccounts)
+                catalogRepository.insertDiagnosisCatalogIfAbsent(
+                  workspaceId,
+                  epoch,
+                  existingBaseline.catalog.diagnoses.map(toDiagnosisCatalogSeedEntry),
+                )
               }).immediate()
               continue
             }

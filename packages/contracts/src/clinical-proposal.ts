@@ -931,6 +931,25 @@ export const changesetSignPreviewIssueSchema = z.object({
 }).strict()
 export type ChangesetSignPreviewIssue = z.infer<typeof changesetSignPreviewIssueSchema>
 
+export const prescriptionSplitPreviewBucketSchema = z.object({
+  category: z.enum(['western-or-patent', 'external']),
+  batchSequence: z.number().int().positive(),
+  batchTotal: z.number().int().positive(),
+  itemCount: z.number().int().positive(),
+  rowIds: z.array(changesetRowIdSchema).min(1),
+  catalogItemIds: z.array(z.string().min(1)).min(1),
+}).strict()
+export type PrescriptionSplitPreviewBucket = z.infer<typeof prescriptionSplitPreviewBucketSchema>
+
+export const prescriptionSplitPreviewSchema = z.object({
+  totalItemCount: z.number().int().positive(),
+  prescriptionCount: z.number().int().positive(),
+  localPrescriptionCount: z.number().int().nonnegative(),
+  externalPrescriptionCount: z.number().int().nonnegative(),
+  buckets: z.array(prescriptionSplitPreviewBucketSchema).min(1),
+}).strict()
+export type PrescriptionSplitPreview = z.infer<typeof prescriptionSplitPreviewSchema>
+
 export const changesetSignPreviewGroupResultSchema = z.object({
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
@@ -944,6 +963,7 @@ export const changesetSignPreviewGroupResultSchema = z.object({
   status: z.enum(['ready', 'warning', 'blocked', 'degraded']),
   issues: z.array(changesetSignPreviewIssueSchema),
   unadoptedAgentDraftCount: z.number().int().nonnegative(),
+  prescriptionSplit: prescriptionSplitPreviewSchema.optional(),
 }).strict()
 export type ChangesetSignPreviewGroupResult = z.infer<typeof changesetSignPreviewGroupResultSchema>
 
@@ -1045,9 +1065,20 @@ export type ClinicalNoteReportSummary = z.infer<typeof clinicalNoteReportSummary
 
 export { changesetFieldOriginSchema, type ChangesetFieldOrigin, changesetFieldOriginsMapSchema, type ChangesetFieldOriginsMap } from './clinical-document-origin.ts'
 
+export const committedPrescriptionMetaSchema = z.object({
+  prescriptionId: z.string().min(1),
+  prescriptionNumber: z.string().min(1),
+  category: z.enum(['western-or-patent', 'external']),
+  batchId: z.string().min(1).nullable().optional(),
+  batchSequence: z.number().int().positive().nullable().optional(),
+  batchTotal: z.number().int().positive().nullable().optional(),
+}).strict()
+export type CommittedPrescriptionMeta = z.infer<typeof committedPrescriptionMetaSchema>
+
 export const clinicalChangesetGroupViewSchema = z.object({
   reportSummary: clinicalNoteReportSummarySchema.optional(),
   fieldOrigins: changesetFieldOriginsMapSchema.optional(),
+  prescriptionMeta: committedPrescriptionMetaSchema.optional(),
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
   investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),

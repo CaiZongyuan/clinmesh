@@ -241,6 +241,7 @@ export class CdsService implements CdsPort {
       readonly caseId?: string | undefined
       readonly patientId?: string | undefined
       readonly diagnosisCodes?: readonly string[] | undefined
+      readonly activeMedications?: readonly QualityMedication[] | undefined
       readonly medications: readonly QualityMedicationCandidate[]
     },
   ): ClinicalQualityCheck {
@@ -255,6 +256,10 @@ export class CdsService implements CdsPort {
     },
   ): ClinicalQualityCheck {
     return this.#clinicalQuality.outpatientCompletion(context, input)
+  }
+
+  hasUndismissedHighRiskBlockingPrompts(context: ActorContext, caseId: string): boolean {
+    return this.#promptCards?.hasUndismissedHighRiskBlockingOutpatientPrompts(context, caseId) ?? false
   }
 
   evaluateInpatientOrderQuality(

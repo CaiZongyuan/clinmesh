@@ -3,6 +3,7 @@ import type {
   ClinicalDocumentContent,
   DoctorCompletedCaseDetail,
 } from '@clinmesh/contracts/his'
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export type CompletedDocumentFieldKey = keyof ClinicalDocumentContent
@@ -37,8 +38,8 @@ export type CompletedLaboratoryRequest = DoctorCompletedCaseDetail['laboratoryRe
 export type CompletedLaboratoryReport = NonNullable<CompletedLaboratoryRequest['report']>
 export type CompletedLaboratoryResult = CompletedLaboratoryReport['results'][number]
 export type CompletedPrescriptionRecord = NonNullable<
-  NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescription']
->
+  NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescriptions']
+>[number]
 export type CompletedNoMedicationRecord = NonNullable<
   NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['noMedication']
 >
@@ -61,11 +62,32 @@ export type CompletedMedicationRevision =
       versionNumber: number
     }
 
+export type CompletedMedicationCohort =
+  | {
+      readonly authoredAt: string
+      readonly batchId: string | undefined
+      readonly isCurrent: boolean
+      readonly key: string
+      readonly kind: 'prescription-batch'
+      readonly prescriptions: readonly CompletedPrescriptionRecord[]
+      readonly versionNumber: number
+    }
+  | {
+      readonly authoredAt: string
+      readonly isCurrent: boolean
+      readonly key: string
+      readonly kind: 'no-medication'
+      readonly record: CompletedNoMedicationRecord
+      readonly versionNumber: number
+    }
+
 export interface CompletedMedicationHistorySummary {
   readonly activeNoMedication: CompletedNoMedicationRecord | undefined
   readonly activePrescription: CompletedPrescriptionRecord | undefined
+  readonly activePrescriptions: CompletedPrescriptionRecord[]
   readonly allNoMedications: CompletedNoMedicationRecord[]
   readonly allPrescriptions: CompletedPrescriptionRecord[]
+  readonly cohorts: CompletedMedicationCohort[]
   readonly hasFullHistory: boolean
   readonly latestAuthoredAt: string | undefined
   readonly revisions: CompletedMedicationRevision[]
@@ -80,11 +102,11 @@ function parseSortableTime(value: string): number {
 export function resolveCompletedMedicationHistory(
   conclusion: DoctorCompletedCaseDetail['medicationConclusion'],
 ): CompletedMedicationHistorySummary {
-  const prescription = conclusion?.prescription
+  const prescriptions = conclusion?.prescriptions ?? []
   const noMedication = conclusion?.noMedication
   const allPrescriptions = [
     ...new Map(
-      [...(conclusion?.prescriptionHistory ?? []), ...(prescription === undefined ? [] : [prescription])]
+      [...(conclusion?.prescriptionHistory ?? []), ...prescriptions]
         .map(item => [item.id, item]),
     ).values(),
   ]
@@ -94,9 +116,9 @@ export function resolveCompletedMedicationHistory(
         .map(item => [item.id, item]),
     ).values(),
   ]
-  const activePrescription = prescription !== undefined && prescription.status !== 'withdrawn'
-    ? prescription
-    : undefined
+  const activePrescriptions = prescriptions.filter(isActiveOutpatientPrescription)
+  const activePrescription = activePrescriptions[0]
+  const activePrescriptionIds = new Set(activePrescriptions.map(item => item.id))
   const activeNoMedication = noMedication !== undefined && noMedication.withdrawal === undefined
     ? noMedication
     : undefined
@@ -107,7 +129,7 @@ export function resolveCompletedMedicationHistory(
   > = [
     ...allPrescriptions.map(record => ({
       authoredAt: record.authoredAt,
-      isCurrent: activePrescription !== undefined && record.id === activePrescription.id,
+      isCurrent: activePrescriptionIds.has(record.id),
       key: `prescription:${record.id}`,
       kind: 'prescription' as const,
       record,
@@ -133,10 +155,76 @@ export function resolveCompletedMedicationHistory(
     versionNumber: index + 1,
   }))
 
+  // 按 batchId（无 batchId 时退化为处方 id）归并同批并存处方，避免将同批拆方误算为替换版本。
+  const prescriptionBatches = new Map<string, CompletedPrescriptionRecord[]>()
+  for (const record of allPrescriptions) {
+    const batchKey = record.batchId ?? record.id
+    const bucket = prescriptionBatches.get(batchKey)
+    if (bucket !== undefined) bucket.push(record)
+    else prescriptionBatches.set(batchKey, [record])
+  }
+  const unsortedCohorts: Array<
+    | {
+        authoredAt: string
+        batchId: string | undefined
+        isCurrent: boolean
+        key: string
+        kind: 'prescription-batch'
+        prescriptions: CompletedPrescriptionRecord[]
+      }
+    | {
+        authoredAt: string
+        isCurrent: boolean
+        key: string
+        kind: 'no-medication'
+        record: CompletedNoMedicationRecord
+      }
+  > = [
+    ...[...prescriptionBatches.entries()].map(([batchKey, batchRecords]) => {
+      const orderedRecords = [...batchRecords].toSorted((left, right) => {
+        const seqDelta = (left.batchSequence ?? Number.MAX_SAFE_INTEGER) - (right.batchSequence ?? Number.MAX_SAFE_INTEGER)
+        if (seqDelta !== 0) return seqDelta
+        const timeDelta = parseSortableTime(left.authoredAt) - parseSortableTime(right.authoredAt)
+        return timeDelta !== 0 ? timeDelta : left.id.localeCompare(right.id)
+      })
+      const earliestAuthoredAt = orderedRecords.reduce(
+        (earliest, current) => (parseSortableTime(current.authoredAt) < parseSortableTime(earliest) ? current.authoredAt : earliest),
+        orderedRecords[0]!.authoredAt,
+      )
+      return {
+        authoredAt: earliestAuthoredAt,
+        batchId: orderedRecords[0]!.batchId,
+        isCurrent: orderedRecords.some(record => activePrescriptionIds.has(record.id)),
+        key: `prescription-batch:${batchKey}`,
+        kind: 'prescription-batch' as const,
+        prescriptions: orderedRecords,
+      }
+    }),
+    ...allNoMedications.map(record => ({
+      authoredAt: record.authoredAt,
+      isCurrent: activeNoMedication !== undefined && record.id === activeNoMedication.id,
+      key: `no-medication:${record.id}`,
+      kind: 'no-medication' as const,
+      record,
+    })),
+  ]
+  const sortedCohorts = unsortedCohorts.toSorted((left, right) => {
+    const delta = parseSortableTime(left.authoredAt) - parseSortableTime(right.authoredAt)
+    if (delta !== 0) return delta
+    if (left.isCurrent !== right.isCurrent) return left.isCurrent ? 1 : -1
+    return left.key.localeCompare(right.key)
+  })
+  const cohorts: CompletedMedicationCohort[] = sortedCohorts.map((entry, index) => ({
+    ...entry,
+    versionNumber: index + 1,
+  }))
+
   const withdrawnCount = allPrescriptions.filter(item => item.status === 'withdrawn').length
     + allNoMedications.filter(item => item.withdrawal !== undefined).length
-  const latestAuthoredAt = activePrescription?.authoredAt
-    ?? activeNoMedication?.authoredAt
+  const latestAuthoredAt = activePrescriptions.reduce<string | undefined>(
+    (latest, current) => (latest === undefined || parseSortableTime(current.authoredAt) > parseSortableTime(latest) ? current.authoredAt : latest),
+    undefined,
+  ) ?? activeNoMedication?.authoredAt
     ?? revisions.at(-1)?.authoredAt
   const hasFullHistory = conclusion?.prescriptionHistory !== undefined
     || conclusion?.noMedicationHistory !== undefined
@@ -144,8 +232,10 @@ export function resolveCompletedMedicationHistory(
   return {
     activeNoMedication,
     activePrescription,
+    activePrescriptions,
     allNoMedications,
     allPrescriptions,
+    cohorts,
     hasFullHistory,
     latestAuthoredAt,
     revisions,
@@ -471,9 +561,27 @@ export function computeCompletedCaseGovernanceMetrics(
   let medicationClosureLabel = zh ? '未记录用药结论' : 'No medication record'
   let medicationClosureTone: 'info' | 'secondary' | 'success' | 'warning' = 'secondary'
   const medicationSummary = resolveCompletedMedicationHistory(detail.medicationConclusion)
-  const prescription = detail.medicationConclusion?.prescription
-  const { activeNoMedication } = medicationSummary
-  if (prescription !== undefined) {
+  const { activeNoMedication, activePrescriptions } = medicationSummary
+  const prescription = activePrescriptions[0] ?? medicationSummary.allPrescriptions.at(-1)
+  if (activePrescriptions.length > 1) {
+    const localActive = activePrescriptions.filter(item => item.category !== 'external')
+    const allLocalDispensed = localActive.length > 0 && localActive.every(item => item.status === 'dispensed')
+    const anyDispensed = localActive.some(item => item.status === 'dispensed')
+    const allLocalPaidOrDispensed = localActive.length > 0 && localActive.every(item => item.status === 'paid' || item.status === 'dispensed')
+    if (allLocalDispensed) {
+      medicationClosureLabel = zh ? `共 ${activePrescriptions.length} 张处方 · 已发药` : `${activePrescriptions.length} Rx · Dispensed`
+      medicationClosureTone = 'success'
+    } else if (anyDispensed) {
+      medicationClosureLabel = zh ? `共 ${activePrescriptions.length} 张处方 · 部分已发药` : `${activePrescriptions.length} Rx · Partial dispense`
+      medicationClosureTone = 'info'
+    } else if (allLocalPaidOrDispensed) {
+      medicationClosureLabel = zh ? `共 ${activePrescriptions.length} 张处方 · 已收费` : `${activePrescriptions.length} Rx · Paid`
+      medicationClosureTone = 'info'
+    } else {
+      medicationClosureLabel = zh ? `共 ${activePrescriptions.length} 张处方 · 已签发` : `${activePrescriptions.length} Rx · Signed`
+      medicationClosureTone = 'info'
+    }
+  } else if (prescription !== undefined) {
     if (prescription.status === 'dispensed') {
       medicationClosureLabel = zh ? '处方已发药' : 'Dispensed'
       medicationClosureTone = 'success'

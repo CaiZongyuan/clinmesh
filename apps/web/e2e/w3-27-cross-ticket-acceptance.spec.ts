@@ -579,12 +579,16 @@ test('AC3：住院真实双页签同修订预演漂移拒绝旧摘要、清除�
     )).json())
     expect(clinicalAfterStale.orders).toEqual([])
 
-    // 再次预演含二甲双胍的双组后刷新页面 -> 仅恢复预演问题展示，绝不恢复确认弹窗或旧放行说明
+    // 再次预演含二甲双胍的双组后刷新页面 -> 仅恢复左下紧凑提示胶囊与浮层问题展示，绝不恢复确认弹窗或旧放行说明
     const freshReview = await reviewInpatientChangeset(page, 2)
     await expect(freshReview.summary.getByRole('textbox', { name: '临床放行说明', exact: true })).toHaveValue('')
     await page.reload()
     await page.getByRole('button', { name: `查看${patient.name}`, exact: true }).click()
-    await expect(page.getByRole('list', { name: '最近预演问题' })).toContainText('肌酐')
+    const blockerPill = page.locator('[data-changeset-blocker-pill="true"]')
+    await expect(blockerPill).toBeVisible()
+    await blockerPill.click()
+    await expect(page.locator('[data-changeset-group-selector="true"]')).toContainText('肌酐')
+    await page.keyboard.press('Escape')
     await expect(page.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
     await expect(page.getByLabel('临床放行说明', { exact: true })).toHaveCount(0)
   } finally {

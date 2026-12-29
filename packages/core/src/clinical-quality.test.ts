@@ -37,6 +37,10 @@ describe('clinical quality rules', () => {
     expect(classDuplicationFindings([aspirin, clopidogrel])).toEqual([])
     expect(classDuplicationFindings([ticagrelor], [clopidogrel])).toEqual([expect.objectContaining({ code: 'MEDICATION_CLASS_DUPLICATION', catalogItemId: 'medication-ticagrelor' })])
     expect(classDuplicationFindings([aspirin, aspirin])).toHaveLength(1)
+    // 门诊同品规跨处方补量放行药理互斥红线（改由黄牌提示与累计总量上限守卫），但单草稿内重复与不同品规互斥仍红线拦截
+    expect(classDuplicationFindings([clopidogrel], [clopidogrel], { allowSameCatalogIdWithActive: true })).toEqual([])
+    expect(classDuplicationFindings([ticagrelor], [clopidogrel], { allowSameCatalogIdWithActive: true })).toHaveLength(1)
+    expect(classDuplicationFindings([aspirin, aspirin], [], { allowSameCatalogIdWithActive: true })).toHaveLength(1)
   })
 
   it('blocks single-dose and daily-dose limit violations via shared medication safety limits', () => {

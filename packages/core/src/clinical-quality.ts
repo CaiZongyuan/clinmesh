@@ -72,14 +72,33 @@ export function doseLimitFindings(medications: readonly QualityMedication[]): Cl
   return findings
 }
 
-/** 同药理类别互斥叠加（含新开药品之间、与在用医嘱之间）。 */
-export function classDuplicationFindings(candidates: readonly QualityMedication[], active: readonly QualityMedication[] = []): ClinicalQualityRedLine[] {
+/** 同药理类别互斥叠加（含新开药品之间、与在用医嘱之间；门诊补开同品规可显式放行并改由黄牌提示与累计总量上限守卫）。 */
+export function classDuplicationFindings(
+  candidates: readonly QualityMedication[],
+  active: readonly QualityMedication[] = [],
+  options?: { readonly allowSameCatalogIdWithActive?: boolean },
+): ClinicalQualityRedLine[] {
   const findings: ClinicalQualityRedLine[] = []
+  const allowSameActive = options?.allowSameCatalogIdWithActive === true
   candidates.forEach((medication, index) => {
-    const others = [...candidates.slice(0, index), ...active]
-    const conflict = others.find(other => other.catalogItemId === medication.catalogItemId
-      || medicationCombinationConflict(medication.pharmacologyClasses, other.pharmacologyClasses))
-    if (conflict) findings.push(redLine('MEDICATION_CLASS_DUPLICATION', `药品组合存在药理类别互斥：${medication.display}与${conflict.display}不能叠加开立。`, [], medication.catalogItemId))
+    const sameDraftConflict = candidates.slice(0, index).find(other => (
+      other.catalogItemId === medication.catalogItemId
+      || medicationCombinationConflict(medication.pharmacologyClasses, other.pharmacologyClasses)
+    ))
+    const activeConflict = active.find(other => (
+      other.catalogItemId === medication.catalogItemId
+        ? !allowSameActive
+        : medicationCombinationConflict(medication.pharmacologyClasses, other.pharmacologyClasses)
+    ))
+    const conflict = sameDraftConflict ?? activeConflict
+    if (conflict) {
+      findings.push(redLine(
+        'MEDICATION_CLASS_DUPLICATION',
+        `药品组合存在药理类别互斥：${medication.display}与${conflict.display}不能叠加开立。`,
+        [],
+        medication.catalogItemId,
+      ))
+    }
   })
   return findings
 }

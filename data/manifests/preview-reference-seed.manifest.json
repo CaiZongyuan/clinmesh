@@ -7,7 +7,7 @@
       "acquisitionMethod": "bundled-fixture",
       "artifactFormat": "clinmesh-reference-v1",
       "artifactPath": "preview-reference-seed.json",
-      "checksum": "fba94a4115134725fe847f41e661503198b063e1b24331e0dc8ef36a2d70f5ca",
+      "checksum": "4c11217b227473c25cf442c8065fb03bc97d777842a591075fc940a9d403aa7d",
       "licenseId": "LicenseRef-ClinMesh-Project-Authored",
       "retrievedAt": "2026-12-10T00:00:00.000Z",
       "sourceId": "clinmesh-preview-reference-seed",

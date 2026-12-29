@@ -118,6 +118,26 @@ export class PharmacyService implements PharmacyPort {
     return this.#outpatientPrescriptions.hasActiveUndispensedPrescription(context, caseId)
   }
 
+  listCasePrescriptionStatuses(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.listCasePrescriptionStatuses(context, caseId)
+  }
+
+  listActiveOutpatientPrescriptionMedications(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.listActiveOutpatientPrescriptionMedications(context, caseId)
+  }
+
+  readReturnedPrescriptionResolutionSnapshot(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.readReturnedPrescriptionResolutionSnapshot(context, caseId)
+  }
+
+  findLatestUnresolvedReturnedPrescriptionId(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.findLatestUnresolvedReturnedPrescriptionId(context, caseId)
+  }
+
+  hasUnresolvedReturnedPrescription(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.hasUnresolvedReturnedPrescription(context, caseId)
+  }
+
   hasPrescriptionDraftState(context: RepositoryContext, caseId: string) {
     return this.#outpatientPrescriptions.hasPrescriptionDraftState(context, caseId)
   }

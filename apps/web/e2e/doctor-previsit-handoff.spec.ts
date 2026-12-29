@@ -389,8 +389,9 @@ test('DR-14 诊前交接区按顺序展示摘要、四态事实、代述与待�
     await docDialog.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(docDialog).toBeHidden()
 
-    // 接诊后收起为单行参考条胶囊并可再展开
-    await handoffRegion.getByRole('button', { name: '收起', exact: true }).click()
+    // 接诊后再次点击顶部参考条胶囊收起并可再展开
+    await expect(handoffRegion.getByRole('button', { name: '收起', exact: true })).toHaveCount(0)
+    await previsitTrigger.click()
     await expect(handoffRegion).toHaveCount(0)
     await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
     await expect(previsitTrigger).toContainText('存在 4')

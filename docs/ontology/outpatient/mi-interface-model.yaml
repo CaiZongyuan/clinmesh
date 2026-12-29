@@ -152,12 +152,12 @@ interfaces:
         handlingStrategy: 拒绝写入并记录失败审计事件。
 
   - interfaceId: INTF-HIS-ISSUE-PRESCRIPTION
-    name: HIS Command API — 门诊单源处方签发
+    name: HIS Command API — 门诊多张处方签发与 5 味自动拆方
     direction: PROVIDED
     providerSystem: ClinMesh HIS Server
     consumerSystem: Doctor Workbench & Controlled Agent CLI
     interfaceCategory: COMMAND
-    businessPurpose: 校验首版病历已签署、主诊断已确认与共享药事安全规则后签发本院药房或国家外延处方。
+    businessPurpose: 校验首版病历已签署、主诊断已确认与跨处方共享药事安全规则后，按本院/外延分张且每张至多 5 味自动拆方并原子签发一张或多张处方（本院处方签发即开放流转）。
     invokeScenario: 主接诊医生调用 encounter.prescription.issue 正式签发已保存的处方草稿。
     protocol: REST
     format: JSON
@@ -214,7 +214,7 @@ interfaces:
     providerSystem: ClinMesh HIS Server
     consumerSystem: Billing Workbench & Controlled Agent CLI
     interfaceCategory: COMMAND
-    businessPurpose: 按五分钟有效预览确认单项收款，并在足额覆盖后放行原医技申请或完诊处方。
+    businessPurpose: 按五分钟有效预览确认单项收款，并在足额覆盖后放行原医技申请或已签发本院处方。
     invokeScenario: 收费员调用 payment.confirm；若发生未知结果则阻断重收并转由 payment.recover 按原交易查回执收敛。
     protocol: REST
     format: JSON

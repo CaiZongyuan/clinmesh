@@ -118,7 +118,7 @@ function ComboboxContent({
   return (
     <ComboboxContentPrimitive
       className={cn(
-        "z-50 min-w-52 overflow-hidden rounded-lg border bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-border/60",
+        "z-50 min-w-52 overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground",
         className,
       )}
       {...omitUndefined(props)}

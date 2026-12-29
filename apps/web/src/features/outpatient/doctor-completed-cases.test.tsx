@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CompletedCaseOverviewTab } from './completed-case-overview-tab.tsx'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
 import {
   computeCompletedCaseGovernanceMetrics,
@@ -18,7 +19,10 @@ import {
   IMAGING_ABNORMAL_PATTERN,
   parseLabReferenceRangeGeometry,
   projectCompletedCaseSqlOnFhir,
+  resolveCompletedMedicationHistory,
 } from './completed-case-governance-model.ts'
+import { computeMedicationEvolutionTags } from './completed-case-medication-history.tsx'
+import { CompletedMedicationSection } from './completed-case-visual-primitives.tsx'
 import { examinationFixture } from './examination.test-support.ts'
 
 const clients: QueryClient[] = []
@@ -265,7 +269,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
       imagingRequests: [],
       laboratoryRequests: [],
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           authoredAt: '2026-08-24T08:35:00+08:00',
           authoredByName: '合成门诊医生',
           authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
@@ -301,7 +305,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
           status: 'paid',
           version: 2,
           withdrawalSupported: false,
-        },
+        }],
       },
       pathologyRequests: [],
       patient,
@@ -994,7 +998,8 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
         version: 1,
       }],
       medicationConclusion: {
-        prescription: {
+        prescriptions: [],
+        prescriptionHistory: [{
           authoredAt: '2026-12-14T14:36:00+08:00',
           authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
           id: 'rx-returned-1',
@@ -1013,7 +1018,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
           status: 'returned',
           version: 1,
           withdrawalSupported: false,
-        },
+        }],
       },
       patient: {
         birthDate: '1968-04-12',
@@ -1075,5 +1080,135 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     const withdrawnNoMedMetrics = computeCompletedCaseGovernanceMetrics(withdrawnNoMedDetail, undefined, 'zh-CN')
     expect(withdrawnNoMedMetrics.medicationClosureLabel).toBe('无需用药已撤回')
     expect(withdrawnNoMedMetrics.medicationClosureTone).toBe('warning')
+  })
+
+  it('同批拆方（共享 batchId）并存多张处方时不误报增删演进，且完整逐张展示多张处方及局部撤回入口', async () => {
+    const rx1 = {
+      authoredAt: '2026-12-14T14:30:00+08:00',
+      authoredByName: '林医生',
+      authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
+      batchId: 'batch-same-1',
+      batchSequence: 1,
+      batchTotal: 2,
+      category: 'western-or-patent' as const,
+      id: 'rx-batch-1',
+      items: [{
+        catalogItemId: 'medication-aspirin',
+        courseDays: 14,
+        display: '阿司匹林肠溶片',
+        doseText: '100 mg',
+        frequencyCode: 'QD',
+        medicationRequestId: 'mr-batch-1',
+        medicationRequestVersion: '1',
+        quantity: 14,
+        routeCode: 'PO' as const,
+      }],
+      number: 'CM-RX-BATCH-0001',
+      status: 'dispensed' as const,
+      version: 2,
+      withdrawalSupported: false,
+    }
+    const rx2 = {
+      authoredAt: '2026-12-14T14:30:00+08:00',
+      authoredByName: '林医生',
+      authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
+      batchId: 'batch-same-1',
+      batchSequence: 2,
+      batchTotal: 2,
+      category: 'external' as const,
+      id: 'rx-batch-2',
+      items: [{
+        catalogItemId: 'ref-external-1',
+        courseDays: 7,
+        display: '外延参考药品',
+        doseText: '10 mg',
+        frequencyCode: 'QD',
+        medicationRequestId: 'mr-batch-2',
+        medicationRequestVersion: '1',
+        quantity: 1,
+        routeCode: 'PO' as const,
+      }],
+      number: 'CM-RX-BATCH-0002',
+      status: 'signed' as const,
+      version: 1,
+      withdrawalSupported: true,
+    }
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-multi-completed',
+      clinicalDocuments: [],
+      completedAt: '2026-12-14T14:40:00+08:00',
+      encounter: { id: 'enc-multi-1', status: 'completed', versionId: '2' },
+      examinationRequests: [],
+      imagingRequests: [],
+      pathologyRequests: [],
+      laboratoryRequests: [],
+      medicationConclusion: {
+        prescriptions: [rx1, rx2],
+        prescriptionHistory: [rx1, rx2],
+      },
+      patient: {
+        birthDate: '1968-04-12',
+        gender: 'male',
+        id: 'pat-multi-1',
+        identifier: 'P-MULTI-001',
+        name: '林致远',
+        synthetic: true,
+        versionId: '1',
+      },
+      timeline: [],
+    })
+
+    // 1. 同批拆方并存 Rx-1 + Rx-2 归并为 1 个 cohort，演化标签为空（不误报 + 新增 / − 移除）
+    const summary = resolveCompletedMedicationHistory(detail.medicationConclusion)
+    expect(summary.cohorts).toHaveLength(1)
+    expect(computeMedicationEvolutionTags(summary, 'zh-CN')).toEqual([])
+
+    // 2. 治理指标聚合正确体现多张处方状态
+    const metrics = computeCompletedCaseGovernanceMetrics(detail, undefined, 'zh-CN')
+    expect(metrics.medicationClosureLabel).toBe('共 2 张处方 · 已发药')
+    expect(metrics.medicationClosureTone).toBe('success')
+
+    // 3. CompletedMedicationSection 逐张渲染两张处方，且仅对支持撤回的 Rx-2 展示回跳按钮
+    const onOpenCorrection = vi.fn()
+    render(
+      <CompletedMedicationSection
+        catalog={undefined}
+        detail={detail}
+        locale="zh-CN"
+        onOpenMedicationCorrection={onOpenCorrection}
+        showEvolution
+      />,
+    )
+    expect(screen.getByText(/CM-RX-BATCH-0001/)).toBeTruthy()
+    expect(screen.getByText(/CM-RX-BATCH-0002/)).toBeTruthy()
+    expect(screen.getByText('阿司匹林肠溶片')).toBeTruthy()
+    expect(screen.getByText('外延参考药品')).toBeTruthy()
+    expect(screen.getByText('Rp 1')).toBeTruthy()
+    expect(screen.getByText('Rp 2')).toBeTruthy()
+    expect(screen.queryByText('1/2')).toBeNull()
+    expect(screen.queryByText('2/2')).toBeNull()
+    expect(screen.getByText('外延')).toBeTruthy()
+    const withdrawLinks = screen.getAllByRole('button', { name: '前往撤回处方' })
+    expect(withdrawLinks).toHaveLength(1)
+    await userEvent.setup().click(withdrawLinks[0]!)
+    expect(onOpenCorrection).toHaveBeenCalledTimes(1)
+
+    // 4. 概览页同样按 cohorts 展示「处方 v1」（不误报 v2），并透传撤回回跳入口
+    cleanup()
+    const onOverviewCorrection = vi.fn()
+    render(
+      <CompletedCaseOverviewTab
+        catalog={undefined}
+        detail={detail}
+        locale="zh-CN"
+        metrics={metrics}
+        onNavigateTab={vi.fn()}
+        onOpenMedicationCorrection={onOverviewCorrection}
+      />,
+    )
+    expect(screen.getByText('处方 v1')).toBeTruthy()
+    expect(screen.queryByText('处方 v2')).toBeNull()
+    await userEvent.setup().click(screen.getByRole('button', { name: '前往撤回处方' }))
+    expect(onOverviewCorrection).toHaveBeenCalledTimes(1)
   })
 })

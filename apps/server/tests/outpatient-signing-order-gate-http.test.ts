@@ -598,9 +598,13 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       await (await runtime.app.request(`${path}/completion`, { headers: { cookie: doctor } })).json(),
     )
     expect(preview.items.find(item => item.target === 'diagnosis')).toMatchObject({ status: 'incomplete', statusText: '主诊断仍为初步' })
+    // 专病同诊复核号别下，无需用药仍保留必要报告同诊复核安全线（不再被主诊断初步误锁，而是被必要报告门禁阻断）
     const none = await write('medication-conclusion/actions/confirm-no-medication', { expectedDraftVersion: 0 })
     expect(none.status).toBe(409)
-    expect(apiErrorSchema.parse(await none.json()).error).toMatchObject({ code: 'DIAGNOSIS_UNCONFIRMED', message: '主诊断仍为初步' })
+    expect(apiErrorSchema.parse(await none.json()).error).toMatchObject({
+      code: 'WORKFLOW_CONFLICT',
+      message: expect.stringContaining('必要报告'),
+    })
     const rx = await write('prescription/draft', {
       expectedDraftVersion: 0,
       items: [{ catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', quantity: 10, routeCode: 'PO' }],
@@ -919,7 +923,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const issuedPrescription = issuePrescriptionResponseSchema.parse(await (await runtime.app.request(
       `${encounterPath}/prescription/actions/issue`,
       mutation(doctor, { expectedVersions: expectedAfterConfirm, input: { expectedDraftVersion: rxDraft.draftVersion } }),
-    )).json()).data.prescription
+    )).json()).data.prescriptions[0]!
     expect(issuedPrescription.status).toBe('signed')
 
     // Pay & dispatch all 4 investigations and acknowledge reports

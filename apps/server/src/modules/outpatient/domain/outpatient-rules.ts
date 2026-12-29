@@ -15,6 +15,7 @@ import {
   type EncounterCompletionTarget,
   type PatientPayerType,
   type PatientSummary,
+  type PrescriptionCategory,
 } from '@clinmesh/contracts/his'
 import {
   medicationPackageInsertSchema,
@@ -87,6 +88,187 @@ export function canTransitionOutpatientCase(
   return OUTPATIENT_CASE_TRANSITIONS[fromStatus].has(toStatus)
 }
 
+export interface OutpatientCasePrescriptionSnapshot {
+  readonly category: PrescriptionCategory
+  readonly status: 'draft' | 'signed' | 'paid' | 'dispensed' | 'withdrawn' | 'returned'
+}
+
+export interface DeriveOutpatientCaseStatusInput {
+  readonly currentStatus: OutpatientCaseStatus
+  readonly encounterStatus: 'in-progress' | 'completed'
+  readonly hasConsultation: boolean
+  readonly requiresLocalPayment: boolean
+  readonly hasNoMedicationConclusion: boolean
+  readonly hasUnresolvedReturnedPrescription?: boolean | undefined
+  readonly prescriptions: readonly OutpatientCasePrescriptionSnapshot[]
+}
+
+/**
+ * 门诊病例处方维度的纯聚合状态推导总账：
+ * - 现代 Consultation 诊中（`Encounter = in-progress`）始终保留原就诊中状态，不提前将病例推入
+ *   `awaiting-dispense` 或 `completed`，保证病例留在医生在诊队列中且 `ScenarioRun` 不提前完结；
+ * - 完诊后（或传统复诊签发路径）按同诊次全部活跃本院处方聚合计算：
+ *   任意一张本院处方待发药 -> `awaiting-dispense`；
+ *   存在未缴费本院处方或未处理药师退回 -> 不得标为 `completed`（已发部分或原为发药/缴费态时落入 `awaiting-medication-payment`）；
+ *   全部活跃本院处方均已发药且无未处理退回 -> `completed`；
+ *   若无本院处方但原处于缴费/发药态且存在活跃外延处方或无需用药结论 -> `completed`。
+ */
+export function deriveOutpatientCaseStatusFromPrescriptions(
+  input: DeriveOutpatientCaseStatusInput,
+): OutpatientCaseStatus {
+  if (input.hasConsultation && input.encounterStatus === 'in-progress') {
+    return input.currentStatus
+  }
+
+  const activeInHouse = input.prescriptions.filter(
+    prescription => prescription.category !== 'external'
+      && (prescription.status === 'signed' || prescription.status === 'paid' || prescription.status === 'dispensed'),
+  )
+  const activeExternal = input.prescriptions.filter(
+    prescription => prescription.category === 'external'
+      && (prescription.status === 'signed' || prescription.status === 'paid' || prescription.status === 'dispensed'),
+  )
+  const unresolvedReturn = input.hasUnresolvedReturnedPrescription === true
+
+  if (activeInHouse.length > 0) {
+    const hasReadyToDispense = activeInHouse.some(
+      prescription => prescription.status === 'paid'
+        || (!input.requiresLocalPayment && prescription.status === 'signed'),
+    )
+    if (hasReadyToDispense) {
+      return 'awaiting-dispense'
+    }
+    const hasUnpaid = input.requiresLocalPayment && activeInHouse.some(prescription => prescription.status === 'signed')
+    const hasDispensed = activeInHouse.some(prescription => prescription.status === 'dispensed')
+    if (hasUnpaid || unresolvedReturn) {
+      if (
+        !input.hasConsultation
+        || input.currentStatus === 'awaiting-dispense'
+        || input.currentStatus === 'awaiting-medication-payment'
+        || input.currentStatus === 'completed'
+        || hasDispensed
+      ) {
+        return 'awaiting-medication-payment'
+      }
+      return input.currentStatus
+    }
+    return 'completed'
+  }
+
+  if (unresolvedReturn) {
+    return input.currentStatus === 'completed' || input.currentStatus === 'awaiting-dispense'
+      ? 'awaiting-medication-payment'
+      : input.currentStatus
+  }
+
+  // 纯外延或无需用药且从未进入院内收费／药房流转（仍为 first-visit）的现代问诊保留原态，
+  // 维持既有 ScenarioRun 完诊后勘误与同演练多病例合同；已进入 awaiting-* 流转的病例则收口为 completed。
+  if (activeExternal.length > 0 || input.hasNoMedicationConclusion) {
+    if (
+      input.currentStatus === 'awaiting-dispense'
+      || input.currentStatus === 'awaiting-medication-payment'
+    ) {
+      return 'completed'
+    }
+    return input.currentStatus
+  }
+
+  if (input.currentStatus === 'awaiting-dispense' || input.currentStatus === 'completed') {
+    return 'awaiting-medication-payment'
+  }
+  return input.currentStatus
+}
+
+export interface ReturnedPrescriptionRecord {
+  readonly prescriptionId: string
+  readonly batchId: string
+  readonly returnedAt: string
+  readonly returnWatermarkId: string
+}
+
+export interface ReplacementPrescriptionRecord {
+  readonly prescriptionId: string
+  readonly batchId: string
+  readonly authoredAt: string
+}
+
+export interface ActiveNoMedicationConclusionWatermark {
+  readonly authoredAt: string
+  readonly conclusionId: string
+}
+
+export type PrescriptionReturnChangesetStatus = 'resolved' | 'unresolved' | 'untracked'
+
+function isStrictlyAfterReturn(
+  candidateTime: string,
+  candidateId: string,
+  returned: Pick<ReturnedPrescriptionRecord, 'returnedAt' | 'returnWatermarkId'>,
+): boolean {
+  return candidateTime > returned.returnedAt
+    || (candidateTime === returned.returnedAt && candidateId > returned.returnWatermarkId)
+}
+
+/**
+ * 逐张判定同诊次全部药师退回处方是否仍存在未处理项：
+ * - 受 ClinicalChangeset 跟踪的退回处方以 `return_resolution` 为准，不受其他批次补开干扰；
+ * - 无变更集跟踪的直调退回处方：先排除被更晚生效的「无需用药」结论覆盖者，再对不同批次的更晚有效处方做 1:1 贪心匹配，
+ *   确保多张退回不会因仅重开 1 张或补开 1 张新方而绕过完诊与结案门禁。
+ */
+export function findUnresolvedReturnedPrescriptionIds(input: {
+  readonly returned: readonly ReturnedPrescriptionRecord[]
+  readonly candidateReplacements: readonly ReplacementPrescriptionRecord[]
+  readonly latestActiveNoMedication?: ActiveNoMedicationConclusionWatermark | undefined
+  readonly resolveChangesetStatus?: ((prescriptionId: string) => PrescriptionReturnChangesetStatus) | undefined
+}): string[] {
+  if (input.returned.length === 0) return []
+  const unresolved: string[] = []
+  const untracked: ReturnedPrescriptionRecord[] = []
+
+  for (const item of input.returned) {
+    const status = input.resolveChangesetStatus?.(item.prescriptionId) ?? 'untracked'
+    if (status === 'resolved') continue
+    if (status === 'unresolved') {
+      unresolved.push(item.prescriptionId)
+      continue
+    }
+    if (
+      input.latestActiveNoMedication !== undefined
+      && isStrictlyAfterReturn(
+        input.latestActiveNoMedication.authoredAt,
+        input.latestActiveNoMedication.conclusionId,
+        item,
+      )
+    ) {
+      continue
+    }
+    untracked.push(item)
+  }
+
+  if (untracked.length > 0) {
+    const sortedReturns = [...untracked].sort((a, b) => (
+      a.returnedAt.localeCompare(b.returnedAt) || a.returnWatermarkId.localeCompare(b.returnWatermarkId)
+    ))
+    const sortedReplacements = [...input.candidateReplacements].sort((a, b) => (
+      a.authoredAt.localeCompare(b.authoredAt) || a.prescriptionId.localeCompare(b.prescriptionId)
+    ))
+    const usedReplacementIds = new Set<string>()
+    for (const item of sortedReturns) {
+      const matched = sortedReplacements.find(candidate => (
+        !usedReplacementIds.has(candidate.prescriptionId)
+        && candidate.batchId !== item.batchId
+        && isStrictlyAfterReturn(candidate.authoredAt, candidate.prescriptionId, item)
+      ))
+      if (matched !== undefined) {
+        usedReplacementIds.add(matched.prescriptionId)
+      } else {
+        unresolved.push(item.prescriptionId)
+      }
+    }
+  }
+
+  return unresolved
+}
+
 // ── 7-Point Encounter Completion Gate (pure domain rules) ───────────────────
 
 export interface EncounterCompletionGateInput {
@@ -95,6 +277,7 @@ export interface EncounterCompletionGateInput {
   readonly encounterVersion: string
   readonly primaryDiagnosisPreliminary?: boolean
   readonly primaryDiagnosisConfirmed: boolean
+  readonly allowPreliminaryPrimaryDiagnosis?: boolean
   readonly signedDocumentContent: ClinicalDocumentContent | undefined
   readonly handoffCount?: number | undefined
   readonly requiredReportsAcknowledged: boolean
@@ -104,6 +287,41 @@ export interface EncounterCompletionGateInput {
   readonly pendingInvestigationDraftTarget: 'laboratory' | 'imaging' | 'pathology' | 'examination' | undefined
   readonly hasPendingDiagnosisDraft: boolean
   readonly hasPendingMedicationDraft: boolean
+}
+
+const changesetDiagnosisSetPreviewItemSchema = z.object({
+  role: z.enum(['primary', 'secondary']).optional(),
+  verificationStatus: diagnosisVerificationStatusSchema.optional(),
+}).passthrough()
+
+const changesetDiagnosisSetPreviewPayloadSchema = z.object({
+  items: z.array(changesetDiagnosisSetPreviewItemSchema).optional(),
+}).passthrough()
+
+/**
+ * Resolves the post-confirmation primary diagnosis verification tier of a staged
+ * `diagnosis-set` changeset payload using the same `legacyConfirmation` rule as
+ * `OutpatientDiagnosisService.confirmDiagnosis`.
+ */
+export function resolveChangesetDiagnosisSetPrimaryState(
+  payload: unknown,
+  requiresSameVisitReview: boolean,
+): 'missing' | 'preliminary' | 'confirmed' {
+  const parsed = changesetDiagnosisSetPreviewPayloadSchema.safeParse(payload)
+  if (!parsed.success) return 'missing'
+  const items = parsed.data.items ?? []
+  const legacyConfirmation = !requiresSameVisitReview
+    && items.length > 0
+    && items.every(item => item.verificationStatus === undefined)
+  const primaryEntries = items.filter(item => item.role === 'primary')
+  if (primaryEntries.length === 0) return 'missing'
+  let hasNonRefuted = false
+  for (const item of primaryEntries) {
+    const status = item.verificationStatus ?? (legacyConfirmation ? 'confirmed' : 'provisional')
+    if (status === 'confirmed') return 'confirmed'
+    if (status !== 'refuted') hasNonRefuted = true
+  }
+  return hasNonRefuted ? 'preliminary' : 'missing'
 }
 
 export function evaluateEncounterCompletionGate(
@@ -122,12 +340,21 @@ export function evaluateEncounterCompletionGate(
   const noPendingDrafts = pendingDraftTarget === undefined
   const dispositionComplete = (input.signedDocumentContent?.disposition.trim().length ?? 0) >= 2
   const followUpComplete = (input.signedDocumentContent?.followUp.trim().length ?? 0) >= 2
+  const primaryDiagnosisPassed = input.primaryDiagnosisConfirmed
+    || (input.primaryDiagnosisPreliminary === true && input.allowPreliminaryPrimaryDiagnosis === true)
+  const primaryDiagnosisStatusText = input.primaryDiagnosisConfirmed
+    ? '已确认主诊断'
+    : input.primaryDiagnosisPreliminary
+      ? input.allowPreliminaryPrimaryDiagnosis
+        ? '已录初步/观察诊断（无用药路径可完诊）'
+        : '主诊断仍为初步'
+      : '待确认主诊断'
 
   const items: EncounterCompletionPreview['items'] = [
     {
       code: 'primary-diagnosis-confirmed',
-      status: input.primaryDiagnosisConfirmed ? 'complete' : 'incomplete',
-      statusText: input.primaryDiagnosisConfirmed ? '已确认主诊断' : input.primaryDiagnosisPreliminary ? '主诊断仍为初步' : '待确认主诊断',
+      status: primaryDiagnosisPassed ? 'complete' : 'incomplete',
+      statusText: primaryDiagnosisStatusText,
       target: 'diagnosis',
     },
     {

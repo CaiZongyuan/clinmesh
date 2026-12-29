@@ -1,5 +1,4 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
@@ -60,15 +59,15 @@ import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fiel
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import type { ImagingPageActions } from './imaging-page.tsx'
 import {
-  ClinicalDownstreamReturns,
-  ChangesetRecoveryPanel,
   NOTE_TO_CLINICAL_DOCUMENT_FIELD,
-  StructuredDirectivesList,
   computeOutpatientSectionBadgeCounts,
   countSafeUnadoptedDraftsInGroup,
   findOpenDraftGroup,
   listAttentionGroups,
   listDirectiveReceipts,
+  loadChangesetRecoveryPanel,
+  loadClinicalDownstreamReturns,
+  loadStructuredDirectivesList,
   scrollAndFlashProposalElement,
   useClinicalProposalLocatorStore,
   type ChangesetRecoverRequest,
@@ -108,6 +107,35 @@ const loadFloatingConsultationWidget = () => import('./floating-consultation-wid
 const loadRevisitEditor = () => import('./doctor-revisit-editor.tsx').then(mod => ({ default: mod.RevisitEditor }))
 const FloatingConsultationWidget = lazyWorkspace(loadFloatingConsultationWidget, 'overlay')
 const RevisitEditor = lazyWorkspace(loadRevisitEditor, 'parent')
+const ClinicalDownstreamReturns = lazyWorkspace(loadClinicalDownstreamReturns, 'parent')
+const ChangesetRecoveryPanel = lazyWorkspace(loadChangesetRecoveryPanel, 'parent')
+const loadLegacyDraftMigrationBanner = () => import('./legacy-draft-migration-banner.tsx').then(mod => ({ default: mod.LegacyDraftMigrationBanner }))
+const LegacyDraftMigrationBanner = lazyWorkspace(loadLegacyDraftMigrationBanner, 'parent')
+const StructuredDirectivesList = lazyWorkspace(loadStructuredDirectivesList, 'parent')
+
+const LEGACY_OUTPATIENT_DRAFT_STORAGE_PREFIX = 'clinmesh.outpatient-investigation.'
+
+function hasLegacyOutpatientDraftStorageKeys(): boolean {
+  if (typeof sessionStorage === 'undefined') return false
+  try {
+    for (let index = 0; index < sessionStorage.length; index++) {
+      const key = sessionStorage.key(index)
+      if (key !== null && key.startsWith(LEGACY_OUTPATIENT_DRAFT_STORAGE_PREFIX)) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+function hasDownstreamReturnContent(group: {
+  readonly downstreamStatus?: string | null | undefined
+  readonly returnHistory?: readonly unknown[] | undefined
+}): boolean {
+  return group.downstreamStatus === 'returned'
+    || group.downstreamStatus === 'cancelled'
+    || (group.returnHistory !== undefined && group.returnHistory.length > 0)
+}
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
@@ -614,11 +642,23 @@ export function CaseDetail({
     function locate() {
       const rootEl = detailRoot.current
       let targetEl: HTMLElement | null = null
-      if (rootEl !== null && target.fieldPath !== undefined) {
-        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-          ? CSS.escape(target.fieldPath)
-          : target.fieldPath.replace(/"/g, '\\"')
+      const escapeSelectorValue = (value: string) => (
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(value)
+          : value.replace(/"/g, '\\"')
+      )
+      if (rootEl !== null && target.primaryDiagnosis === true) {
+        targetEl = rootEl.querySelector<HTMLElement>('[data-diagnosis-action], [data-diagnosis-edit], [data-primary-verification]')
+      }
+      if (targetEl === null && rootEl !== null && target.fieldPath !== undefined) {
+        const escaped = escapeSelectorValue(target.fieldPath)
         targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-field="${escaped}"]`)
+        if (targetEl === null) {
+          const normalizedRowPath = target.fieldPath.replace(/(\[[^\]]+\])\..*$/u, '$1')
+          if (normalizedRowPath !== target.fieldPath) {
+            targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-field="${escapeSelectorValue(normalizedRowPath)}"]`)
+          }
+        }
         if (targetEl === null && target.fieldPath.startsWith('clinicalNote.')) {
           const scalarKey = target.fieldPath.slice('clinicalNote.'.length) as ClinicalNotePayloadScalarKey
           const docKey = NOTE_TO_CLINICAL_DOCUMENT_FIELD[scalarKey]
@@ -642,6 +682,12 @@ export function CaseDetail({
       }
       observer.disconnect()
       scrollAndFlashProposalElement(targetEl)
+      if (target.focusTarget === true && targetEl !== null) {
+        const focusable = targetEl.matches('textarea, input, button, [tabindex]')
+          ? targetEl
+          : targetEl.querySelector<HTMLElement>('textarea, input, button')
+        focusable?.focus({ preventScroll: true })
+      }
       clearLocateRequest(nonce)
     }
     const rafId = window.requestAnimationFrame(locate)
@@ -943,7 +989,7 @@ export function CaseDetail({
 
         {!clinicalReadOnly && clinicalProposalEnabled && changesetController !== undefined ? (
           <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
-            {demoPresetNoiseReduction ? null : (
+            {!demoPresetNoiseReduction && hasLegacyOutpatientDraftStorageKeys() ? (
               <LegacyDraftMigrationBanner
                 caseId={detail.caseId}
                 changeset={changeset}
@@ -951,21 +997,25 @@ export function CaseDetail({
                 locale={locale}
                 onMigrate={edits => changesetController.enqueueEdit(edits)}
               />
-            )}
-            <ChangesetRecoveryPanel
-              currentActorId={currentActorId}
-              errorMessage={recoverError}
-              groups={attentionGroups}
-              locale={locale}
-              onRecover={(request) => { void handleRecoverGroup(request) }}
-              pendingGroupId={pendingRecoverGroupId}
-            />
-            <StructuredDirectivesList
-              directives={directiveReceipts}
-              locale={locale}
-              onAcknowledge={(directive) => { void handleAcknowledgeDirective(directive) }}
-              pendingDirectiveId={pendingDirectiveId}
-            />
+            ) : null}
+            {attentionGroups.length > 0 ? (
+              <ChangesetRecoveryPanel
+                currentActorId={currentActorId}
+                errorMessage={recoverError}
+                groups={attentionGroups}
+                locale={locale}
+                onRecover={(request) => { void handleRecoverGroup(request) }}
+                pendingGroupId={pendingRecoverGroupId}
+              />
+            ) : null}
+            {directiveReceipts.length > 0 ? (
+              <StructuredDirectivesList
+                directives={directiveReceipts}
+                locale={locale}
+                onAcknowledge={(directive) => { void handleAcknowledgeDirective(directive) }}
+                pendingDirectiveId={pendingDirectiveId}
+              />
+            ) : null}
           </div>
         ) : null}
 
@@ -1126,11 +1176,13 @@ export function CaseDetail({
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel value="laboratory">
-            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
-              groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch'
+            {changesetController && changeset?.groups.some(group => group.groupKind === 'investigation-batch'
+              && !(pathologyDisabled && group.investigationKind === 'pathology')
+              && hasDownstreamReturnContent(group)) ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset.groups.filter(group => group.groupKind === 'investigation-batch'
                 && !(pathologyDisabled && group.investigationKind === 'pathology'))} /> : null}
             {investigationActionContext?.onRead && <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale}
-              onRead={investigationActionContext.onRead} readOnly={clinicalReadOnly} />}
+              onRead={investigationActionContext.onRead} onReview={onReviewAssessment} readOnly={clinicalReadOnly} summary={noteSummary} />}
             {investigationActionContext === undefined || investigationStage(detail) === 'order' ? null : (
               <Button aria-expanded={!orderingCollapsed} className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" onClick={() => setOrderingOpenFor(orderingCollapsed ? detail.caseId : undefined)} variant="outline">
                 <span className="font-semibold">{orderingCollapsed ? (locale === 'zh-CN' ? '继续开单' : 'Continue ordering') : (locale === 'zh-CN' ? '收起开单区' : 'Collapse ordering')}</span>
@@ -1217,8 +1269,9 @@ export function CaseDetail({
           </DoctorCasePanel>
 
           <DoctorCasePanel keepMounted={detail.consultation !== undefined && visited.prescription} value="prescription"><DoctorDraftScope caseId={detail.caseId} kind="prescription" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['prescription'] ?? 0} locale={locale}>
-            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
-              groups={changeset?.groups.filter(group => group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')} /> : null}
+            {changesetController && changeset?.groups.some(group => (group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')
+              && hasDownstreamReturnContent(group)) ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset.groups.filter(group => group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')} /> : null}
             {detail.consultation === undefined || catalog.isPending ? (
               detail.consultation === undefined ? revisitWorkflow : <Skeleton className="h-72 w-full" />
             ) : catalog.isError ? (

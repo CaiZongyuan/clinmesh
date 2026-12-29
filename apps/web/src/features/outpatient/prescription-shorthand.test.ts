@@ -134,14 +134,10 @@ describe('parsePrescriptionShorthand', () => {
     expect(parsePrescriptionShorthand('美托洛尔', baseContext())).toBeNull()
   })
 
-  it('returns null when ambiguous, cross-source locked, at 8-item cap, or non-combinable', () => {
+  it('returns null when ambiguous, at capacity, or non-combinable, and permits mixed-source shorthand without locking', () => {
     const secondAspirin = { ...aspirin, id: 'medication-aspirin-2', nameZh: '阿司匹林泡腾片' }
     expect(parsePrescriptionShorthand('阿司匹林 100mg qd 14天', baseContext({
       localCatalog: [aspirin, secondAspirin],
-    }))).toBeNull()
-
-    expect(parsePrescriptionShorthand('美托洛尔 47.5mg qd 28天', baseContext({
-      lockedSource: 'reference',
     }))).toBeNull()
 
     expect(parsePrescriptionShorthand('美托洛尔 47.5mg qd 28天', baseContext({
@@ -151,6 +147,13 @@ describe('parsePrescriptionShorthand', () => {
     expect(parsePrescriptionShorthand('美托洛尔 47.5mg qd 28天', baseContext({
       canCombineLocal: () => false,
     }))).toBeNull()
+
+    // Mixed-source: even if another reference item is already in excludedIds, local shorthand parses cleanly.
+    const mixedLocal = parsePrescriptionShorthand('美托洛尔 47.5mg qd 28天', baseContext({
+      excludedIds: new Set([referenceProd.id]),
+    }))
+    expect(mixedLocal).not.toBeNull()
+    expect(mixedLocal?.selection).toEqual({ kind: 'local', medication: metoprolol })
   })
 
   it('parses national reference product shorthand when explicit dose and frequency are provided', () => {

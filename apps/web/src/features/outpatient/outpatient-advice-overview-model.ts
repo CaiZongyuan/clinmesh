@@ -13,6 +13,7 @@ import type {
   DoctorCaseDetail,
   EncounterCompletionPreview,
 } from '@clinmesh/contracts/his'
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import { diagnosisRoleLabel, diagnosisStatusLabel, hasAdoptedGroupContent } from '../clinical-proposal/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { reportRecords, reportStatus } from '../../shell/outpatient-report-records.ts'
@@ -86,6 +87,7 @@ export interface AdviceOverviewMedicationEntry {
   readonly id: string
   readonly display: string
   readonly detail: string
+  readonly prescriptionBadge?: string | undefined
 }
 
 export interface OutpatientAdviceOverviewModel {
@@ -236,8 +238,8 @@ function deriveStage(
     return 'revise-emr'
   }
 
-  const activeRx = detail.medicationConclusion?.prescription
-  const hasActiveRx = activeRx !== undefined && activeRx.status !== 'withdrawn'
+  const activePrescriptions = (detail.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+  const hasActiveRx = activePrescriptions.length > 0
   const hasNoMed = Boolean(detail.medicationConclusion?.noMedication && !detail.medicationConclusion.noMedication.withdrawal)
   if (!hasActiveRx && !hasNoMed) {
     return 'treatment-plan'
@@ -742,16 +744,35 @@ export function deriveOutpatientAdviceOverview(
 
   // 4. Treatment & Safety
   const allergyLabels = (detail?.allergies ?? []).map(item => item.display || item.code).filter(Boolean)
-  const activePrescription = detail?.medicationConclusion?.prescription
-  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescription && activePrescription.status !== 'withdrawn'
-    ? activePrescription.items.map((item, idx) => ({
-        id: `${item.catalogItemId}:${idx}`,
-        display: item.display,
-        detail: [item.doseText, item.frequencyCode, item.routeCode, item.courseDays ? `${item.courseDays}${zh ? '天' : 'd'}` : '']
-          .filter(Boolean)
-          .join(' · '),
-      }))
-    : []
+  const activePrescriptions = (detail?.medicationConclusion?.prescriptions ?? [])
+    .filter(isActiveOutpatientPrescription)
+    .toSorted((left, right) => {
+      const leftTime = Date.parse(left.authoredAt)
+      const rightTime = Date.parse(right.authoredAt)
+      const timeDelta = (Number.isNaN(leftTime) ? 0 : leftTime) - (Number.isNaN(rightTime) ? 0 : rightTime)
+      if (timeDelta !== 0) return timeDelta
+      const seqDelta = (left.batchSequence ?? Number.MAX_SAFE_INTEGER) - (right.batchSequence ?? Number.MAX_SAFE_INTEGER)
+      if (seqDelta !== 0) return seqDelta
+      const numberDelta = left.number.localeCompare(right.number)
+      return numberDelta !== 0 ? numberDelta : left.id.localeCompare(right.id)
+    })
+  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescriptions.flatMap((rx, rxIndex) => {
+    const isExternal = rx.category === 'external'
+    const sequencePart = activePrescriptions.length > 1 ? `Rp ${rxIndex + 1}` : undefined
+    const badgeParts = [
+      sequencePart,
+      isExternal ? (zh ? '外延' : 'Ext') : (activePrescriptions.length > 1 ? (zh ? '本院' : 'Local') : undefined),
+    ].filter(Boolean)
+    const prescriptionBadge = badgeParts.length > 0 ? badgeParts.join(' · ') : undefined
+    return rx.items.map((item, idx) => ({
+      id: `${rx.id}:${item.catalogItemId}:${idx}`,
+      display: item.display,
+      detail: [item.doseText, item.frequencyCode, item.routeCode, item.courseDays ? `${item.courseDays}${zh ? '天' : 'd'}` : '']
+        .filter(Boolean)
+        .join(' · '),
+      ...(prescriptionBadge !== undefined ? { prescriptionBadge } : {}),
+    }))
+  })
   const openRxGroup = changeset?.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')
   const openRxItems = openRxGroup ? (prescriptionSheetGroupPayloadSchema.safeParse(openRxGroup.payload).data?.items ?? []) : []
   const draftMedications: AdviceOverviewMedicationEntry[] = openRxItems.map(item => {
@@ -793,7 +814,9 @@ export function deriveOutpatientAdviceOverview(
   const admissionAssessmentHint = llmTreatment?.dispositionAlert ?? deterministicAdmissionAssessmentHint
 
   const treatmentCollapsedHint = issuedMedications.length > 0
-    ? (zh ? `已签发 ${issuedMedications.length} 种用药` : `${issuedMedications.length} issued`)
+    ? (activePrescriptions.length > 1
+        ? (zh ? `已签发 ${activePrescriptions.length} 张处方（${issuedMedications.length} 种药）` : `${activePrescriptions.length} Rx issued (${issuedMedications.length} meds)`)
+        : (zh ? `已签发 ${issuedMedications.length} 种用药` : `${issuedMedications.length} issued`))
     : hasNoMedication
       ? (zh ? '已确认无需用药' : 'No medication confirmed')
       : draftMedications.length > 0

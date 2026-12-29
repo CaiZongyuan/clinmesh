@@ -4,24 +4,28 @@
 
 ## 门诊处方分轨、无需用药结论与撤回
 
-### 本院药房与国家参考目录分轨开具
+<a id="本院药房与国家参考目录分轨开具"></a>
 
-门诊处方草稿是病例级 domain-native 聚合，保存 1–8 条受控药品、单次剂量、频次、受控给药途径（`routeCode`）、疗程与数量，并以 `Encounter` expected version 和单调递增的 `expectedDraftVersion` 执行 CAS 更新；临床目录通过 `prescriptionConclusionSupported` 声明当前 Epoch 是否启用独立用药结论能力。草稿支持同窗连续加入、逐行编辑与移除（已加入行的本地未保存修改必须先保存，才允许提交正式开具或应用 Agent 建议覆盖），保存或删除草稿均不创建 FHIR `MedicationRequest`；医生端「删除草稿」一次确认后先删除服务端草稿，成功后再清除本机未提交输入。
+### 本院药房与国家参考目录混源录入、5 味自动拆方与多张处方
 
-国家参考目录支持以持久化 `productId` 精确读取具体品规，并返回经过 schema 校验的名称、包装与允许给药途径；未知或停用品规返回空列表。门诊待签批处方的刷新恢复、助手起草与旧私稿迁入共用该读取结果，名称、说明书入口、编辑目标及目录来源限制保持一致，不依赖当前搜索页。
+门诊处方草稿是病例级 domain-native 聚合，编辑态保留单组草稿并允许录入 1–32 条受控药品（`MAX_PRESCRIPTION_DRAFT_ITEMS = 32`），保存单次剂量、频次、受控给药途径（`routeCode`）、疗程与数量，并以 `Encounter` expected version 和单调递增的 `expectedDraftVersion` 执行 CAS 更新；临床目录通过 `prescriptionConclusionSupported` 声明当前 Epoch 是否启用独立用药结论能力。草稿支持同窗连续加入、逐行编辑与移除（已加入行的本地未保存修改必须先保存，才允许提交正式开具或应用 Agent 建议覆盖），保存或删除草稿均不创建 FHIR `MedicationRequest`；医生端「删除草稿」一次确认后先删除服务端草稿，成功后再清除本机未提交输入。
 
-门诊药品来源显式划分为默认选中的「本院药房」（当前启用的门诊可用院内常备药目录）与「国家参考目录」（电子外延处方品规，在 `ReferenceDataService` 读取边界按剂型与通用名确定性派生 `defaultRouteCode` 与 `allowedRouteCodes`，不改动底层 Reference SQLite 物理列与发布 `content_hash`）。单张处方在草稿保存、直接正式开具与建议待办确认三个入口统一强制单一目录来源，混选两类来源一律返回 `CATALOG_CONFLICT`（`PRESCRIPTION_MIXED_CATALOG_SOURCES`）。正式开具按整张处方单笔 Command 原子执行：现代 `Consultation` 门诊病例统一先核验已签署首版根病历（`CLINICAL_DOCUMENT_UNSIGNED`）与有效已确认主诊断（`DIAGNOSIS_UNCONFIRMED`，见[门诊业务流程](outpatient-workflows.md#专科动态病史策略与不可变文书签署修订)），事务内重新读取目录与最新已确认正式诊断，核验药品联合禁忌、诊断适应证、有效药物过敏、单次／单日剂量、频次、允许给药途径（超范围返回 `PRESCRIPTION_ROUTE_NOT_ALLOWED`）、疗程与总数量（任一药品不满足即整单回滚并保留全部待开行；网络超时等结果未知时通过限定病例与 `prescription` 类别的医生 Session 回执接口恢复），由 `prescription_authorship` 通过 `workspace_actor` 与 `Practitioner Role` 复合外键记录负责身份，清空草稿正文并递增草稿版本：
+国家参考目录支持以持久化 `productId` 精确读取具体品规，并返回经过 schema 校验的名称、包装与允许给药途径；未知或停用品规返回空列表。门诊待签批处方的刷新恢复、助手起草与旧私稿迁入共用该读取结果，名称、说明书入口与编辑目标保持一致，不依赖当前搜索页。
 
-- **本院药房处方**：原子创建带稳定处方号的 `Prescription` 聚合、每种药品一条 `active` FHIR R5 `MedicationRequest`、药品 `ChargeItem` 与 `Charge Record`；当门诊 `Encounter` 已完诊且处方保持 `signed` 未撤回时向收费员开放收费与医保结算，全额收齐后移交本院药房调剂发药。
-- **国家参考目录外延处方**：同样创建稳定处方号、`Prescription` 与 `MedicationRequest`，满足门诊完诊的“用药结论已记录”门禁并支持未撤回时按统一规则撤回，但不创建 `0 元` `ChargeItem` 或 `Charge Record`，不进入本院收费队列与本院药房发药流转。分轨取舍见[门诊本院药房与国家外延处方分轨决策](../decisions/implemented/architecture/2026-11-05-outpatient-external-prescription-split.md)。
+门诊药品来源划分为默认选中的「本院药房」（当前启用的门诊可用院内常备药目录）与「国家参考目录」（电子外延处方品规，在 `ReferenceDataService` 读取边界按剂型与通用名确定性派生 `defaultRouteCode` 与 `allowedRouteCodes`，不改动底层 Reference SQLite 物理列与发布 `content_hash`）。草稿录入与正式开具允许在同一张待签网格内自由混选本院药房与国家参考目录药品，单草稿上限 32 味。正式开具由 `@clinmesh/core/medication-safety` 的纯函数 `splitOutpatientPrescriptionItems` 在单笔原子事务内执行确定性自动拆方：先按目录来源分流（全部本院药房药品归入 `prescription_category = 'western-or-patent'` 在前，全部国家参考目录药品归入 `prescription_category = 'external'` 在后；数据库与契约同时预留 `prescription_category = 'herbal-decoction'` 枚举以解耦中药饮片处方模型），再在各自来源内按原始录入顺序每张最多 5 味药（`MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS = 5`）顺序切分，共享同一 `batch_id` 并连续赋予 1-based `batch_sequence` / `batch_total`。现代 `Consultation` 门诊病例开具前统一核验已签署首版根病历（`CLINICAL_DOCUMENT_UNSIGNED`）与有效已确认主诊断（`DIAGNOSIS_UNCONFIRMED`，见[门诊业务流程](outpatient-workflows.md#专科动态病史策略与不可变文书签署修订)），事务内重新读取目录、最新已确认正式诊断及同病例其余全部有效处方（含本院与外延），对「同病例其余有效处方 ∪ 本次提交药品」执行跨处方安全分级校验：单次草稿内重复与不同品规之间的药理互斥联合禁忌（如 ACEI+ARB、双他汀、双 P2Y12）继续硬拦截，跨已有生效处方的同品规补开改为黄牌提示（`PRESCRIPTION_SAME_MEDICATION_REFILL`，允许医生核对后补量）并按同诊次累计总量上限执行硬守卫（超目录上限返回 `PRESCRIPTION_DOSAGE_NOT_ALLOWED`），同时校验诊断适应证、有效药物过敏、单次／单日剂量、频次、允许给药途径（超范围返回 `PRESCRIPTION_ROUTE_NOT_ALLOWED`）、疗程与总数量（任一药品不满足即整单回滚并保留全部待开行；公开响应与病例视图统一使用纯复数 `prescriptions` 契约，历史单数命令回执由 `CommandExecutor` 层的 `normalizeReplayData` 钩子向后投影）。同一次接诊允许医生多次补开新处方（生成新的独立 `batch_id`）：
 
-### 无需用药结论与受控处方撤回
+- **本院药房处方（`western-or-patent`）**：每张拆出处方原子创建带稳定处方号的 `Prescription` 聚合、每种药品一条 `active` FHIR R5 `MedicationRequest` 及独立药品 `ChargeItem` / `Charge Record`；签发后即具备本院收费与药房调剂资格（收费、医保及放行口径见[收费、结算与医保](billing-and-insurance.md#门诊只读账单与分次多费用合并收款)，病例状态与完诊收敛见[门诊业务流程](outpatient-workflows.md#主接诊责任与七项完诊门禁)）。
+- **国家参考目录外延处方（`external`）**：同样按每张 ≤5 味原子创建稳定处方号、`Prescription` 与 `MedicationRequest`，满足门诊完诊的“用药结论已记录”门禁并支持未撤回时按统一规则单张撤回，但严格保持零院内账项（不创建 `0 元` `ChargeItem` 或 `Charge Record`），不进入本院收费队列与本院药房发药流转，且拒绝药师审方与退回。设计取舍见[门诊西药与中成药多张处方、5 味自动拆方与签即流转决策](../decisions/implemented/architecture/2026-12-28-outpatient-multi-prescription-and-sign-to-flow.md)与[门诊本院药房与国家外延处方分轨决策](../decisions/implemented/architecture/2026-11-05-outpatient-external-prescription-split.md)。
 
-`无需用药` 结论是独立的 domain-native 正式事实（现代 `Consultation` 门诊同样受首版病历签署与主诊断确认前置门禁约束），记录负责 Actor、`Practitioner Role` 与虚拟业务时间，绝不用空 `Prescription` 或空 `MedicationRequest` 冒充。有效未撤回、未退回处方与无需用药结论严格互斥；确认无需用药同步清空处方草稿并递增草稿版本，已开具处方在合法撤回后方可改记无需用药结论。
+<a id="无需用药结论与受控处方撤回"></a>
+
+### 无需用药结论与受控单张处方撤回
+
+`无需用药` 结论是独立的 domain-native 正式事实（现代 `Consultation` 门诊须先签署首版根病历、满足专病号同诊报告复核安全线并记录任意非排除主诊断 `confirmed` / `provisional` / `unconfirmed`；正式处方签发仍严格要求 `confirmed` 主诊断，见[门诊业务流程](outpatient-workflows.md#主接诊责任与七项完诊门禁)与[门诊轻症观察与健康咨询无用药结案路径](../decisions/implemented/architecture/2026-12-28-outpatient-mild-observation-closure.md)），记录负责 Actor、`Practitioner Role` 与虚拟业务时间，绝不用空 `Prescription` 或空 `MedicationRequest` 冒充。病例内任意未撤回、未退回的生效处方与无需用药结论严格互斥：存在任意生效处方时禁止确认无需用药（须先逐张撤回全部生效处方），确认无需用药同步清空处方草稿并递增草稿版本，在撤回无需用药结论后方可开具处方。
 
 负责医生在接诊中通过 `encounter.medication-conclusion.withdraw-none` 撤回无需用药结论，携带就诊版本、当前结论 ID 与结论版本。系统在同一事务内追加 `no_medication_conclusion_withdrawal` 并递增原结论版本。撤回后可重新确认或开方，完诊后不可撤回该结论。病例详情的 `prescriptionHistory`、`noMedicationHistory` 分别保留签发和撤回事实，已撤回项不满足完诊条件。
 
-处方撤回通过追加不可变的 `prescription_withdrawal` 事实表达（`prescription.withdraw`），严禁物理删除或覆盖原 `Prescription`。仅当处方处于 `signed` 或 `paid`、尚未发生任何药房调剂、不存在未知或部分收款、且不存在有效医保分配时，才允许携带 `Prescription` expected version 与全部关联 `MedicationRequest` expected versions 执行撤回（即使基金与个人账户支付均为零的医保分配也可能已累计患者年度起付线，须先由收费员撤销原医保待遇并追加年度补偿后才能撤回处方）。撤回成功后，全部 `MedicationRequest` 更新为 `cancelled` 并保留完整 FHIR 历史，`Prescription` 版本递增且读模型投影为 `withdrawn`；未收款的药品费用移出收费员待收队列，已全额收款的记录保留原支付历史且不隐式触发退款（由收费员按需办理费用冲减与原款退回），药房队列、审核与发药入口全面拒绝已撤回处方。
+处方撤回以单张 `prescriptionId` 为粒度通过追加不可变的 `prescription_withdrawal` 事实表达（`prescription.withdraw`），严禁物理删除或覆盖原 `Prescription`，也不影响同病例其余已生效或已发药处方。仅当目标处方处于 `signed` 或 `paid`、尚未发生任何药房调剂、不存在未知或部分收款、且不存在有效医保分配时，才允许携带 `Prescription` expected version 与该张处方全部关联 `MedicationRequest` expected versions 执行局部撤回（即使基金与个人账户支付均为零的医保分配也可能已累计患者年度起付线，须先由收费员撤销对应病例级医保待遇并追加年度补偿后才能撤回目标处方）。撤回成功后，该张处方关联的 `MedicationRequest` 更新为 `cancelled` 并保留完整 FHIR 历史，`Prescription` 版本递增且读模型投影为 `withdrawn`；未收款的该张药品费用移出收费员待收队列，已全额收款的记录保留原支付历史且不隐式触发退款（由收费员按需办理费用冲减与原款退回），药房队列、审核与发药入口全面拒绝已撤回处方。
 
 ## 下游退回与新组重签
 
@@ -29,7 +33,7 @@
 
 药师审方、病区护士校对与住院药师发药分别通过 `prescription.return`、`inpatient.order.return`、`inpatient.dispense.return` 退回尚未执行的处方或医嘱，均为仅对应岗位本人可执行的 `command / write`。理由必填，校验处方或医嘱版本；发药退回还校验当前执行任务版本。已审方的门诊处方、已校对的护士新医嘱、任何已发药或已执行的住院医嘱均拒绝退回。每个岗位只记录自己的核对结论。
 
-被退回的门诊处方进入 `returned`，保留原处方、药品请求和支付历史，退出发药队列；同病例的部分唯一索引仅约束未撤回、未退回的有效处方，失效处方释放病例的当前处方绑定，旧库中已有撤回事实的绑定同样规范化释放，撤回记录和处方草稿保留，医生可以另开新处方。原款不隐式退款，收费员按原费用办理冲减与退款。住院医嘱退回进入 `returned` 终态，不再计入转科交接、出区和结算的待处理医嘱；校对记录保留理由与岗位，尚未执行的任务取消；FHIR 请求同步取消或撤销，既有发药与给药事实不可覆盖。
+被退回的门诊处方进入 `returned`，保留原处方、药品请求和支付历史，退出发药队列；数据库索引 `prescription_case_status_idx` 支持同病例并存多张有效处方，被退回处方仅自身失效并释放跨方重复／互斥占位，不影响同病例其他已生效或已发药处方，原款不隐式退款，收费员按原费用办理冲减与退款。单轨 `ClinicalChangeset` 中，编辑态维持单组 `prescription-sheet` 草稿（上限 32 味）并在签批预演输出确定性 `prescriptionSplit` 拆方摘要；正式签批与失败恢复／同事接手对账在同一事务内将原草稿组转置为 `skipped`，并按拆方结果原子物化 N 条共享同批 `batchId` 的 1:1 `committed` 处方组（每组 `payload` 仅含该张处方的 ≤5 味药、`receipt` 与 `effects` 精确绑定单张 `prescriptionId`、`prescriptionMeta` 投影处方号与分张序号，仅首张承接原 `return_source`）。药师局部退回精准命中对应单张处方的 `committed` 组；医生点击「修改后重签」仅回填被退回该张处方的药品并关联 `returnSource`，多张处方同时被退回或已有独立补开草稿时继续遵守单草稿槽防覆盖机制（一次处理一张退回处方，独立放弃与恢复互不干扰）。住院医嘱退回进入 `returned` 终态，不再计入转科交接、出区和结算的待处理医嘱；校对记录保留理由与岗位，尚未执行的任务取消；FHIR 请求同步取消或撤销，既有发药与给药事实不可覆盖。
 
 `pharmacy` 定义本院退回通知扩展点，`clinical-proposal` 在连接阶段注入，关闭该模块时不产生变更通知。原签批组保持 `committed`，在已有列记录下游状态、来源、理由、时间与单调序号。医院推送经内核 `external-clinical-write` 入站可靠性接口处理，继续使用游标、心跳与死信；业务时钟每分钟扫描尚待跟踪的外部组，以原执行幂等键查询回执。组更新以数据库序号条件拒绝乱序覆盖，回执身份不符或缺少退回／取消理由的消息拒绝入账。较新状态到达时，旧退回及其处理方式、重签引用和时间归档到同事务的审计事件与原组只读历史 `returnHistory`，当前处理列清空以对应新状态；新退回须重新处理，较新受理或完成状态正常入账。已处理退回的外部组仍可按原键跟踪后续状态。
 
@@ -75,7 +79,7 @@ Hospital Baseline 默认启用心血管及基础内科常备药并初始化合�
 
 药房在调剂阶段按先到期先出或场景批次策略分配真实库存批次，不要求医生在处方或医嘱开立阶段绑定物理批号；每次实际调剂均原子创建 `MedicationDispense` 与不可变库存流水 `InventoryMovement`，严禁覆盖历史库存移动记录。
 
-门诊药房仅受理 `Encounter` 已完诊、未撤回且费用（含患者实收与有效医保覆盖）已收齐的本院处方；完成发药后触发统一的 `Scenario Run` 完成条件检查（若仍存在未完诊门诊、未归档住院、待转收住院证或未结清的门诊检查取消退款责任，则保持 `Scenario Run` 为 `active`）。已发药项目在办理退费前必须先满足退药或受控豁免条件。
+门诊药房受理未撤回且费用（含患者实收与有效医保覆盖）已收齐的本院处方（不卡就诊完结；同病例拆出的多张本院处方作为独立条目展示同批分张序号并各自审方、发药或退回，互不阻塞）；单张发药完成后由[病例状态聚合与收口合同](outpatient-workflows.md#主接诊责任与七项完诊门禁)统一判定病例与 `Scenario Run` 终态。已发药项目在办理退费前必须先满足退药或受控豁免条件。
 
 住院药师可在同一患者、同次住院内集中核对最多 20 张待发药执行任务，逐项审阅药品、完整制剂剂量、目标库存批次与计划执行时点后按序调用 `inpatient.dispense` Command：每单独立校验医嘱有效状态、任务状态与批次库存 CAS，原子写入 `MedicationDispense`、库存扣减流水以及按 `dispense` 触发点计收的住院药品账项（归属发生时患者所在科室），但不生成 `MedicationAdministration` 给药事实。同一集中办理批次内的后续项目仅认可本批前序回执已证明成功的库存扣减增量；一旦检测到外部并发库存变动则要求刷新重审，遇到网络未知结果立即暂停余项并在查明原回执后重新核对。
 

@@ -47,8 +47,9 @@ it('部分失败保留已提交组、失败组与原执行键，阻止新签批�
 it('选择签批项只改变本次选择，丢弃指定草稿组不影响其他组与正式医嘱', async () => {
   const s = mountSingleTrack('orders', { medicationCatalog: true, diagnosed: true }), user = userEvent.setup()
   const dialog = await addBoth(user); await user.click(within(dialog).getByRole('button', { name: '完成选择' }))
-  await user.click(screen.getByRole('button', { name: '选择签批项' }))
-  const choices = screen.getAllByRole('checkbox'); expect(choices).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: /选择签批项/ }))
+  const selector = document.querySelector<HTMLElement>('[data-changeset-group-selector="true"]')!
+  const choices = within(selector).getAllByRole('checkbox'); expect(choices).toHaveLength(2)
   await user.click(choices[0]!)
   expect(screen.getByRole('button', { name: '签批 (1)' })).toBeDefined()
   expect(s.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(2)

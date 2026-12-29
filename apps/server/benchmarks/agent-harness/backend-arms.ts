@@ -163,9 +163,9 @@ export function compactOperationOutput(opId: string, raw: unknown): unknown {
       } : undefined,
       medicationConclusion: medConclusion ? {
         draftVersion: medConclusion.draftVersion,
-        hasPrescription: medConclusion.prescription != null,
+        hasPrescription: Array.isArray(medConclusion.prescriptions) && medConclusion.prescriptions.length > 0,
         hasNoMedication: medConclusion.noMedication != null,
-        prescription: medConclusion.prescription ?? null,
+        prescriptions: medConclusion.prescriptions ?? [],
         noMedication: medConclusion.noMedication ?? null,
       } : null,
       laboratoryReports: labReqs.map(r => {

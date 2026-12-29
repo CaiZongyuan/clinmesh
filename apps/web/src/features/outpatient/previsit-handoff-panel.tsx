@@ -16,7 +16,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { apiGet } from '../../shell/api-client.ts'
 import { useClinicalNow } from '../../shell/clinical-date-time.ts'
-import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { createPreloadableLoader, lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import {
@@ -39,7 +39,16 @@ const Documents = lazyWorkspace(() => import('./external-documents.tsx'), 'overl
 const loadPrevisitImportDialog = () => import('./previsit-import-dialog.tsx').then(mod => ({ default: mod.PrevisitImportDialog }))
 const LazyPrevisitImportDialog = lazyWorkspace(loadPrevisitImportDialog, 'overlay')
 const LazyPrevisitRawDialog = lazyWorkspace(() => import('./previsit-raw-dialog.tsx'), 'overlay')
-const LazyPrevisitHandoffDrawer = lazyWorkspace(() => import('./previsit-handoff-drawer.tsx'), 'parent')
+const previsitHandoffDrawerLoader = createPreloadableLoader(() => import('./previsit-handoff-drawer.tsx'))
+const LazyPrevisitHandoffDrawer = lazyWorkspace(
+  previsitHandoffDrawerLoader,
+  'parent',
+  ({ zh }) => (
+    <section className="overflow-hidden rounded-lg border border-border bg-card px-3 py-2.5 text-xs text-muted-foreground" role="status">
+      {zh ? '正在展开诊前交接…' : 'Opening previsit handoff…'}
+    </section>
+  ),
+)
 
 // Remember standalone expanded preference per case across tab switches (default collapsed).
 const expandedStateByCase = new Map<string, boolean>()
@@ -75,8 +84,9 @@ export interface PrevisitReferenceTriggerMeta {
 
 export interface PrevisitReferenceState {
   readonly kind: 'handoff' | 'consultation-facts' | 'error' | null
+  readonly preloadDrawer: () => void
   readonly triggerMeta: PrevisitReferenceTriggerMeta | null
-  readonly renderDrawer: (onCollapse: () => void) => ReactNode
+  readonly renderDrawer: (onCollapse?: () => void) => ReactNode
   readonly modals: ReactNode
 }
 
@@ -349,9 +359,14 @@ export function usePrevisitReferenceState({
     </>
   )
 
+  const preloadDrawer = () => {
+    previsitHandoffDrawerLoader.preload()
+  }
+
   if (!enabled) {
     return {
       kind: null,
+      preloadDrawer,
       triggerMeta: null,
       renderDrawer: () => null,
       modals,
@@ -362,6 +377,7 @@ export function usePrevisitReferenceState({
     const label = zh ? '诊前交接' : 'Previsit handoff'
     return {
       kind: 'error',
+      preloadDrawer,
       triggerMeta: {
         key: 'previsit-handoff',
         label,
@@ -377,17 +393,19 @@ export function usePrevisitReferenceState({
           <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
             <ClipboardListIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
             <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-expanded={true}
-              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={onCollapse}
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
+            {onCollapse === undefined ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-expanded={true}
+                className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={onCollapse}
+              >
+                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                <span>{zh ? '收起' : 'Collapse'}</span>
+              </Button>
+            )}
           </header>
           <p className="px-3 py-2 text-xs text-warning" role="status">
             {zh ? '诊前交接暂不可用，请当面核对。' : 'Previsit handoff unavailable. Verify in person.'}
@@ -481,6 +499,7 @@ export function usePrevisitReferenceState({
     if (factRows.length === 0) {
       return {
         kind: null,
+        preloadDrawer,
         triggerMeta: null,
         renderDrawer: () => null,
         modals,
@@ -489,6 +508,7 @@ export function usePrevisitReferenceState({
     const label = zh ? '诊中事实' : 'Consultation facts'
     return {
       kind: 'consultation-facts',
+      preloadDrawer,
       triggerMeta: {
         key: 'consultation-facts',
         label,
@@ -507,17 +527,19 @@ export function usePrevisitReferenceState({
             {factCountsSummary ? (
               <span className="text-xs text-muted-foreground tabular-nums">{factCountsSummary}</span>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-expanded={true}
-              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={onCollapse}
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
+            {onCollapse === undefined ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-expanded={true}
+                className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={onCollapse}
+              >
+                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                <span>{zh ? '收起' : 'Collapse'}</span>
+              </Button>
+            )}
           </header>
           {renderFactsList(false)}
         </section>
@@ -565,6 +587,7 @@ export function usePrevisitReferenceState({
 
   return {
     kind: 'handoff',
+    preloadDrawer,
     triggerMeta: {
       key: 'previsit-handoff',
       label,
@@ -683,6 +706,8 @@ export function PrevisitHandoffPanel({
                 : 'border-border/80 bg-card text-foreground hover:bg-muted/50',
             )}
             onClick={() => setExpandedRemembered(true)}
+            onFocus={state.preloadDrawer}
+            onPointerEnter={state.preloadDrawer}
           >
             <TriggerIcon
               aria-hidden="true"

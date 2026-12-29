@@ -469,6 +469,15 @@ export interface CdsClinicalDataPort {
     readonly doseText?: string | undefined
     readonly frequencyCode?: string | undefined
   }>
+  readActiveOutpatientPrescriptionItems?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): ReadonlyArray<{
+    readonly catalogItemId: string
+    readonly external: boolean
+    readonly doseText: string
+    readonly frequencyCode: string
+  }>
   readLocalPrescriptionMetaByMedicationRequestId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
   ): ReadonlyMap<string, { readonly courseDurationMs: number; readonly prescriptionStatus: string }>
@@ -681,6 +690,7 @@ export interface CdsPort {
       readonly caseId?: string | undefined
       readonly patientId?: string | undefined
       readonly diagnosisCodes?: readonly string[] | undefined
+      readonly activeMedications?: readonly QualityMedication[] | undefined
       readonly medications: readonly QualityMedicationCandidate[]
     },
   ): ClinicalQualityCheck
@@ -691,6 +701,7 @@ export interface CdsPort {
       readonly encounterId: string
     },
   ): ClinicalQualityCheck
+  hasUndismissedHighRiskBlockingPrompts?(context: ActorContext, caseId: string): boolean
   evaluateInpatientOrderQuality(
     context: ActorContext,
     input: {
@@ -881,6 +892,15 @@ export interface CdsPharmacyPeerPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
   ): Array<{ readonly catalogItemId: string; readonly doseText?: string | undefined; readonly frequencyCode?: string | undefined }>
+  readActiveOutpatientPrescriptionItems?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): Array<{
+    readonly catalogItemId: string
+    readonly external: boolean
+    readonly doseText: string
+    readonly frequencyCode: string
+  }>
   readLocalPrescriptionMetaByMedicationRequestId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
   ): Map<string, { readonly courseDurationMs: number; readonly prescriptionStatus: string }>

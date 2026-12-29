@@ -541,19 +541,22 @@ async function completeMedicationEncounter(s: Awaited<ReturnType<typeof setup>>)
   encounterCompletionResponseSchema.parse(await completed.json())
 }
 
-it('未完诊处方即使可由个人账户全额覆盖，也拒绝医保预览且不进入药房', async () => {
+it('未完诊已签发处方即开放医保结算，个人账户全额覆盖后进入药房队列且病例保持在诊', async () => {
   const s = await setup(0), path = `/api/his/v1/insurance/outpatient/${s.target.id}`
   await settle(s)
   s.runtime.database.driver.prepare("UPDATE outpatient_catalog SET price_fen=100 WHERE item_id='medication-oseltamivir'").run()
   const signed = await issueMedication(s)
-  const read = async () => insuranceStateSchema.parse(await (await s.runtime.app.request(path, { headers: { cookie: s.cashier } })).json())
-  const before = await read()
-  const response = await s.write(path + '/preview', { planCode: 'employee-v1' })
-  expect(response.status, await response.clone().text()).toBe(409)
-  expect(await response.json()).toMatchObject({ error: { code: 'INSURANCE_FUNDS_CONFLICT' } })
-  expect(await read()).toEqual(before)
+  const previewRes = await s.write(path + '/preview', { planCode: 'employee-v1' })
+  expect(previewRes.status, await previewRes.clone().text()).toBe(200)
+  const preview = insurancePreviewResponseSchema.parse(await previewRes.json()).data
+  expect(preview.settlement.patientFen).toBe(0)
+  expect(preview.settlement.accountFen).toBe(1000)
+  const confirmRes = await s.write(path + '/confirm', { previewId: preview.previewId, commitToken: preview.commitToken })
+  expect(confirmRes.status, await confirmRes.clone().text()).toBe(200)
   const queue = pharmacyQueueSchema.parse(await (await s.runtime.app.request('/api/his/v1/pharmacy/queue?status=pending&pageSize=20', { headers: { cookie: await signIn(s.runtime, 'pharmacist@demo.clinmesh.local', 'Synthetic-Demo-Password-2026!') } })).json())
-  expect(queue.items.some(item => item.prescriptionId === signed.prescription.id)).toBe(false)
+  expect(queue.items.some(item => item.prescriptionId === signed.prescriptions[0]!.id)).toBe(true)
+  const detail = doctorCaseDetailSchema.parse(await (await s.runtime.app.request(`/api/his/v1/doctor/cases/${s.target.id}`, { headers: { cookie: s.doctor } })).json())
+  expect(detail.status).toBe('revisit-draft')
 }, 60000)
 
 it('冲减后的处方按净费用判断部分收款，净额收齐且未发药时允许撤方', async () => {
@@ -566,10 +569,10 @@ it('冲减后的处方按净费用判断部分收款，净额收齐且未发药�
   )).json())
   const readPrescription = async () => doctorCompletedCaseDetailSchema.parse(await (await s.runtime.app.request(
     `/api/his/v1/doctor/completed-cases/${s.target.id}`, { headers: { cookie: s.doctor } },
-  )).json()).medicationConclusion!.prescription!
+  )).json()).medicationConclusion!.prescriptions![0]!
   const withdraw = async () => {
     const prescription = await readPrescription()
-    return s.write(`/api/his/v1/prescriptions/${signed.prescription.id}/actions/withdraw`, {
+    return s.write(`/api/his/v1/prescriptions/${signed.prescriptions[0]!.id}/actions/withdraw`, {
       expectedPrescriptionVersion: prescription.version,
     }, s.doctor, randomUUID(), Object.fromEntries(prescription.items.map(item => [
       `MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion,
@@ -615,9 +618,9 @@ it('零基金和账户支付的处方须先撤销待遇，补偿年度累计后�
   expect(before.balance.eligibleFen).toBe(800)
   const readBill = async () => billingCaseSchema.parse(await (await s.runtime.app.request(`/api/his/v1/billing/cases/${s.target.id}`, { headers: { cookie: s.cashier } })).json())
   const readInsurance = async () => insuranceStateSchema.parse(await (await s.runtime.app.request(path, { headers: { cookie: s.cashier } })).json())
-  const withdraw = () => s.write(`/api/his/v1/prescriptions/${signed.prescription.id}/actions/withdraw`, {
-    expectedPrescriptionVersion: signed.prescription.version,
-  }, s.doctor, randomUUID(), Object.fromEntries(signed.prescription.items.map(item => [
+  const withdraw = () => s.write(`/api/his/v1/prescriptions/${signed.prescriptions[0]!.id}/actions/withdraw`, {
+    expectedPrescriptionVersion: signed.prescriptions[0]!.version,
+  }, s.doctor, randomUUID(), Object.fromEntries(signed.prescriptions[0]!.items.map(item => [
     `MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion,
   ])))
   const originalBill = await readBill()
@@ -652,7 +655,7 @@ it('检验已收患者额后新增处方可继续结算，原检验待遇仍有�
   const second = await settle(s)
   expect(second.activeSettlements).toHaveLength(2)
   expect(second.active?.source.charges.map((row) => row.coverage.code)).toEqual([
-    `synthetic-op-medication:Prescription/${signed.prescription.id}`,
+    `synthetic-op-medication:Prescription/${signed.prescriptions[0]!.id}`,
   ])
   const bill = billingCaseSchema.parse(
     await (

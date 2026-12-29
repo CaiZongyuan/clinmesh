@@ -1359,7 +1359,14 @@ export function AdviceCards({
               <div className="flex flex-col gap-0.5 border-b border-border/60 pb-1.5 last:border-b-0 last:pb-0" key={item.id}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-foreground">{item.display}</span>
-                  <Badge className="px-1.5 py-0 text-[11px]" variant="success">{zh ? '已签发' : 'Issued'}</Badge>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {item.prescriptionBadge ? (
+                      <Badge className="px-1.5 py-0 font-mono text-[10px] tabular-nums" variant="outline">
+                        {item.prescriptionBadge}
+                      </Badge>
+                    ) : null}
+                    <Badge className="px-1.5 py-0 text-[11px]" variant="success">{zh ? '已签发' : 'Issued'}</Badge>
+                  </div>
                 </div>
                 {item.detail ? <span className="text-xs text-muted-foreground tabular-nums">{item.detail}</span> : null}
               </div>

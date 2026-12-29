@@ -94,7 +94,7 @@ behaviors:
     ownerEntity: AGG-ENCOUNTER
     behaviorType: QUERY
     triggerType: USER_ACTION
-    description: 只读计算并返回当前 Encounter 的七项稳定完诊门禁检查项及缺项页签导航目标（含签后未提交病历修订草稿拦截）。
+    description: 只读计算并返回当前 Encounter 的两档七项稳定完诊门禁检查项、缺项页签导航目标（含签后未提交病历修订草稿拦截与未处理药师退回拦截）以及轻症无用药场景下的弹窗一键确认无需用药资格标记 canConfirmNoMedication。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识
@@ -109,6 +109,10 @@ behaviors:
         label: 七项门禁明细
         type: Array
         required: true
+      - name: canConfirmNoMedication
+        label: 弹窗是否可直接确认无需用药
+        type: Boolean
+        required: false
     invokedRules: []
     producedEvents: []
     requiredPermissions:
@@ -214,7 +218,7 @@ behaviors:
     ownerEntity: AGG-DISPENSE
     behaviorType: QUERY
     triggerType: USER_ACTION
-    description: 按调剂状态分页列出已完诊、未撤回、未退回且费用已结清的本院药房待审方/待发药处方。
+    description: 按调剂状态分页列出已签发、未撤回、未退回且满足收费门禁条件的本院药房待审方/待发药处方（同病例可并存多张处方，附批次元数据）。
     inputParameters:
       - name: status
         label: 调剂状态
@@ -928,12 +932,12 @@ behaviors:
       - EV-DOC-ADMIN-CORRECT-LAB
 
   - id: BEH-RX-ISSUE
-    name: 签发单源门诊处方
+    name: 签发门诊多张处方（混源 5 味自动拆方）
     alias: 签发门诊处方
     ownerEntity: AGG-PRESCRIPTION
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 校验首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）、主诊断已确认（DIAGNOSIS_UNCONFIRMED）、单一来源分轨、受控给药途径与共享药事安全规则后签发本院药房或国家外延处方。
+    description: 校验首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）、主诊断已确认（DIAGNOSIS_UNCONFIRMED）、受控给药途径与跨同病例有效处方的共享药事安全规则后，按本院药房/国家参考目录分张且每张至多 5 味确定性自动拆方并原子签发一张或多张处方（本院处方签发即开放收费与调剂流转）。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识
@@ -1368,7 +1372,7 @@ behaviors:
     ownerEntity: AGG-DISPENSE
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 校验 Encounter 已完诊、处方未撤回且满足生效收费门禁策略（全院 required 须已缴费；external/waived 或关闭收费模块可直接受理已签处方）后完成药房审方并记录审方药师岗位。
+    description: 校验本院处方已签发、未撤回、未退回且满足生效收费门禁策略（签发即开放审方，不等待完诊；全院 required 须已缴费，external/waived 或关闭收费模块可直接受理已签处方）后完成药房审方并记录审方药师岗位。
     inputParameters:
       - name: prescriptionId
         label: 处方标识

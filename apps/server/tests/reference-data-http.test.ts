@@ -621,7 +621,7 @@ describe('Reference Data HTTP contract', () => {
     expect(prescriptionResponse.status).toBe(200)
     const prescription = issuePrescriptionResponseSchema.parse(
       await prescriptionResponse.json(),
-    ).data.prescription
+    ).data.prescriptions[0]!
     expect(prescription.items[0]).toMatchObject({
       catalogItemId: product.id,
       display: product.genericName,
@@ -694,7 +694,7 @@ describe('Reference Data HTTP contract', () => {
     expect(detailResponse.status).toBe(200)
     const detail = doctorCaseDetailSchema.parse(await detailResponse.json())
     expect(detail.diagnosis?.confirmation?.entries[0]?.display).toBe('原发性高血压')
-    expect(detail.medicationConclusion?.prescription?.items[0]?.display).toBe(product.genericName)
+    expect(detail.medicationConclusion?.prescriptions?.[0]?.items[0]?.display).toBe(product.genericName)
     expect(JSON.stringify(detail)).not.toMatch(/新版原发性高血压|新版血常规组合/)
   })
 
@@ -786,6 +786,16 @@ describe('Reference Data HTTP contract', () => {
         const result = referenceLaboratoryCatalogSearchSchema.parse(await response.json())
         expect(result.items.map(item => item.code)).toEqual(expectedCodes)
       }
+    }
+    for (const code of ['Z03.9', 'Z71.1', 'Z71.9', 'R05', 'R51'] as const) {
+      const conceptId = `preview-diagnosis:${code}`
+      const diagnosisResponse = await runtime.app.request(
+        `/api/his/v1/reference-catalogs/diagnoses?${new URLSearchParams({ conceptId })}`,
+        { headers: { cookie } },
+      )
+      expect(diagnosisResponse.status).toBe(200)
+      const diagnosisResult = referenceDiagnosisCatalogSearchSchema.parse(await diagnosisResponse.json())
+      expect(diagnosisResult.items).toEqual([expect.objectContaining({ code, id: conceptId })])
     }
   })
 

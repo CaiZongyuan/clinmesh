@@ -3,6 +3,12 @@ import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@clinmesh/ui/components/dropdown-menu'
 import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 
@@ -37,6 +43,12 @@ function UiPrimitivesContractFixture() {
           </Table>
         </CardContent>
       </Card>
+      <DropdownMenu open>
+        <DropdownMenuTrigger render={<Button data-testid="contract-menu-trigger" size="sm" type="button">菜单</Button>} />
+        <DropdownMenuContent data-testid="contract-menu-content">
+          <DropdownMenuItem>设置</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 }
@@ -56,7 +68,10 @@ const btnLg = document.querySelector<HTMLElement>('[data-testid="btn-lg"]')!
 const input = document.querySelector<HTMLElement>('[data-testid="contract-input"]')!
 const card = document.querySelector<HTMLElement>('[data-testid="contract-card"]')!
 const table = document.querySelector<HTMLElement>('[data-testid="contract-table"]')!
+const menuContent = document.querySelector<HTMLElement>('[data-testid="contract-menu-content"]')!
+const cardStyle = getComputedStyle(card)
 const tableStyle = getComputedStyle(table)
+const menuStyle = getComputedStyle(menuContent)
 
 const metrics = {
   buttonHeightsPx: {
@@ -67,7 +82,11 @@ const metrics = {
   },
   smallControlRadiusPx: parsePx(getComputedStyle(btnSm).borderTopLeftRadius),
   inputRadiusPx: parsePx(getComputedStyle(input).borderTopLeftRadius),
-  cardRadiusPx: parsePx(getComputedStyle(card).borderTopLeftRadius),
+  cardRadiusPx: parsePx(cardStyle.borderTopLeftRadius),
+  cardBoxShadow: cardStyle.boxShadow,
+  menuBorderWidthPx: parsePx(menuStyle.borderTopWidth),
+  menuBorderColor: menuStyle.borderTopColor,
+  menuBoxShadow: menuStyle.boxShadow,
   table: {
     fontSizePx: parsePx(tableStyle.fontSize),
     fontVariantNumeric: tableStyle.fontVariantNumeric,

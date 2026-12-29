@@ -791,6 +791,7 @@ operations:
     testRefs:
       - apps/server/tests/outpatient-signing-order-gate-http.test.ts
       - apps/server/tests/outpatient-prescription-catalog-http.test.ts
+      - apps/server/tests/outpatient-multi-prescription-http.test.ts
 
   - ontologyId: BEH-RX-CONFIRM-NONE
     operationId: encounter.medication-conclusion.confirm-none
@@ -1077,7 +1078,7 @@ rules:
 
   - ontologyId: RULE-RX-SINGLE-SOURCE-AND-SAFETY
     errorCodes:
-      - PRESCRIPTION_MIXED_CATALOG_SOURCES
+      - PRESCRIPTION_DOSAGE_NOT_ALLOWED
       - PRESCRIPTION_ROUTE_NOT_ALLOWED
       - CLINICAL_QUALITY_RED_LINE
     status: implemented

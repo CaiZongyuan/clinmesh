@@ -46,6 +46,7 @@ import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { buildClinicalSignPaperMeta, buildOutpatientPaperMeta, useResolvedPaperDiagnoses } from './clinical-document-paper.tsx'
+import { hasOpenPrescriptionChangesetDraft } from './mild-observation-closure-model.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
@@ -508,7 +509,11 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     if (activeCaseId) setReading({ caseId: activeCaseId, reportId })
   }
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
-  useEffect(() => { setCompletionReview(undefined) }, [pageScope])
+  const syncSignatureAfterModalNoMedRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    syncSignatureAfterModalNoMedRef.current = undefined
+    setCompletionReview(undefined)
+  }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
   const setActiveEncounter = useActiveEncounterStore(state => state.setActiveEncounter)
@@ -534,9 +539,44 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     signed: detail.data?.clinicalDocument?.signed, medication: detail.data?.medicationConclusion,
     documents: external.data,
   })
+  useEffect(() => {
+    if (
+      syncSignatureAfterModalNoMedRef.current === undefined
+      || syncSignatureAfterModalNoMedRef.current !== activeCaseId
+      || completionReview?.caseId !== activeCaseId
+      || confirmCaseNoMedication.isPending
+      || completion.isFetching
+    ) {
+      return
+    }
+    if (confirmCaseNoMedication.isError) {
+      syncSignatureAfterModalNoMedRef.current = undefined
+      return
+    }
+    const medicationConclusionComplete = completion.data?.items.some(
+      item => item.code === 'medication-conclusion-recorded' && item.status === 'complete',
+    ) === true
+    if (
+      detail.data?.medicationConclusion?.noMedication !== undefined
+      && medicationConclusionComplete
+    ) {
+      syncSignatureAfterModalNoMedRef.current = undefined
+      setCompletionReview({ caseId: activeCaseId, signature: completionSignature })
+    }
+  }, [
+    activeCaseId,
+    completion.data?.items,
+    completion.isFetching,
+    completionReview?.caseId,
+    completionSignature,
+    confirmCaseNoMedication.isError,
+    confirmCaseNoMedication.isPending,
+    detail.data?.medicationConclusion?.noMedication,
+  ])
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
   const closeCompletion = () => {
+    syncSignatureAfterModalNoMedRef.current = undefined
     restoreCompletionTrigger.current = true
     setCompletionReview(undefined)
   }
@@ -567,6 +607,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     },
   })
   const getItemName = useSignItemName(changesetController.changeset, changesetController.previewResult, catalog.data, locale === 'zh-CN', catalog.isError)
+  const hospitalMedicationIds = useMemo(
+    () => (catalog.data ? new Set(catalog.data.medications.map(medication => medication.id)) : undefined),
+    [catalog.data],
+  )
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
     setActiveCaseSection(returnTarget.section)
@@ -575,14 +619,26 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId || !consulting
       || changesetController.changeset?.changesetId !== returnTarget.changesetId) return
-    const element = Array.from(caseDetailRoot.current?.querySelectorAll<HTMLElement>('[data-returned-group-id]') ?? []).find(node =>
-      node.dataset.returnedGroupId === returnTarget.groupId && node.dataset.returnedSeq === String(returnTarget.downstreamStatusSeq)
-      && !node.closest('details, [hidden]'))
-    if (element && scrollAndFlashProposalElement(element)) {
-      element.focus({ preventScroll: true })
-      onLocated()
+    const root = caseDetailRoot.current
+    if (!root) return
+    const tryLocate = () => {
+      const element = Array.from(root.querySelectorAll<HTMLElement>('[data-returned-group-id]')).find(node =>
+        node.dataset.returnedGroupId === returnTarget.groupId && node.dataset.returnedSeq === String(returnTarget.downstreamStatusSeq)
+        && !node.closest('details, [hidden]'))
+      if (element && scrollAndFlashProposalElement(element)) {
+        element.focus({ preventScroll: true })
+        onLocated()
+        return true
+      }
+      return false
     }
-  })
+    if (tryLocate()) return
+    const observer = new MutationObserver(() => {
+      if (tryLocate()) observer.disconnect()
+    })
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] })
+    return () => observer.disconnect()
+  }, [activeCaseId, changesetController.changeset?.changesetId, consulting, onLocated, returnTarget])
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
     onSubmit: clinicalOverride => {
@@ -646,6 +702,20 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
         </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
           detail={detail.data} documents={external.data?.documents}
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
+          confirmNoMedicationAction={
+            completion.data.canConfirmNoMedication === true
+            && !hasOpenPrescriptionChangesetDraft(changesetController.changeset)
+              ? {
+                  error: confirmCaseNoMedication.variables?.caseId === activeCaseId ? confirmCaseNoMedication.error : null,
+                  onSubmit: () => {
+                    if (activeCaseId === undefined) return
+                    syncSignatureAfterModalNoMedRef.current = activeCaseId
+                    confirmCaseNoMedication.mutate({ caseId: activeCaseId })
+                  },
+                  pending: confirmCaseNoMedication.isPending && confirmCaseNoMedication.variables?.caseId === activeCaseId,
+                }
+              : undefined
+          }
           locale={locale} messages={messages} onBack={closeCompletion}
           onRead={reportId => { setCompletionReview(undefined); openReport(reportId) }}
           onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} /></>
@@ -655,7 +725,12 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             fallback={completionBar}
             previewNoteRef={previewNoteRef}
             priorNote={priorNote}
+            outpatientPrerequisites={detail.data === undefined ? undefined : {
+              clinicalNoteSigned: (detail.data.clinicalDocument?.signed.length ?? 0) > 0,
+              primaryDiagnosisConfirmed: detail.data.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary') === true,
+            }}
             getItemName={getItemName}
+            hospitalMedicationIds={hospitalMedicationIds}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
               || changesetController.rejectActionProposalMutation.isPending
@@ -1148,17 +1223,18 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                   error: withdrawCasePrescription.variables?.caseId === detail.data.caseId
                     ? withdrawCasePrescription.error
                     : null,
-                  onSubmit: () => {
-                    const prescription = detail.data.medicationConclusion?.prescription
-                    if (prescription !== undefined) {
-                      withdrawCasePrescription.mutate({
-                        caseId: detail.data.caseId,
-                        prescriptionId: prescription.id,
-                      })
-                    }
+                  onSubmit: prescriptionId => {
+                    withdrawCasePrescription.mutate({
+                      caseId: detail.data.caseId,
+                      prescriptionId,
+                    })
                   },
                   pending: withdrawCasePrescription.isPending
                     && withdrawCasePrescription.variables?.caseId === detail.data.caseId,
+                  pendingPrescriptionId: withdrawCasePrescription.isPending
+                    && withdrawCasePrescription.variables?.caseId === detail.data.caseId
+                    ? withdrawCasePrescription.variables?.prescriptionId
+                    : undefined,
                 },
               }}
               referenceCatalogSearches={referenceCatalogSearches}

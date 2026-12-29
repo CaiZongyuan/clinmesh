@@ -297,9 +297,13 @@ export class ChangesetDraftAuthoring {
       }
 
       // 同步静态预检在开启 SQLite 写事务之前执行，严禁占写锁
+      const activeOutpatientMedications = subject.subjectKind === 'outpatient' && groupKind === 'prescription-sheet'
+        ? this.#ctx.optional.pharmacy?.listActiveOutpatientPrescriptionMedications?.(input.context, subject.subjectId)
+        : undefined
       const precheck = runStaticPrecheck({
         context: input.context,
         cds: this.#ctx.optional.cds,
+        activeOutpatientMedications,
         subject: {
           subjectKind: subject.subjectKind,
           subjectId: subject.subjectId,

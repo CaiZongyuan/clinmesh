@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_PRESCRIPTION_DRAFT_ITEMS,
+  MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS,
   MEDICATION_ROUTE_CODE_SYSTEM,
   deriveReferenceMedicationRoutes,
   formatMedicationFrequency,
   formatMedicationRoute,
+  isActiveOutpatientPrescription,
   medicationCombinationConflict,
   medicationDoseConflict,
   medicationIndicationMatches,
+  medicationMaxVisitQuantity,
   medicationQuantityAllowed,
   medicationRouteAllowed,
   medicationRouteConcept,
   medicationScheduledHours,
+  splitOutpatientPrescriptionItems,
 } from './medication-safety.ts'
 
 describe('共享药事安全规则', () => {
@@ -135,5 +140,99 @@ describe('共享药事安全规则', () => {
       .toEqual({ defaultRouteCode: 'IV', allowedRouteCodes: ['IV', 'IVGTT', 'IH'] })
     expect(deriveReferenceMedicationRoutes({ dosageForm: '注射剂', genericName: '呋塞米注射液' }))
       .toEqual({ defaultRouteCode: 'IV', allowedRouteCodes: ['IV', 'IVGTT', 'IM', 'IH'] })
+  })
+
+  it('按本院优先、外延其次与每张西药/中成药最多 5 味确定性自动拆方并保持录入顺序', () => {
+    expect(MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS).toBe(5)
+    expect(MAX_PRESCRIPTION_DRAFT_ITEMS).toBe(32)
+    expect(splitOutpatientPrescriptionItems([])).toEqual([])
+
+    const local = (n: number) => ({ id: `L${n}`, external: false })
+    const ext = (n: number) => ({ id: `E${n}`, external: true })
+
+    // <= 5 items single hospital prescription
+    expect(splitOutpatientPrescriptionItems([local(1), local(2), local(3)])).toEqual([{
+      batchSequence: 1,
+      batchTotal: 1,
+      category: 'western-or-patent',
+      items: [local(1), local(2), local(3)],
+    }])
+
+    // 6 hospital items -> 5 + 1
+    const sixLocal = Array.from({ length: 6 }, (_, i) => local(i + 1))
+    expect(splitOutpatientPrescriptionItems(sixLocal)).toEqual([
+      { batchSequence: 1, batchTotal: 2, category: 'western-or-patent', items: sixLocal.slice(0, 5) },
+      { batchSequence: 2, batchTotal: 2, category: 'western-or-patent', items: sixLocal.slice(5) },
+    ])
+
+    // 11 hospital items -> 5 + 5 + 1
+    const elevenLocal = Array.from({ length: 11 }, (_, i) => local(i + 1))
+    expect(splitOutpatientPrescriptionItems(elevenLocal).map(b => ({
+      seq: b.batchSequence,
+      total: b.batchTotal,
+      cat: b.category,
+      ids: b.items.map(item => item.id),
+    }))).toEqual([
+      { seq: 1, total: 3, cat: 'western-or-patent', ids: ['L1', 'L2', 'L3', 'L4', 'L5'] },
+      { seq: 2, total: 3, cat: 'western-or-patent', ids: ['L6', 'L7', 'L8', 'L9', 'L10'] },
+      { seq: 3, total: 3, cat: 'western-or-patent', ids: ['L11'] },
+    ])
+
+    // Mixed interleaved 6 hospital + 6 external -> hospital buckets first, then external buckets
+    const mixed = [
+      ext(1), local(1), ext(2), local(2), local(3), ext(3),
+      local(4), ext(4), local(5), ext(5), local(6), ext(6),
+    ]
+    expect(splitOutpatientPrescriptionItems(mixed).map(b => ({
+      seq: b.batchSequence,
+      total: b.batchTotal,
+      cat: b.category,
+      ids: b.items.map(item => item.id),
+    }))).toEqual([
+      { seq: 1, total: 4, cat: 'western-or-patent', ids: ['L1', 'L2', 'L3', 'L4', 'L5'] },
+      { seq: 2, total: 4, cat: 'western-or-patent', ids: ['L6'] },
+      { seq: 3, total: 4, cat: 'external', ids: ['E1', 'E2', 'E3', 'E4', 'E5'] },
+      { seq: 4, total: 4, cat: 'external', ids: ['E6'] },
+    ])
+
+    // Pure external 3 items -> 1 external bucket
+    expect(splitOutpatientPrescriptionItems([ext(1), ext(2), ext(3)])).toEqual([{
+      batchSequence: 1,
+      batchTotal: 1,
+      category: 'external',
+      items: [ext(1), ext(2), ext(3)],
+    }])
+
+    expect(isActiveOutpatientPrescription({ status: 'signed' })).toBe(true)
+    expect(isActiveOutpatientPrescription({ status: 'paid' })).toBe(true)
+    expect(isActiveOutpatientPrescription({ status: 'dispensed' })).toBe(true)
+    expect(isActiveOutpatientPrescription({ status: 'draft' })).toBe(false)
+    expect(isActiveOutpatientPrescription({ status: 'withdrawn' })).toBe(false)
+    expect(isActiveOutpatientPrescription({ status: 'returned' })).toBe(false)
+    expect(isActiveOutpatientPrescription({ status: 'signed', withdrawal: { id: 'w-1' } })).toBe(false)
+
+    // 同诊次累计总量硬上限：优先按最大允许疗程 × 单日最大数量，旧目录按 allowedQuantities 最大值
+    expect(medicationMaxVisitQuantity(
+      {
+        allowedCourseDays: [3, 7, 14, 28, 30],
+        allowedQuantities: [],
+        safety: {
+          maximumDailyQuantity: 3,
+          pharmacologyClasses: ['antiplatelet-aspirin'],
+          indicationPrefixes: ['I25'],
+          doseLimits: { unit: 'mg', minimumSingleDose: 50, maximumSingleDose: 300, maximumDailyDose: 300 },
+        },
+      },
+      7,
+      'QD',
+    )).toBe(90)
+    expect(medicationMaxVisitQuantity(
+      {
+        allowedCourseDays: [3, 7, 14],
+        allowedQuantities: [1, 5, 10],
+      },
+      7,
+      'QD',
+    )).toBe(10)
   })
 })

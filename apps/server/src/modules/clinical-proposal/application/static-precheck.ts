@@ -1,6 +1,8 @@
 import {
   changesetStaticPrecheckResultSchema,
+  prescriptionSheetGroupPayloadSchema,
   validateChangesetGroupPayload,
+  type ChangesetSignPreviewIssue,
   type ChangesetStaticPrecheckIssue,
   type ChangesetStaticPrecheckResult,
   type ClinicalChangesetInvestigationKind,
@@ -20,9 +22,57 @@ export interface StaticPrecheckSubjectContext {
   readonly asOf: string
 }
 
+export interface ActiveOutpatientMedicationSummary {
+  readonly catalogItemId: string
+  readonly external: boolean
+  readonly quantity: number
+  readonly unit?: string | undefined
+  readonly displayName: string
+}
+
+export function buildOutpatientSameMedicationRefillWarnings(
+  payload: Record<string, unknown>,
+  activeMedications: readonly ActiveOutpatientMedicationSummary[] | undefined,
+): ChangesetSignPreviewIssue[] {
+  if (activeMedications === undefined || activeMedications.length === 0) return []
+  const parsed = prescriptionSheetGroupPayloadSchema.safeParse(payload)
+  if (!parsed.success || parsed.data.items.length === 0) return []
+  const priorByCatalogId = new Map<string, { totalQuantity: number; displayName: string; unit: string }>()
+  for (const active of activeMedications) {
+    const existing = priorByCatalogId.get(active.catalogItemId)
+    if (existing !== undefined) {
+      existing.totalQuantity += active.quantity
+    } else {
+      priorByCatalogId.set(active.catalogItemId, {
+        totalQuantity: active.quantity,
+        displayName: active.displayName,
+        unit: active.unit ?? (active.external ? '盒' : ''),
+      })
+    }
+  }
+  const warnings: ChangesetSignPreviewIssue[] = []
+  for (const item of parsed.data.items) {
+    const prior = priorByCatalogId.get(item.catalogItemId)
+    if (prior === undefined) continue
+    const unit = prior.unit
+    const cumulative = prior.totalQuantity + item.quantity
+    warnings.push({
+      severity: 'warning',
+      fieldPath: `prescription.items[${item.rowId}]`,
+      rowId: item.rowId,
+      code: 'PRESCRIPTION_SAME_MEDICATION_REFILL',
+      message: `本诊次有效处方已开具 ${prior.displayName} ${prior.totalQuantity}${unit}，本次补开 ${item.quantity}${unit}（本诊累计 ${cumulative}${unit}），请确认是否为补量`,
+      overridable: false,
+      source: 'domain',
+    })
+  }
+  return warnings
+}
+
 export interface RunStaticPrecheckInput {
   readonly context: ActorContext
   readonly cds: CdsPort | undefined
+  readonly activeOutpatientMedications?: readonly ActiveOutpatientMedicationSummary[] | undefined
   readonly subject: StaticPrecheckSubjectContext
   readonly groupKind: EnabledChangesetGroupKind
   readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
@@ -104,6 +154,15 @@ export function runStaticPrecheck(input: RunStaticPrecheckInput): ChangesetStati
           })
           cdsEvaluated = true
           appendQualityIssues(issues, check, id => issueLocation(input.groupKind, payload, id))
+        }
+        for (const warning of buildOutpatientSameMedicationRefillWarnings(payload, input.activeOutpatientMedications)) {
+          issues.push({
+            severity: 'warning',
+            ...(warning.fieldPath === undefined ? {} : { fieldPath: warning.fieldPath }),
+            code: warning.code,
+            message: warning.message,
+            source: 'domain',
+          })
         }
       } else if (
         input.groupKind === 'investigation-batch'

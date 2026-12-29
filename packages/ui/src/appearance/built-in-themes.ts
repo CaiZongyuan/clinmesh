@@ -412,7 +412,7 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
         brand: '#2b61d1',
         ring: '#2b61d1',
         radius: '0.625rem',
-        'surface-shadow': '0 1px 2px rgb(15 23 42 / 0.04), 0 1px 1px rgb(15 23 42 / 0.03)',
+        'surface-shadow': '0 6px 16px -4px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.05)',
       },
       dark: {
         'app-shell': '#111216',
@@ -434,7 +434,7 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
         brand: '#7da8ff',
         ring: '#7da8ff',
         radius: '0.625rem',
-        'surface-shadow': '0 1px 2px rgb(0 0 0 / 0.24)',
+        'surface-shadow': '0 10px 24px -6px rgb(0 0 0 / 0.42), 0 2px 8px -2px rgb(0 0 0 / 0.28)',
       },
     },
   }),
@@ -499,7 +499,7 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
         brand: '#1e5bb8',
         ring: '#1e5bb8',
         radius: '0.25rem',
-        'surface-shadow': '0 0 0 1px rgb(15 23 42 / 0.03), 0 1px 1px rgb(15 23 42 / 0.08)',
+        'surface-shadow': '0 6px 16px -4px rgb(15 23 42 / 0.09), 0 2px 6px -2px rgb(15 23 42 / 0.05)',
       },
       dark: {
         'app-shell': '#161d27',
@@ -861,6 +861,8 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
 :root.theme-light[data-theme="ink-editorial"] { --accent: color-mix(in oklab, var(--ink-signal) 36%, #ffffff); }
 :root.theme-light[data-theme="ink-editorial"][data-theme-option-frame="ink"] { --app-shell: #171614; }
 :root.theme-light[data-theme="ink-editorial"][data-theme-option-frame="signal"] { --app-shell: var(--ink-signal); }
+:root.theme-light[data-theme="ink-editorial"][data-theme-option-hard-shadow="on"] { --surface-shadow: 3px 3px 0 #1c1b18; }
+:root.theme-dark[data-theme="ink-editorial"][data-theme-option-hard-shadow="on"] { --surface-shadow: 3px 3px 0 var(--ink-signal); }
 :root.theme-light[data-theme="ink-editorial"][data-theme-option-hard-shadow="on"] [data-slot="card"],
 :root.theme-light[data-theme="ink-editorial"][data-theme-option-hard-shadow="on"] [data-cm="settings-card"] { box-shadow: 2px 2px 0 #1c1b18; }
 :root.theme-dark[data-theme="ink-editorial"][data-theme-option-hard-shadow="on"] [data-slot="card"],

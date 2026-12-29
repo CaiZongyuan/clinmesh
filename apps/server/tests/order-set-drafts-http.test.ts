@@ -733,10 +733,13 @@ describe('Cardiology Order Set Templates & Patient-Screened Draft Assembly HTTP'
     )
     expect(issuedRx.status, await issuedRx.clone().text()).toBe(200)
     const issuedRxData = issuePrescriptionResponseSchema.parse(await issuedRx.json()).data
-    expect(issuedRxData.prescription.items).toHaveLength(6)
-    expect(issuedRxData.prescription.items.find(item => item.catalogItemId === 'medication-nitroglycerin')?.instructions).toBe('心绞痛发作时舌下含服，5 分钟不缓解可重复，最多 3 次')
-    const caseAfterRx = await (await current().app.request(`/api/his/v1/doctor/cases/${visit.outpatientCaseId}`, { headers: { cookie: cookies.doctor } })).json() as { medicationConclusion?: { prescription?: { items: Array<{ catalogItemId: string; instructions?: string }> } } }
-    expect(caseAfterRx.medicationConclusion?.prescription?.items.find(item => item.catalogItemId === 'medication-nitroglycerin')?.instructions).toBe('心绞痛发作时舌下含服，5 分钟不缓解可重复，最多 3 次')
+    expect(issuedRxData.prescriptions).toHaveLength(2)
+    expect(issuedRxData.prescriptions.map(rx => rx.items.length)).toEqual([5, 1])
+    const allIssuedItems = issuedRxData.prescriptions.flatMap(rx => rx.items)
+    expect(allIssuedItems).toHaveLength(6)
+    expect(allIssuedItems.find(item => item.catalogItemId === 'medication-nitroglycerin')?.instructions).toBe('心绞痛发作时舌下含服，5 分钟不缓解可重复，最多 3 次')
+    const caseAfterRx = await (await current().app.request(`/api/his/v1/doctor/cases/${visit.outpatientCaseId}`, { headers: { cookie: cookies.doctor } })).json() as { medicationConclusion?: { prescriptions?: Array<{ items: Array<{ catalogItemId: string; instructions?: string }> }> } }
+    expect(caseAfterRx.medicationConclusion?.prescriptions?.flatMap(rx => rx.items).find(item => item.catalogItemId === 'medication-nitroglycerin')?.instructions).toBe('心绞痛发作时舌下含服，5 分钟不缓解可重复，最多 3 次')
 
     // 3. Contraindicated outpatient: bradycardia + hypotension + severe renal impairment + aspirin & clopidogrel allergies
     const contraindicatedVisit = await startOutpatientVisit({ pulseBpm: 46, systolicMmHg: 84, weightKg: 65 })
@@ -811,7 +814,7 @@ describe('Cardiology Order Set Templates & Patient-Screened Draft Assembly HTTP'
       `/api/his/v1/doctor/cases/${contraindicatedVisit.outpatientCaseId}`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    expect(contraDetail.medicationConclusion?.prescription).toBeUndefined()
+    expect(contraDetail.medicationConclusion?.prescriptions ?? []).toHaveLength(0)
   })
 
   it('screens all four inpatient order sets using nursing vital signs and eGFR, preserves zero formal side-effects, and issues via inpatient commands', async () => {

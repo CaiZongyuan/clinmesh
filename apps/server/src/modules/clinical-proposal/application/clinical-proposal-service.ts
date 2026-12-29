@@ -211,6 +211,22 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#lifecycle.onInternalDownstreamReturned(input)
   }
 
+  getPrescriptionReturnChangesetStatus(
+    context: ActorContext,
+    caseId: string,
+    prescriptionId: string,
+  ): 'resolved' | 'unresolved' | 'untracked' {
+    return this.#lifecycle.getPrescriptionReturnChangesetStatus(context, caseId, prescriptionId)
+  }
+
+  isPrescriptionReturnResolvedByChangeset(
+    context: ActorContext,
+    caseId: string,
+    prescriptionId: string,
+  ): boolean {
+    return this.#lifecycle.isPrescriptionReturnResolvedByChangeset(context, caseId, prescriptionId)
+  }
+
   evaluateEncounterCompletionConditions(
     context: ActorContext,
     caseId: string,

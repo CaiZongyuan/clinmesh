@@ -1064,7 +1064,7 @@ aggregates:
     name: Prescription
     alias: 门诊处方与用药结论
     aggregateType: AGGREGATE_ROOT
-    description: 门诊处方聚合及互斥的「无需用药」结论。同次就诊最多一张未撤回、未退回的有效处方；被退回原处方及支付历史保留，医生另建新组重签。强制单一目录来源与受控给药途径，撤回通过不可变事实表达。
+    description: 门诊多张处方与互斥「无需用药」结论。草稿最多 32 味混源录入，签发时按本院／外延分源、每张最多 5 味自动拆方并记录同批元数据；已签处方不可变，退回或撤回均按单张处方 ID 留痕。
     lifecycle:
       - draft
       - signed
@@ -1161,13 +1161,17 @@ aggregates:
             required: true
     valueObjects: []
     invariants:
-      - name: oneActivePrescriptionPerEncounter
-        expression: activePrescriptionCount <= 1
-        violationMessage: 同次就诊同一时刻最多一张未撤回且未退回的有效处方；历史原件保留。
+      - name: maxFiveItemsPerWesternOrPatentPrescription
+        expression: prescriptionCategory == "herbal-decoction" || items.length <= 5
+        violationMessage: 西药与中成药单张处方不得超过 5 种药品，草稿超限时须由服务端确定性拆分为多张同批处方；已签处方不可原地修改。
         enforcedAt: ALWAYS
-      - name: singleSourceNoMixedPrescription
+      - name: singleSourcePerIssuedPrescription
         expression: catalogSource == "hospital-pharmacy" || totalAmountFen == 0
-        violationMessage: 国家参考目录外延处方不产生本院 ChargeItem，也不得与本院药房药品混开在同一张处方内。
+        violationMessage: 签发后的单张处方仅归属单一履约来源；国家参考目录外延处方不产生本院 ChargeItem 且不进入本院药房队列。
+        enforcedAt: ALWAYS
+      - name: noMedicationMutuallyExclusiveWithActivePrescriptions
+        expression: "!hasNoMedicationConclusion || activePrescriptionCount == 0"
+        violationMessage: 同次就诊存在未撤回且未退回的有效处方时禁止登记「无需用药」结论，反之须先撤回「无需用药」结论后方可开具处方。
         enforcedAt: ALWAYS
 
   - id: AGG-CHARGE-ITEM
@@ -1367,9 +1371,9 @@ aggregates:
     entities: []
     valueObjects: []
     invariants:
-      - name: dispenseRequiresCompletedEncounterAndPaidRx
-        expression: status != "dispensed" || (encounterCompleted == true && (!requiresLocalPayment || prescriptionPaid == true) && prescriptionWithdrawn == false)
-        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回、未退回的本院处方开放审方与发药；仅在全院 required 收费门禁策略下要求先结清本院费用。
+      - name: dispenseRequiresSignedAndPaidRx
+        expression: status != "dispensed" || (prescriptionSigned == true && (!requiresLocalPayment || prescriptionPaid == true) && prescriptionWithdrawn == false && prescriptionReturned == false)
+        violationMessage: 门诊药房仅对已签发、未撤回、未退回的本院处方开放审方与发药（签发即开放流转，不等待完诊）；全院 required 收费门禁策略下要求先结清本院费用。
         enforcedAt: ON_UPDATE
 
 aggregate_associations:
@@ -1507,7 +1511,7 @@ aggregate_associations:
     targetRole: 已缴本院处方
     cardinality: ONE_TO_ONE
     referenceField: prescriptionId
-    description: 门诊药房审核并调剂已完诊且已收齐费用的本院处方。
+    description: 门诊药房审核并调剂已签发且满足收费门禁条件的本院处方（签发即流转）。
   - id: ASSOC-DISPENSE-ENCOUNTER
     sourceAggregate: AGG-DISPENSE
     targetAggregate: AGG-ENCOUNTER

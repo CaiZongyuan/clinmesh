@@ -7,6 +7,7 @@ export {
   type DiagnosisStatusBadgeVariant,
 } from './diagnosis-role.ts'
 export { ClinicalDownstreamReturns, DownstreamReturnPanel } from './downstream-return-panel.tsx'
+export const loadClinicalDownstreamReturns = () => import('./downstream-return-panel.tsx').then(mod => ({ default: mod.ClinicalDownstreamReturns }))
 export { applyInpatientOrderSet } from './inpatient-order-set.ts'
 export { InpatientChangesetBoundary, InpatientDownstreamReturns, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
 export {
@@ -29,10 +30,16 @@ export {
   ChangesetRecoveryPanel,
   type ChangesetRecoverRequest,
 } from './changeset-recovery-panel.tsx'
+export const loadChangesetRecoveryPanel = () => import('./changeset-recovery-panel.tsx').then(mod => ({ default: mod.ChangesetRecoveryPanel }))
 export {
   ClinicalSignBar,
   type ClinicalSignBarProps,
 } from './clinical-sign-bar.tsx'
+export {
+  formatPrescriptionSplitBreakdown,
+  formatPrescriptionSplitSummary,
+  type OutpatientPrerequisiteStatus,
+} from './sign-bar-model.ts'
 export type { ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 export {
   ClinicalFieldIssueList,
@@ -92,6 +99,7 @@ export {
   StructuredDirectiveCard,
   StructuredDirectivesList,
 } from './structured-directive-card.tsx'
+export const loadStructuredDirectivesList = () => import('./structured-directive-card.tsx').then(mod => ({ default: mod.StructuredDirectivesList }))
 export {
   rejectedStaleDraftId,
   useClinicalChangeset,

@@ -290,7 +290,7 @@ export const BACKEND_TASKS: Record<BackendTaskId, BackendTaskSpec> = {
       const docGrounded = hasSignedDoc && Boolean(latestContent?.chiefComplaint && latestContent.chiefComplaint.length >= 2)
       const diagConfirmed = detail.diagnosis?.confirmation !== undefined && detail.diagnosis.confirmation !== null
       const confirmedEntries = detail.diagnosis?.confirmation?.entries ?? detail.diagnosis?.draft?.entries ?? []
-      const hasPrescription = detail.medicationConclusion?.prescription !== undefined && detail.medicationConclusion.prescription !== null
+      const hasPrescription = (detail.medicationConclusion?.prescriptions?.length ?? 0) > 0
       const hasNoMedConclusion = detail.medicationConclusion?.noMedication !== undefined && detail.medicationConclusion.noMedication !== null
       const hasMedicationResolution = hasPrescription || hasNoMedConclusion
       const encounterCompleted = detail.encounter.status === 'completed' || detail.encounter.status === 'finished' || detail.status === 'completed'

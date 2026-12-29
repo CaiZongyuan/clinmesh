@@ -417,3 +417,82 @@ it('keeps the collection guidance in the action bar while retaining all four pay
     for (const label of ['银行卡', '移动支付', '支付处理结果']) expect(screen.getByLabelText(label)).toBeTruthy()
   } finally { client.clear() }
 })
+
+it('同病例拆出多张本院处方时队列展示处方号与同诊项数徽标并支持独立切换查看统一账单', async () => {
+  const session: SessionContext = {
+    actor: { actorId: 'cashier', epoch: 'billing-multi-rx', locationId: 'cashier', organizationId: 'hospital',
+      practitionerId: 'cashier', practitionerRoleId: 'cashier-role', roleCode: 'cashier', scenarioRunId: 'run', workspaceId: 'workspace' },
+    availableRoles: [], user: { id: 'cashier', email: 'cashier@example.test', name: '合成收费员' },
+  }
+  const patient = { id: 'patient-multi', identifier: 'SYN-MULTI-BILL', name: '多方待缴患者', synthetic: true, versionId: '1' }
+  const items = billingQueueSchema.parse({
+    page: 1,
+    pageSize: 20,
+    total: 2,
+    items: [
+      {
+        accountId: 'account-multi',
+        amountFen: 1500,
+        caseId: 'case-multi',
+        category: 'medication',
+        chargeItemId: 'charge-rx-1',
+        chargeVersion: 1,
+        descriptionEn: 'Outpatient medication · CM-RX-MULTI-0001 (1/2)',
+        descriptionZh: '门诊药品 · CM-RX-MULTI-0001（1/2）',
+        encounterId: 'encounter-multi',
+        lines: [{ descriptionEn: 'Aspirin', descriptionZh: '阿司匹林肠溶片', quantity: 1, sourceReference: 'MedicationRequest/mr-1', subtotalFen: 1500, unitPriceFen: 1500 }],
+        patient,
+        status: 'billable',
+      },
+      {
+        accountId: 'account-multi',
+        amountFen: 2800,
+        caseId: 'case-multi',
+        category: 'medication',
+        chargeItemId: 'charge-rx-2',
+        chargeVersion: 1,
+        descriptionEn: 'Outpatient medication · CM-RX-MULTI-0002 (2/2)',
+        descriptionZh: '门诊药品 · CM-RX-MULTI-0002（2/2）',
+        encounterId: 'encounter-multi',
+        lines: [{ descriptionEn: 'Atorvastatin', descriptionZh: '阿托伐他汀钙片', quantity: 1, sourceReference: 'MedicationRequest/mr-2', subtotalFen: 2800, unitPriceFen: 2800 }],
+        patient,
+        status: 'billable',
+      },
+    ],
+  }).items
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname === '/api/auth/context') return Response.json(session)
+    if (url.pathname === '/api/his/v1/billing/queue') return Response.json({ page: 1, pageSize: 20, total: 2, items })
+    if (url.pathname === '/api/his/v1/billing/cases/case-multi') {
+      return Response.json({
+        accountId: 'account-multi',
+        caseId: 'case-multi',
+        encounterId: 'encounter-multi',
+        patient,
+        charges: items.map(entry => ({ ...entry, paidFen: 0, remainingFen: entry.amountFen })),
+        payments: [],
+        paymentsPagination: { page: 1, pageSize: 20, total: 0 },
+        paidFen: 0,
+        totalFen: 4300,
+        remainingFen: 4300,
+      })
+    }
+    return Response.json({ error: { code: 'SERVICE_UNAVAILABLE', message: '合成次要资料暂不可读' } }, { status: 503 })
+  }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  try {
+    render(<QueryClientProvider client={client}><BillingWorkspace locale="zh-CN" session={session} /></QueryClientProvider>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('combobox', { name: '费用类别' }))
+    await user.click(await screen.findByRole('option', { name: '药品费用' }))
+    const rx1Row = await screen.findByRole('listitem', { name: /多方待缴患者.*CM-RX-MULTI-0001（1\/2）/ })
+    const rx2Row = screen.getByRole('listitem', { name: /多方待缴患者.*CM-RX-MULTI-0002（2\/2）/ })
+    expect(rx1Row.textContent).toContain('同诊 2 项')
+    expect(rx2Row.textContent).toContain('同诊 2 项')
+    await user.click(rx2Row)
+    await screen.findByText('阿托伐他汀钙片')
+    expect(screen.getByText('阿司匹林肠溶片')).toBeTruthy()
+  } finally { client.clear() }
+})

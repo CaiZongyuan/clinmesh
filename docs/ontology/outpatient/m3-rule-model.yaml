@@ -91,18 +91,18 @@ rules:
       - EV-DOC-CONFIRM-NO-MED
 
   - id: RULE-DIAG-CONFIRMED-ORDER-GATE
-    name: 现代门诊主诊断已确认开单前置门禁
-    alias: 主诊断确认前置门禁
+    name: 现代门诊主诊断开单与无用药结论分档前置门禁
+    alias: 主诊断分档前置门禁
     ruleType: POLICY
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 在已签署首版病历后，现代 Consultation 门诊病例正式开立医技申请、签发处方或确认无需用药结论前，必须存在有效的已确认主诊断；否则返回 409 DIAGNOSIS_UNCONFIRMED。
+    version: "2.0"
+    description: 在已签署首版病历后，现代 Consultation 门诊病例按动作目的分档校验主诊断：正式开立医技申请（investigation）与签发处方（prescription）严格要求已确认（confirmed）主诊断；登记「无需用药」结论（no-medication）放宽为存在至少一条未排除主诊断（confirmed / provisional / unconfirmed），并继续保留专病同诊报告复核安全线；缺主诊断或开方主诊断未确诊返回 409 DIAGNOSIS_UNCONFIRMED。
     referencedObjects:
       - AGG-DIAGNOSIS
       - AGG-INVESTIGATION-REQUEST
       - AGG-PRESCRIPTION
-    expression: consultation == null || (diagnosis.status == "confirmed" && diagnosis.primaryDiagnosisCode != null)
-    violationMessage: 正式签发医嘱或确认用药结论前，请先确认至少一条有效主诊断（DIAGNOSIS_UNCONFIRMED）。
+    expression: 'consultation == null || (purpose == "no-medication" ? diagnosis.primaryDiagnosisState != "missing" : (diagnosis.status == "confirmed" && diagnosis.primaryDiagnosisCode != null))'
+    violationMessage: 正式开立检查或签发处方前须确认已确诊主诊断，登记无需用药结论前须记录至少一条未排除主诊断（DIAGNOSIS_UNCONFIRMED）。
     reusedBy:
       - BEH-LAB-ISSUE
       - BEH-RX-ISSUE
@@ -203,12 +203,12 @@ rules:
       - EV-DOC-SIGN-CLINICAL-DOC
 
   - id: RULE-COMPLETION-SEVEN-GATES
-    name: 门诊完诊门禁（七项基础条件与待签批变更／结构化指令扩展点）
+    name: 门诊两档完诊门禁（七项基础条件与待签批变更／结构化指令扩展点）
     alias: 完诊门禁规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "3.2"
-    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算门诊完诊条件（含七项基础条件、clinical-proposal 注入的 no-unsigned-adopted-changeset 已采纳未签批变更门禁与 structured-directives-acknowledged 结构化指令录入确认门禁；关闭药房模块时经用药结论扩展端口采认已签批的外部处方或无需用药指令）；完诊通过时同事务自动丢弃未采纳智能体草稿并关闭变更（encounter-completed）。未处理的下游退回处方不满足 medication-conclusion-recorded，未处理的退回或取消检查不满足 required-reports-acknowledged，沿用 ENCOUNTER_COMPLETION_BLOCKED；仅有下游退回时医生仍可编辑并以新组重签或放弃原退回，失败与冻结组优先处理。外部已完成组后续有效退回或取消仅作只读更正，展示来源与理由，不可重签或放弃，不触发重复执行或阻断完诊。
+    version: "3.3"
+    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算门诊两档完诊条件（含七项基础条件、clinical-proposal 注入的 no-unsigned-adopted-changeset 已采纳未签批变更门禁与 structured-directives-acknowledged 结构化指令录入确认门禁；关闭药房模块时经用药结论扩展端口采认已签批的外部处方或无需用药指令）。主诊断项按两档判定：存在有效处方或未确认无需用药、专病同诊复核号别、命中 CDS 完诊红线/警示或未忽略高危阻断专病提示卡、或存在未闭环/异常危急检查结果时走严格档（必须 confirmed 主诊断）；已正式确认无需用药且未命中严格档信号时走轻症观察档（允许 provisional/unconfirmed 主诊断通过，仍严格要求至少一条未排除主诊断及完整处置/随访安全网）。完诊通过时同事务自动丢弃未采纳智能体草稿并关闭变更（encounter-completed）。未处理的下游退回处方不满足 medication-conclusion-recorded，未处理的退回或取消检查不满足 required-reports-acknowledged，沿用 ENCOUNTER_COMPLETION_BLOCKED；仅有下游退回时医生仍可编辑并以新组重签或放弃原退回，失败与冻结组优先处理。外部已完成组后续有效退回或取消仅作只读更正，展示来源与理由，不可重签或放弃，不触发重复执行或阻断完诊。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT
@@ -216,7 +216,7 @@ rules:
       - AGG-INVESTIGATION-REQUEST
       - AGG-DIAGNOSTIC-REPORT
       - AGG-PRESCRIPTION
-    expression: primaryDiagnosisConfirmed && clinicalDocumentSigned && requiredReportsAcknowledged && medicationConclusionRecorded && noPendingDrafts && dispositionComplete && followUpComplete && noUnsignedAdoptedChangeset && structuredDirectivesAcknowledged
+    expression: (primaryDiagnosisConfirmed || allowPreliminaryPrimaryDiagnosis) && clinicalDocumentSigned && requiredReportsAcknowledged && medicationConclusionRecorded && noPendingDrafts && dispositionComplete && followUpComplete && noUnsignedAdoptedChangeset && structuredDirectivesAcknowledged
     violationMessage: 存在未满足的门诊完诊门禁条件（ENCOUNTER_COMPLETION_BLOCKED，含已采纳未签批变更 no-unsigned-adopted-changeset 与未确认录入结构化指令 structured-directives-acknowledged）或未处理临床质控警示（CLINICAL_QUALITY_ALERT）。
     reusedBy:
       - BEH-ENCOUNTER-COMPLETE
@@ -227,18 +227,18 @@ rules:
       - EV-DOC-COMPLETE-ENCOUNTER
 
   - id: RULE-RX-SINGLE-SOURCE-AND-SAFETY
-    name: 门诊处方单一目录来源与声明式药事安全规则
-    alias: 处方分轨与药事安全规则
+    name: 门诊处方混源 5 味自动拆方与跨处方声明式药事安全规则
+    alias: 处方拆方与药事安全规则
     ruleType: RISK_CONTROL
     scope: CROSS_OBJECT
-    version: "4.0"
-    description: 强制单张处方只能来自本院药房或国家参考目录之一（混选返回 PRESCRIPTION_MIXED_CATALOG_SOURCES），校验受控给药途径 routeCode（PRESCRIPTION_ROUTE_NOT_ALLOWED）、过敏/联合禁忌/适应证/极量及肾功能红线。
+    version: "5.0"
+    description: 单草稿支持至多 32 味混选本院药房与国家参考目录药品，正式签发时按本院/外延来源自动分张且每张至多 5 味顺序切分；对同病例其余全部有效处方与本次提交药品实行分级安全校验（单草稿重复与不同品规药理互斥硬拦截，跨生效处方同品规补开输出黄牌提示并按同诊次累计总量上限硬守卫），同步校验受控给药途径 routeCode（PRESCRIPTION_ROUTE_NOT_ALLOWED）、过敏/适应证/极量及肾功能红线。
     referencedObjects:
       - AGG-PRESCRIPTION
       - AGG-DIAGNOSIS
       - AGG-PATIENT
-    expression: singleCatalogSource(items) && allRoutesAllowed(items) && noMedicationSafetyViolation(items, diagnosis, allergies)
-    violationMessage: 处方违反单一目录来源约束、受控给药途径或共享声明式药事安全红线。
+    expression: allItemsSplitBySourceAndMaxFive(items) && allRoutesAllowed(items) && noCrossPrescriptionMedicationSafetyViolation(activePrescriptions, items, diagnosis, allergies)
+    violationMessage: 处方违反受控给药途径或跨同病例有效处方的共享声明式药事安全红线。
     reusedBy:
       - BEH-RX-ISSUE
     triggeredByEvents: []
@@ -308,18 +308,18 @@ rules:
     triggeredBehaviors: []
 
   - id: RULE-PHARMACY-DISPENSE-ELIGIBILITY
-    name: 本院药房审方发药资格与库存非负规则
+    name: 本院药房签即流转审方发药资格与库存非负规则
     alias: 药房发药资格规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "2.0"
-    description: 门诊药房仅受理 Encounter 已完诊、未撤回、未退回的本院药房处方（全院 required 策略要求费用已全额结清；external/waived 或收费模块关闭时可直接受理已签处方），调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
+    version: "3.0"
+    description: 门诊药房受理已签发、未撤回、未退回的本院药房处方（签发即开放流转，不等待完诊；全院 required 策略要求费用已全额结清，external/waived 或收费模块关闭时可直接受理已签处方），调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
     referencedObjects:
       - AGG-DISPENSE
       - AGG-PRESCRIPTION
       - AGG-ENCOUNTER
-    expression: encounter.status == "completed" && prescription.catalogSource == "hospital-pharmacy" && prescription.status == "reviewed" && lot.quantityOnHand >= requestedQuantity
-    violationMessage: 处方尚未满足已完诊、已缴费、已审方、未撤回或批次库存充足条件，禁止发药。
+    expression: prescription.catalogSource == "hospital-pharmacy" && prescription.status == "reviewed" && lot.quantityOnHand >= requestedQuantity
+    violationMessage: 处方尚未满足已缴费、已审方、未撤回、未退回或批次库存充足条件，禁止发药。
     reusedBy:
       - BEH-RX-REVIEW
       - BEH-RX-DISPENSE

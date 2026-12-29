@@ -997,7 +997,9 @@ export class OutpatientConsultationService {
       ? 'social-insurance' as const
       : readPatientPayerTypeExtension(patientResource)
     const departmentRow = this.#context.catalog.findActiveOutpatientItem(context, row.department_id, 'department')
+    const requiresSameVisitReview = this.#context.requiresSameVisitReview(context, row.case_id)
     return {
+      ...(requiresSameVisitReview ? { requiresSameVisitReview: true } : {}),
       ...(payerType === undefined ? {} : { payerType }),
       allergies: this.#context.patientAllergyWarnings(context, patient.id),
       careTeamAccess: {

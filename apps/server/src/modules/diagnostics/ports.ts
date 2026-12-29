@@ -587,6 +587,11 @@ export interface DiagnosticsPort {
     readonly status: ClinicalRequestStatus
   }[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
+  hasAbnormalOrUnclosedResults?(
+    context: ActorContext,
+    caseId: string,
+    options?: { readonly allowPendingSameVisitReview?: boolean | undefined },
+  ): boolean
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
   registerOutpatientRequestContext(
     context: RepositoryContext,

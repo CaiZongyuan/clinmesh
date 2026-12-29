@@ -422,6 +422,101 @@ export class ClinicalPromptCardService {
     return this.#inpatient
   }
 
+  /**
+   * 极窄只读查询：判断门诊病例当前是否存在已激活且未忽略的高危／阻断专病提示卡（严格 0 写库、0 审计、0 LLM 调用）。
+   */
+  hasUndismissedHighRiskBlockingOutpatientPrompts(context: ActorContext, caseId: string): boolean {
+    const caseRow = this.#readPort.findOutpatientCaseById(context, caseId)
+    if (caseRow === undefined) return false
+    const subject: PromptSubject = {
+      encounterId: caseRow.encounter_id,
+      id: caseId,
+      kind: 'outpatient',
+      patientId: caseRow.patient_id,
+    }
+    const virtualNow = this.#outpatient.virtualTime(context)
+    const isHighRiskOrBlocking = (card: ClinicalPromptCard): boolean => (
+      card.status === 'active'
+      && card.stale !== true
+      && (
+        card.blockingTier === 'red-line'
+        || card.blockingTier === 'alert'
+        || card.indicator === 'critical'
+        || card.riskTags.some(tag => tag.severity === 'critical')
+      )
+    )
+    const openBundle = this.#evaluatePromptsForSubject(
+      context,
+      subject,
+      { timing: 'encounter-open' },
+      virtualNow,
+      false,
+      undefined,
+      undefined,
+      true,
+    )
+    if (openBundle.cards.some(isHighRiskOrBlocking)) return true
+    const reportBundle = this.#evaluatePromptsForSubject(
+      context,
+      subject,
+      { timing: 'report-arrived' },
+      virtualNow,
+      false,
+      undefined,
+      undefined,
+      true,
+    )
+    if (reportBundle.cards.some(isHighRiskOrBlocking)) return true
+    const liveEvaluatedCardIds = new Set([
+      ...openBundle.cards.map(card => card.cardId),
+      ...reportBundle.cards.map(card => card.cardId),
+    ])
+    const persistedRows = this.#promptCards.listPromptCardSnapshotsBySubject(context, 'outpatient', caseId)
+    if (persistedRows.length === 0) return false
+    const runtimeSummary = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, virtualNow)
+    const inactivePackIds = new Set(
+      runtimeSummary.entries
+        .filter(entry => (
+          entry.exited === true
+          || entry.activationReason === 'pack-exited'
+          || entry.activationReason === 'manual-disabled'
+          || entry.activationReason === 'pack-draft'
+          || entry.activationReason === 'pack-retired'
+          || entry.activationStatus === 'inapplicable'
+          || entry.status !== 'active'
+        ))
+        .map(entry => entry.packId),
+    )
+    const persistedCandidates = persistedRows.flatMap(row => {
+      const parsed = clinicalPromptCardSchema.safeParse(JSON.parse(row.card_json) as unknown)
+      if (!parsed.success) return []
+      const card = parsed.data
+      if (card.stale === true) return []
+      if (card.cardId.startsWith('rec:') || card.cardId.startsWith('cons:') || card.category === 'guideline-advice') {
+        return []
+      }
+      // 仅保留诊次级持久时机；排除草稿选择（order-draft-select）与签批/完诊瞬时卡片
+      if (card.timing !== 'encounter-open' && card.timing !== 'report-arrived') {
+        return []
+      }
+      if (card.packId !== null) {
+        if (inactivePackIds.has(card.packId)) return []
+        // 专病包卡片已在上方 live 重算，若当前事实不再命中则忽略历史陈旧快照
+        if (!liveEvaluatedCardIds.has(card.cardId)) return []
+      }
+      return [card]
+    })
+    if (persistedCandidates.length === 0) return false
+    const fullLedger = this.#factLedger.buildInternalLedger(context, subject, {
+      asOf: virtualNow,
+      includeSuperseded: true,
+    })
+    const freshPersisted = markStalePromptCardsForLedger(persistedCandidates, fullLedger)
+      .filter(card => card.stale !== true)
+    if (freshPersisted.length === 0) return false
+    return this.applyDismissalsToCards(context, subject, freshPersisted).some(isHighRiskOrBlocking)
+  }
+
   readAdviceHistory(context: ActorContext, caseId: string) {
     this.#outpatient.assertRole(context, ['outpatient-doctor'])
     if (this.#outpatient.assertCaseReadable) this.#outpatient.assertCaseReadable(context, caseId)

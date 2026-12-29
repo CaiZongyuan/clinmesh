@@ -1,5 +1,9 @@
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import {
+  MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS,
+  splitOutpatientPrescriptionItems,
+} from '@clinmesh/core/medication-safety'
+import {
   CHANGESET_GROUP_ROOT_PREFIX,
   hasDraftClinicianContent,
   isEmptyDraftGroup,
@@ -540,6 +544,8 @@ export interface ProposalReceiptTarget {
   readonly section?: OutpatientChangesetSection | 'orders' | 'discharge' | 'investigations' | undefined
   readonly investigationKind?: ClinicalChangesetInvestigationKind | undefined
   readonly fieldPath?: string | undefined
+  readonly primaryDiagnosis?: boolean | undefined
+  readonly focusTarget?: boolean | undefined
   readonly groupId?: string | undefined
   readonly groupKind?: ClinicalChangesetGroupKind | undefined
 }
@@ -623,6 +629,20 @@ function mapGroupToTargetSection(
   return mapGroupKindToOutpatientSection(groupKind)
 }
 
+function isExternalPrescriptionCatalogId(
+  catalogItemId: string,
+  entryValue: Record<string, unknown>,
+  hospitalMedicationIds?: ReadonlySet<string> | undefined,
+): boolean {
+  if (hospitalMedicationIds !== undefined && hospitalMedicationIds.size > 0) {
+    return !hospitalMedicationIds.has(catalogItemId)
+  }
+  if (entryValue.external === true || entryValue.source === 'external' || entryValue.source === 'reference') {
+    return true
+  }
+  return catalogItemId.startsWith('nhsa-medication-product:')
+}
+
 /**
  * 将单轮助手回复中的多次 `clinical_changeset_propose` 合并为唯一一行中栏草稿回执（不含修订号与时间戳）；
  * 若存在成功的 `agent_action_propose`，单独生成指向底部签批栏的一行回执。
@@ -630,9 +650,11 @@ function mapGroupToTargetSection(
 export function extractProposalReceiptsFromBlocks(
   blocks: readonly AgentContentBlock[],
   locale: WorkspaceLocale,
+  options?: { readonly hospitalMedicationIds?: ReadonlySet<string> | undefined },
 ): MergedProposalReceipt[] {
   const zh = locale === 'zh-CN'
   const bucketCounts = new Map<DraftBucketKey, number>()
+  const prescriptionAddedItems: Array<{ readonly catalogItemId: string; readonly external: boolean }> = []
   let firstDraftTarget: ProposalReceiptTarget | undefined
   let draftCallCount = 0
   let tier2ActionCount = 0
@@ -666,12 +688,26 @@ export function extractProposalReceiptsFromBlocks(
 
       for (const proposal of proposals) {
         const { groupKind, investigationKind, entries } = proposal
-        const safeEntryCount = entries.filter(entry => isAllowedAgentDraftForMerge(groupKind, {
+        const safeEntries = entries.filter(entry => isAllowedAgentDraftForMerge(groupKind, {
           fieldPath: entry.fieldPath,
           kind: entry.operation === 'list-remove' ? 'list-remove' : 'fill',
           value: entry.value,
-        })).length
+        }))
+        const safeEntryCount = safeEntries.length
         if (safeEntryCount <= 0) continue
+        if (groupKind === 'prescription-sheet') {
+          for (const entry of safeEntries) {
+            if (entry.operation !== 'list-add') continue
+            if (typeof entry.value !== 'object' || entry.value === null || Array.isArray(entry.value)) continue
+            const itemObj = entry.value as Record<string, unknown>
+            const catalogItemId = typeof itemObj.catalogItemId === 'string' ? itemObj.catalogItemId : undefined
+            if (catalogItemId === undefined || catalogItemId.length === 0) continue
+            prescriptionAddedItems.push({
+              catalogItemId,
+              external: isExternalPrescriptionCatalogId(catalogItemId, itemObj, options?.hospitalMedicationIds),
+            })
+          }
+        }
         const responseGroup = output.success ? output.data.changeset.groups.find(group => proposal.groupId ? group.groupId === proposal.groupId : group.groupKind === groupKind && group.orderAction === (proposal.orderAction ?? null) && group.agentDrafts.some(draft => output.data.appliedDraftIds.includes(draft.draftId))) : undefined
         const groupId = responseGroup?.groupId ?? proposal.groupId
         const increment = groupKind === 'inpatient-order' ? 1 : safeEntryCount
@@ -719,10 +755,19 @@ export function extractProposalReceiptsFromBlocks(
   if (draftCallCount > 0) {
     const parts: string[] = []
     let totalCount = 0
+    const prescriptionSplitCount = prescriptionAddedItems.length > 0
+      ? splitOutpatientPrescriptionItems(prescriptionAddedItems, MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS).length
+      : 0
     for (const key of DRAFT_BUCKET_ORDER) {
       const count = bucketCounts.get(key) ?? 0
       if (count > 0) {
-        parts.push(bucketLabelAndUnit(key, count, zh))
+        let label = bucketLabelAndUnit(key, count, zh)
+        if (key === 'prescription-sheet' && prescriptionSplitCount > 1) {
+          label = zh
+            ? `${label}（预计拆 ${prescriptionSplitCount} 张）`
+            : `${label} (~${prescriptionSplitCount} Rx)`
+        }
+        parts.push(label)
         totalCount += count
       }
     }

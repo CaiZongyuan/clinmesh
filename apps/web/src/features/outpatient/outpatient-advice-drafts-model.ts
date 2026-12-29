@@ -22,6 +22,7 @@ import {
   type ClinicalDocumentContent,
   type DoctorCaseDetail,
 } from '@clinmesh/contracts/his'
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import {
   CLINICAL_DOCUMENT_TO_NOTE_FIELD,
   diagnosisRoleLabel,
@@ -302,6 +303,7 @@ function resolveMedicationInfo(
   readonly sourceCatalogLabel?: string | undefined
   readonly unavailableHint?: string | undefined
 } {
+  const isExternalRef = stringProp(rawValue, 'sourceKind') === 'external-reference'
   if (catalogItemId) {
     const fromCatalog = ctx.catalog?.medications.find(item => item.id === catalogItemId)
     if (fromCatalog) {
@@ -311,11 +313,22 @@ function resolveMedicationInfo(
         sourceCatalogLabel: zh ? '本院药房' : 'Hospital pharmacy',
       }
     }
-    const fromRx = ctx.detail?.medicationConclusion?.prescription?.items.find(item => item.catalogItemId === catalogItemId)
+    const matchedRx = ctx.detail?.medicationConclusion?.prescriptions?.find(rx =>
+      rx.items.some(item => item.catalogItemId === catalogItemId),
+    )
+    const fromRx = matchedRx?.items.find(item => item.catalogItemId === catalogItemId)
     if (fromRx) {
       return {
         name: fromRx.display,
-        sourceCatalogLabel: zh ? '本院药房' : 'Hospital pharmacy',
+        sourceCatalogLabel: matchedRx?.category === 'external'
+          ? (zh ? '国家参考目录（外延）' : 'National reference (External)')
+          : (zh ? '本院药房' : 'Hospital pharmacy'),
+      }
+    }
+    if (isExternalRef) {
+      return {
+        name: stringProp(rawValue, 'display') ?? stringProp(rawValue, 'name') ?? catalogItemId,
+        sourceCatalogLabel: zh ? '国家参考目录（外延）' : 'National reference (External)',
       }
     }
     if (ctx.catalog && ctx.catalog.medications.length > 0) {
@@ -544,6 +557,7 @@ export function buildOutpatientAdviceDraftCards(
   const hasOpenRxAdopted = changeset.groups.some(
     g => g.status === 'draft' && g.groupKind === 'prescription-sheet' && Array.isArray(g.payload.items) && g.payload.items.length > 0,
   )
+  const hasActiveIssuedRx = (ctx.detail?.medicationConclusion?.prescriptions ?? []).some(isActiveOutpatientPrescription)
   const hasOpenNoMedAdopted = changeset.groups.some(
     g => g.status === 'draft' && g.groupKind === 'medication-conclusion' && g.payload.decision === 'no-medication',
   )
@@ -898,7 +912,9 @@ export function buildOutpatientAdviceDraftCards(
     if (group.groupKind === 'medication-conclusion') {
       const noMedTrackConflict = hasOpenRxAdopted
         ? (zh ? '与当前「处方草稿」互斥，签批前请二选一。' : 'Conflicts with active Prescription draft.')
-        : undefined
+        : hasActiveIssuedRx
+          ? (zh ? '本诊次已存在生效处方，须先撤回全部生效处方后才可确认无需用药。' : 'Active prescriptions exist; withdraw all active prescriptions before confirming no medication.')
+          : undefined
       for (const draft of group.agentDrafts) {
         const { status, alertText, canAdopt } = resolveDraftStatus(group, draft, safeIds, zh)
         const valueText = typeof draft.value === 'string' && draft.value.trim().length > 0

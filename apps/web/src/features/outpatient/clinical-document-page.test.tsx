@@ -1493,3 +1493,176 @@ it('#1079 印象诊断实时同步待签诊断草稿并保持主诊置顶，点�
   expect(chiefInput.selectionStart).toBe(1)
   expect(chiefInput.selectionEnd).toBe(4)
 })
+
+it('#1124 病历页「按轻症观察结案」单轨填入居家观察与红旗预警模板并起草无需用药，专病或已开单病例自动隐藏', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const recorder: { current: OutpatientChangesetTestRecorder | null } = { current: null }
+  const mildDetail: DoctorCaseDetail = {
+    ...inProgressDetail,
+    clinicalDocument: { signed: [] },
+    consultation: { turns: [], version: 1 },
+  }
+
+  // 1. 空白处置/随访：直接写入可编辑模板并同步起草 medication-conclusion
+  const mounted = render(
+    <ClinicalDocumentPage {...props} detail={mildDetail} workingDocument={blankDocument} />,
+    { recorder },
+  )
+  const trigger = screen.getByRole('button', { name: '按轻症观察结案' })
+  expect(trigger.hasAttribute('data-agent-responsibility')).toBe(true)
+  await user.click(trigger)
+  await waitFor(() => {
+    const groups = recorder.current?.getChangeset()?.groups ?? []
+    const note = groups.find(group => group.groupKind === 'clinical-note')
+    const noMed = groups.find(group => group.groupKind === 'medication-conclusion')
+    expect(String(note?.payload.disposition ?? '')).toContain('居家观察')
+    expect(String(note?.payload.followUp ?? '')).toContain('红旗预警')
+    expect(noMed?.payload).toEqual({ decision: 'no-medication' })
+  })
+  mounted.unmount()
+
+  // 2. 专病同诊复核号别自动隐藏入口
+  const specialistView = render(
+    <ClinicalDocumentPage {...props} detail={{ ...mildDetail, requiresSameVisitReview: true }} workingDocument={blankDocument} />,
+  )
+  expect(screen.queryByRole('button', { name: '按轻症观察结案' })).toBeNull()
+  specialistView.unmount()
+
+  // 3. 已有未取消检查申请自动隐藏入口
+  const labView = render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{
+        ...mildDetail,
+        laboratoryRequests: {
+          draftVersion: 1,
+          reportingSupported: true,
+          requests: [{
+            catalogItemId: 'lab-cbc',
+            id: 'req-1',
+            indicationCode: 'fever',
+            previousReports: [],
+            serviceRequestId: 'sr-1',
+            serviceRequestVersion: '1',
+            status: 'issued',
+            taskId: 't-1',
+            taskVersion: '1',
+            version: 1,
+          }],
+        },
+      }}
+      workingDocument={blankDocument}
+    />,
+  )
+  expect(screen.queryByRole('button', { name: '按轻症观察结案' })).toBeNull()
+  labView.unmount()
+})
+
+it('#1124 病历页「按轻症观察结案」遇到已有手写处置或随访时绝不静默覆盖，明确提供保留/追加/替换三项选择', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const mildDetail: DoctorCaseDetail = {
+    ...inProgressDetail,
+    clinicalDocument: { signed: [] },
+    consultation: { turns: [], version: 1 },
+  }
+  const handwrittenDoc: ClinicalDocumentContent = {
+    ...blankDocument,
+    disposition: '医生手写处置：注意多饮水。',
+  }
+
+  // 保留现有内容：保护手写处置、仅补全空白随访，并同步起草无需用药
+  const keepRecorder: { current: OutpatientChangesetTestRecorder | null } = { current: null }
+  const keepView = render(
+    <ClinicalDocumentPage {...props} detail={mildDetail} workingDocument={handwrittenDoc} />,
+    { recorder: keepRecorder },
+  )
+  await user.click(screen.getByRole('button', { name: '按轻症观察结案' }))
+  const keepDialog = await screen.findByRole('dialog', { name: '处置或随访已有手写内容' })
+  expect(keepRecorder.current?.edits ?? []).toHaveLength(0)
+  await user.click(within(keepDialog).getByRole('button', { name: '保留现有内容' }))
+  await waitFor(() => {
+    const groups = keepRecorder.current?.getChangeset()?.groups ?? []
+    const note = groups.find(group => group.groupKind === 'clinical-note')
+    const noMed = groups.find(group => group.groupKind === 'medication-conclusion')
+    expect(note?.payload.disposition).toBe('医生手写处置：注意多饮水。')
+    expect(String(note?.payload.followUp ?? '')).toContain('红旗预警')
+    expect(noMed?.payload).toEqual({ decision: 'no-medication' })
+  })
+  keepView.unmount()
+
+  // 追加模板：在手写处置末尾换行追加模板
+  const appendRecorder: { current: OutpatientChangesetTestRecorder | null } = { current: null }
+  const appendView = render(
+    <ClinicalDocumentPage {...props} detail={mildDetail} workingDocument={handwrittenDoc} />,
+    { recorder: appendRecorder },
+  )
+  await user.click(screen.getByRole('button', { name: '按轻症观察结案' }))
+  const appendDialog = await screen.findByRole('dialog', { name: '处置或随访已有手写内容' })
+  await user.click(within(appendDialog).getByRole('button', { name: '追加模板' }))
+  await waitFor(() => {
+    const note = appendRecorder.current?.getChangeset()?.groups.find(group => group.groupKind === 'clinical-note')
+    expect(String(note?.payload.disposition ?? '')).toContain('医生手写处置：注意多饮水。\n暂无需药物治疗')
+  })
+  appendView.unmount()
+
+  // 替换为模板：显式确认后替换
+  const replaceRecorder: { current: OutpatientChangesetTestRecorder | null } = { current: null }
+  const replaceView = render(
+    <ClinicalDocumentPage {...props} detail={mildDetail} workingDocument={handwrittenDoc} />,
+    { recorder: replaceRecorder },
+  )
+  await user.click(screen.getByRole('button', { name: '按轻症观察结案' }))
+  const replaceDialog = await screen.findByRole('dialog', { name: '处置或随访已有手写内容' })
+  await user.click(within(replaceDialog).getByRole('button', { name: '替换为模板' }))
+  await waitFor(() => {
+    const note = replaceRecorder.current?.getChangeset()?.groups.find(group => group.groupKind === 'clinical-note')
+    expect(String(note?.payload.disposition ?? '')).toMatch(/^暂无需药物治疗/)
+  })
+  replaceView.unmount()
+
+  // 未防抖落库的本地手写修改：选择「保留现有内容」时必须把新编辑写入变更集，不得回退到旧服务端值
+  const unflushedChangeset = assistantNoteChangeset()
+  const unflushedNoteGroup = unflushedChangeset.groups.find(group => group.groupKind === 'clinical-note')!
+  unflushedNoteGroup.payload = { disposition: '旧处置内容。' }
+  unflushedNoteGroup.agentDrafts = []
+  unflushedNoteGroup.lockedFieldPaths = ['clinicalNote.disposition']
+  const unflushedRecorder: { current: OutpatientChangesetTestRecorder | null } = { current: null }
+  const unflushedView = render(
+    <ClinicalDocumentPage {...props} detail={mildDetail} workingDocument={blankDocument} />,
+    { initialChangeset: unflushedChangeset, recorder: unflushedRecorder },
+  )
+  const dispositionField = screen.getByLabelText('处置') as HTMLTextAreaElement
+  fireEvent.change(dispositionField, { target: { value: '刚手写的新处置，尚未触发防抖保存。' } })
+  await user.click(screen.getByRole('button', { name: '按轻症观察结案' }))
+  const unflushedDialog = await screen.findByRole('dialog', { name: '处置或随访已有手写内容' })
+  await user.click(within(unflushedDialog).getByRole('button', { name: '保留现有内容' }))
+  await waitFor(() => {
+    const note = unflushedRecorder.current?.getChangeset()?.groups.find(group => group.groupKind === 'clinical-note')
+    expect(note?.payload.disposition).toBe('刚手写的新处置，尚未触发防抖保存。')
+    expect(String(note?.payload.followUp ?? '')).toContain('红旗预警')
+  })
+  unflushedView.unmount()
+})
+
+it('无已签病历的在诊病例转为已完诊只读态时稳定返回 null，不触发 React Hook 数量异常', () => {
+  const { props } = setup()
+  const unsignedInProgress: DoctorCaseDetail = {
+    ...inProgressDetail,
+    clinicalDocument: undefined,
+    encounter: { ...inProgressDetail.encounter, status: 'in-progress' },
+  }
+  const unsignedCompleted: DoctorCaseDetail = {
+    ...unsignedInProgress,
+    encounter: { ...unsignedInProgress.encounter, status: 'completed' },
+  }
+  const view = render(
+    <ClinicalDocumentPage {...props} detail={unsignedInProgress} workingDocument={blankDocument} />,
+  )
+  expect(screen.getByRole('button', { name: '按轻症观察结案' })).toBeTruthy()
+  view.rerender(
+    <ClinicalDocumentPage {...props} detail={unsignedCompleted} workingDocument={blankDocument} />,
+  )
+  expect(screen.queryByRole('button', { name: '按轻症观察结案' })).toBeNull()
+})

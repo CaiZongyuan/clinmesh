@@ -311,7 +311,7 @@ afterEach(() => {
 })
 
 describe('门诊工作台演示预设局部降噪与顶部主诉同源读取', () => {
-  it('完整医院配置保留照护计划/结果闭环/住院转介/初复诊分类/旧稿迁移，演示预设开关开启时局部隐藏', () => {
+  it('完整医院配置保留照护计划/结果闭环/住院转介/初复诊分类/旧稿迁移，演示预设开关开启时局部隐藏', async () => {
     const legacyKey = `clinmesh.outpatient-investigation.examination-form:${JSON.stringify(['case-switch-1', 'enc-switch-1'])}`
     sessionStorage.setItem(legacyKey, JSON.stringify({
       baseDraftVersion: 0,
@@ -329,7 +329,9 @@ describe('门诊工作台演示预设局部降噪与顶部主诉同源读取', (
     expect(within(fullBanner).getByRole('button', { name: '检查结果闭环' })).toBeTruthy()
     expect(within(fullBanner).getByRole('button', { name: '开具住院证' })).toBeTruthy()
     expect(screen.getByRole('button', { name: messages.clinicalVisitConfirm })).toBeTruthy()
-    expect(document.querySelector('[data-legacy-draft-migration-banner="true"]')).not.toBeNull()
+    await waitFor(() => {
+      expect(document.querySelector('[data-legacy-draft-migration-banner="true"]')).not.toBeNull()
+    })
     fullHospital.unmount()
 
     // 2. 演示预设局部降噪（demoPresetNoiseReduction = true）：上述入口按开关隐藏

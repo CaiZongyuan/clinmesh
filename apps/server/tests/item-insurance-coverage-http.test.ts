@@ -404,7 +404,7 @@ describe('品规级甲乙丙医保属性、混合处方明细结算与冻结快�
       expect.objectContaining({ label: '依折麦布片', amountFen: 1000, outsideFen: 1000, priorSelfPayFen: 0, eligibleFen: 0 }),
     ])
     expect(preview.settlement.source.charges.find((c) => c.reference === `ChargeItem/${rxCharge.chargeItemId}`)?.coverage.code).toBe(
-      `synthetic-op-medication:Prescription/${issued.prescription.id}`,
+      `synthetic-op-medication:Prescription/${issued.prescriptions[0]!.id}`,
     )
 
     const confirmRes = await s.write(`${path}/confirm`, { previewId: preview.previewId, commitToken: preview.commitToken })

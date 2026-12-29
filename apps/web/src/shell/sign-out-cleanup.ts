@@ -44,6 +44,13 @@ for (const prefix of [
   diagnosticDraftPrefixes.investigation,
 ]) registerSignOutCleanup(createDraftDiscard(prefix).ensureCleared)
 
+const outpatientConfirmationIntentPrefix = `${workspaceDraftPrefixes.outpatientInvestigation}confirmation:`
+registerSignOutCleanup(createDraftDiscard(
+  workspaceDraftPrefixes.outpatientInvestigation,
+  undefined,
+  (key, raw) => (key.startsWith(outpatientConfirmationIntentPrefix) ? raw : null),
+).ensureCleared)
+
 export const patientLibraryDraftPrefix = 'clinmesh.patient-library-visit:v1:'
 export const patientLibraryDraftChanged = 'clinmesh.patient-library-visit.changed'
 export const patientLibraryDraftDiscard = createDraftDiscard(patientLibraryDraftPrefix, () => {

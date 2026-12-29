@@ -76,7 +76,7 @@ export interface PrevisitHandoffDrawerProps {
   readonly unorganizedMessages: readonly PrevisitAcceptedUtterance[]
   readonly zh: boolean
   readonly onCaptureRestoreTarget: (updater: FocusRestoreSnapshot | undefined | ((prev: FocusRestoreSnapshot | undefined) => FocusRestoreSnapshot | undefined)) => void
-  readonly onCollapse: () => void
+  readonly onCollapse?: (() => void) | undefined
   readonly onOpenDocument: (documentId: string) => void
   readonly onOpenImport: () => void
   readonly onOpenRaw: (fact?: VisitFact, risk?: PrevisitSuspectedRisk) => void
@@ -442,19 +442,21 @@ export default function PrevisitHandoffDrawer({
             </Badge>
           ) : null}
           {recordStatusBadge}
-          <div className="ml-auto flex items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-expanded={true}
-              className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={onCollapse}
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
-          </div>
+          {onCollapse === undefined ? null : (
+            <div className="ml-auto flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-expanded={true}
+                className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={onCollapse}
+              >
+                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                <span>{zh ? '收起' : 'Collapse'}</span>
+              </Button>
+            </div>
+          )}
         </header>
 
         {priority}
@@ -560,17 +562,19 @@ export default function PrevisitHandoffDrawer({
               <span>{zh ? '原话' : 'Quotes'}</span>
             </Button>
           ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-expanded={true}
-            className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-            onClick={onCollapse}
-          >
-            <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-            <span>{zh ? '收起' : 'Collapse'}</span>
-          </Button>
+          {onCollapse === undefined ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-expanded={true}
+              className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+              onClick={onCollapse}
+            >
+              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '收起' : 'Collapse'}</span>
+            </Button>
+          )}
         </div>
       </header>
 

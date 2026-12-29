@@ -17,6 +17,9 @@ withChangesetTelemetryAsync,
 type ActorContext
 } from '../../../kernel/index.ts'
 import {
+  resolveChangesetDiagnosisSetPrimaryState,
+} from '../../outpatient/ports.ts'
+import {
 assertEnabledSubjectKind,
 computePreviewPayloadDigest,
 hasAdoptedGroupContent
@@ -27,7 +30,8 @@ type ClinicalChangesetGroupRow
 import {
 classifyPreviewExecutionError
 } from './changeset-sign-errors.ts'
-import { runStaticPrecheck } from './static-precheck.ts'
+import { buildPrescriptionSplitPreview } from './prescription-changeset-split.ts'
+import { buildOutpatientSameMedicationRefillWarnings, runStaticPrecheck } from './static-precheck.ts'
 
 import type { ChangesetExecutionEngine } from './changeset-execution-engine.ts'
 import {
@@ -183,11 +187,26 @@ export class ChangesetPreviewOrchestrator {
             }
           : undefined
 
+        const activeOutpatientMedications = subject.subjectKind === 'outpatient'
+          && orderedPlans.some(plan => plan.groupKind === 'prescription-sheet')
+          ? this.#ctx.optional.pharmacy?.listActiveOutpatientPrescriptionMedications?.(input.context, subject.subjectId)
+          : undefined
+
+        const resolvePrescriptionSplit = (plan: (typeof orderedPlans)[number]) => (
+          subject.subjectKind === 'outpatient' && plan.groupKind === 'prescription-sheet'
+            ? buildPrescriptionSplitPreview(
+                plan.payload,
+                catalogItemId => this.#ctx.optional.referenceData?.medicationById(input.context, catalogItemId) !== undefined,
+              )
+            : undefined
+        )
+
         const buildStaticPreviewForPlan = (
           plan: (typeof orderedPlans)[number],
           mode: 'static' | 'degraded',
         ): ChangesetSignPreviewGroupResult => {
           const unadoptedCount = previewDrafts(plan.group).length
+          const prescriptionSplit = resolvePrescriptionSplit(plan)
           if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
             return {
               groupId: plan.group.group_id,
@@ -213,6 +232,7 @@ export class ChangesetPreviewOrchestrator {
           const staticCheck = runStaticPrecheck({
             context: input.context,
             cds: this.#ctx.optional.cds,
+            activeOutpatientMedications,
             subject: {
               subjectKind: subject.subjectKind,
               subjectId: subject.subjectId,
@@ -229,9 +249,35 @@ export class ChangesetPreviewOrchestrator {
             code: issue.code,
             message: issue.message,
             ...(issue.fieldPath === undefined ? {} : { fieldPath: issue.fieldPath }),
-            overridable: issue.severity === 'warning',
+            overridable: issue.severity === 'warning' && issue.code !== 'PRESCRIPTION_SAME_MEDICATION_REFILL',
             source: issue.source,
           }))
+          if (
+            subject.subjectKind === 'outpatient'
+            && plan.groupKind === 'prescription-sheet'
+            && outpatientBaseline?.hasDefinitivePrimaryDiagnosis !== undefined
+          ) {
+            const diagnosisSetPlan = orderedPlans.find(candidate => candidate.groupKind === 'diagnosis-set')
+            const effectivePrimaryState: 'missing' | 'preliminary' | 'confirmed' = diagnosisSetPlan !== undefined
+              ? resolveChangesetDiagnosisSetPrimaryState(
+                  diagnosisSetPlan.payload,
+                  outpatientBaseline.requiresSameVisitReview === true,
+                )
+              : outpatientBaseline.hasDefinitivePrimaryDiagnosis
+                ? 'confirmed'
+                : outpatientBaseline.hasConfirmedPrimaryDiagnosis
+                  ? 'preliminary'
+                  : 'missing'
+            if (effectivePrimaryState !== 'confirmed') {
+              issues.push({
+                severity: 'hard-block',
+                code: 'DIAGNOSIS_UNCONFIRMED',
+                message: effectivePrimaryState === 'preliminary' ? '主诊断仍为初步' : '确认用药结论前须有已确认的主诊断。',
+                overridable: false,
+                source: 'domain',
+              })
+            }
+          }
           if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
             issues.push(unsignedOrderDraftWarningIssue)
           }
@@ -256,6 +302,7 @@ export class ChangesetPreviewOrchestrator {
                   : 'ready',
             issues,
             unadoptedAgentDraftCount: unadoptedCount,
+            ...(prescriptionSplit === undefined ? {} : { prescriptionSplit }),
           }
         }
 
@@ -286,6 +333,7 @@ export class ChangesetPreviewOrchestrator {
               })
 
               const unadoptedCount = previewDrafts(plan.group).length
+              const prescriptionSplit = resolvePrescriptionSplit(plan)
               if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
                 internalResultsById.set(plan.group.group_id, {
                   groupId: plan.group.group_id,
@@ -332,6 +380,9 @@ export class ChangesetPreviewOrchestrator {
                 if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
                   extraIssues.push(unsignedOrderDraftWarningIssue)
                 }
+                if (subject.subjectKind === 'outpatient' && plan.groupKind === 'prescription-sheet') {
+                  extraIssues.push(...buildOutpatientSameMedicationRefillWarnings(plan.payload, activeOutpatientMedications))
+                }
                 internalResultsById.set(plan.group.group_id, {
                   groupId: plan.group.group_id,
                   groupKind: plan.groupKind,
@@ -345,6 +396,7 @@ export class ChangesetPreviewOrchestrator {
                   status: extraIssues.length > 0 ? 'warning' : 'ready',
                   issues: extraIssues,
                   unadoptedAgentDraftCount: unadoptedCount,
+                  ...(prescriptionSplit === undefined ? {} : { prescriptionSplit }),
                 })
               } catch (error) {
                 const classified = classifyPreviewExecutionError(error, plan)
@@ -367,6 +419,7 @@ export class ChangesetPreviewOrchestrator {
                   status: hasHardBlock ? 'blocked' : 'warning',
                   issues,
                   unadoptedAgentDraftCount: unadoptedCount,
+                  ...(prescriptionSplit === undefined ? {} : { prescriptionSplit }),
                 })
               }
 
@@ -405,6 +458,9 @@ export class ChangesetPreviewOrchestrator {
             .filter(group => group.status === 'draft')
             .reduce((sum, group) => sum + previewDrafts(group).length, 0)
 
+          const hasPrescriptionSplit = groupResults.some(
+            group => (group.prescriptionSplit?.prescriptionCount ?? 0) > 1,
+          )
           const result = {
             changesetId: loaded.changeset.changeset_id,
             subjectKind: subject.subjectKind,
@@ -416,7 +472,7 @@ export class ChangesetPreviewOrchestrator {
             degraded,
             degradedMessage: degraded ? CHANGESET_PREVIEW_DEGRADED_MESSAGE : null,
             ...(reportReview ? { reportReview } : {}),
-            requiresSummaryConfirmation: !!reportReview || orderedPlans.length > 1 || hasAnyIssue || degraded,
+            requiresSummaryConfirmation: !!reportReview || orderedPlans.length > 1 || hasPrescriptionSplit || hasAnyIssue || degraded,
             unadoptedAgentDraftCount: totalUnadoptedDrafts,
             checkedAt,
             groups: groupResults,

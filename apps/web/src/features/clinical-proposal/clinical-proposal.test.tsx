@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { OutpatientInvestigationDraftList } from '../outpatient/outpatient-investigation-draft-list.tsx'
-import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/index.ts'
+import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/legacy-draft-migration-banner.tsx'
 import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import {
@@ -16,6 +16,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { resolvePrescriptionSplitPreview } from './sign-facts.ts'
 import {
   AssistantProposalReceipt,
   ChangesetRecoveryPanel,
@@ -752,7 +753,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(within(screen.getByRole('alertdialog')).getByRole('button', { name: '签发处方（1 种药）' })).toBeTruthy()
   })
 
-  it('报告后预演阻断可回到病历修订字段或核实主诊断', () => {
+  it('报告后预演阻断收敛为左下角紧凑胶囊，展开浮层可回到病历修订字段或核实主诊断', () => {
     const note = makeGroup({ payload: { assessment: '原评估' } })
     const dx = makeGroup({ groupId: 'dx', groupKind: 'diagnosis-set', payload: { items: [
       { rowId: 'dx1', catalogItemId: 'synthetic', role: 'secondary' },
@@ -769,9 +770,28 @@ describe('底部签批栏与原位／汇总确认流', () => {
     render(<ClinicalSignBar changeset={{ ...makeChangeset([note, dx]), lastPreview: preview, lastPreviewRev: 1, lastPreviewAt: NOW }}
       locale="zh-CN" pendingActionProposals={[]} onNavigateToSection={navigate} onPreviewSign={vi.fn()} onSign={vi.fn()}
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
-    expect(screen.getByText('请更新评估')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '更新病历' }))
-    fireEvent.click(screen.getByRole('button', { name: '核对主诊断' }))
+    // 底栏上方不再平铺裸报错列表，收敛为左下角紧凑拦截胶囊
+    expect(screen.queryByRole('list', { name: '最近预演问题' })).toBeNull()
+    expect(screen.queryByText('请更新评估')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /2 项签批拦截/ }))
+    const selector = document.querySelector<HTMLElement>('[data-changeset-group-selector="true"]')!
+    expect(selector).not.toBeNull()
+    expect(within(selector).getByText('请更新评估')).toBeTruthy()
+    const noteRow = selector.querySelector<HTMLElement>('[data-preview-group-id="grp-note-1"]')!
+    fireEvent.click(within(noteRow).getByRole('button', { name: '去修改 →' }))
+    expect(useClinicalProposalLocatorStore.getState().request?.target).toMatchObject({
+      section: 'record',
+      fieldPath: 'clinicalNote.assessment',
+      focusTarget: true,
+    })
+    fireEvent.click(screen.getByRole('button', { name: /2 项签批拦截/ }))
+    const dxRow = document.querySelector<HTMLElement>('[data-changeset-group-selector="true"] [data-preview-group-id="dx"]')!
+    fireEvent.click(within(dxRow).getByRole('button', { name: '去修改 →' }))
+    expect(useClinicalProposalLocatorStore.getState().request?.target).toMatchObject({
+      section: 'diagnosis',
+      primaryDiagnosis: true,
+      focusTarget: true,
+    })
     expect(navigate.mock.calls).toEqual([['record'], ['diagnosis']])
   })
 
@@ -798,22 +818,30 @@ describe('底部签批栏与原位／汇总确认流', () => {
     render(<ClinicalSignBar changeset={restored} locale="zh-CN" pendingActionProposals={[]}
       getItemName={(_, id) => '合成' + id} onPreviewSign={onPreviewSign} onSign={vi.fn()}
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
-    expect(screen.getByText('第二行提示').closest('li')?.parentElement?.closest('li')?.textContent).toBe('合成肝功能第二行提示')
-    expect(screen.getByText('整组提示').closest('[data-preview-group-id]')?.getAttribute('data-preview-group-id')).toBe('lab')
+    // 退回态无底栏上方裸列表，左下角以紧凑拦截胶囊收敛
+    expect(screen.queryByRole('list', { name: '最近预演问题' })).toBeNull()
+    expect(screen.getByRole('button', { name: /1 项签批拦截/ })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
     expect(onPreviewSign).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '选择签批项' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '门诊病历' }))
+    fireEvent.click(screen.getByRole('button', { name: /选择签批项/ }))
+    const selector = document.querySelector<HTMLElement>('[data-changeset-group-selector="true"]')!
+    expect(selector.querySelector('[data-preview-group-id="lab"]')?.textContent).toContain('第一行提示')
+    fireEvent.click(within(selector).getByRole('checkbox', { name: '门诊病历' }))
     fireEvent.click(screen.getByRole('button', { name: /^核对(?:2 组|3 项检验检查)/ }))
     const dialog = await screen.findByRole('alertdialog')
     expect(onPreviewSign).toHaveBeenCalledWith(['lab', 'exam'])
     const summary = within(dialog)
-    expect(summary.getByText('合成血常规').closest('li')?.textContent).toBe('合成血常规第一行提示')
-    expect(summary.getByText('合成肝功能').closest('li')?.textContent).toBe('合成肝功能第二行提示')
-    expect(summary.getByText('合成心电图 · 胸闷').closest('li')?.textContent).toBe('合成心电图 · 胸闷')
-    expect(summary.getByText('检验申请').closest('li')?.textContent).toContain('整组提示')
+    const previewList = dialog.querySelector<HTMLElement>('[data-modal-preview-groups="true"]')!
+    expect(within(previewList).getByText('合成血常规').closest('li')?.textContent).toBe('合成血常规第一行提示')
+    expect(within(previewList).getByText('合成肝功能').closest('li')?.textContent).toBe('合成肝功能第二行提示')
+    expect(within(previewList).getByText('合成心电图 · 胸闷').closest('li')?.textContent).toBe('合成心电图 · 胸闷')
+    expect(within(previewList).getByText('检验申请').closest('[data-preview-group-id]')?.textContent).toContain('整组提示')
+    expect(previewList.textContent).not.toMatch(/未采纳项目|门诊病历|未选主诉/)
+    // 顶部签批范围条保留未选中的门诊病历（未勾选态）以便弹窗内改选
+    const scopeBar = dialog.querySelector<HTMLElement>('[data-modal-scope-bar="true"]')!
+    expect(within(scopeBar).getByRole('checkbox', { name: '签批范围：门诊病历' }).getAttribute('aria-checked')).toBe('false')
     expect(dialog.textContent).toContain('1 条未处理草稿')
-    expect(dialog.textContent).not.toMatch(/请核对以下|未采纳项目|门诊病历|未选主诉/)
+    expect(dialog.textContent).not.toMatch(/请核对以下|未采纳项目|未选主诉/)
     expect(summary.getByRole('button', { name: /^签(?:发|署)/ })).toHaveProperty('disabled', true)
   })
 
@@ -1146,11 +1174,13 @@ describe('底部签批栏与原位／汇总确认流', () => {
     fireEvent.change(await screen.findByLabelText('临床放行说明'), { target: { value: '原患者人工评估' } })
     expect(screen.getByRole('button', { name: /^签(?:发|署)/ })).toHaveProperty('disabled', false)
     rerender(view({ ...source, patientId: 'pat-2', subjectId: 'case-2' }))
-    expect(screen.queryByText('需评估')).toBeNull()
+    expect(screen.queryByRole('button', { name: /项签批提示/ })).toBeNull()
     expect(screen.queryByRole('alertdialog')).toBeNull()
     rerender(view(source))
-    expect(screen.getByText('需评估')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
+    const issuePill = screen.getByRole('button', { name: /1 项签批提示/ })
+    fireEvent.click(issuePill)
+    expect(screen.getByText('需评估')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     expect(await screen.findByLabelText('临床放行说明')).toHaveProperty('value', '')
   })
@@ -1397,9 +1427,10 @@ describe('底部签批栏与原位／汇总确认流', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '选择签批项' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '门诊病历' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '诊断' }))
+    fireEvent.click(screen.getByRole('button', { name: /选择签批项/ }))
+    const selector = document.querySelector<HTMLElement>('[data-changeset-group-selector="true"]')!
+    fireEvent.click(within(selector).getByRole('checkbox', { name: '门诊病历' }))
+    fireEvent.click(within(selector).getByRole('checkbox', { name: '诊断' }))
     fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
 
     const bundleBtn = await screen.findByRole('button', { name: '一并签署病历与诊断' })
@@ -1408,6 +1439,458 @@ describe('底部签批栏与原位／汇总确认流', () => {
 
     await waitFor(() => expect(onPreviewSign).toHaveBeenLastCalledWith(['grp-note-1', 'grp-dx-1', 'grp-lab-1']))
     expect(await screen.findByRole('alertdialog')).toBeTruthy()
+  })
+
+  it('#1125 AC01/AC02 单组隐藏分段触发器，多组展示右侧分段浮层、全选/清空、剔除拦截项、前置自动勾选与待批准互斥', () => {
+    const note = makeGroup({ groupId: 'grp-note-1', groupKind: 'clinical-note', payload: { chiefComplaint: '胸闷', assessment: '考虑心绞痛' } })
+    const dx = makeGroup({ groupId: 'grp-dx-1', groupKind: 'diagnosis-set', stepNo: 2, createdSeq: 2, payload: { items: [{ rowId: 'd1', catalogItemId: 'icd-1', role: 'primary' }] } })
+    const rx = makeGroup({ groupId: 'grp-rx-1', groupKind: 'prescription-sheet', stepNo: 4, createdSeq: 3, payload: { items: [{ rowId: 'rx-1', catalogItemId: 'med-1', doseText: '100mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14 }] } })
+
+    // 1) 单组待签自动隐藏分段下拉
+    const singleRender = render(
+      <ClinicalSignBar
+        changeset={makeChangeset([note])}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={vi.fn()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+    expect(document.querySelector('[data-changeset-scope-trigger="true"]')).toBeNull()
+    singleRender.unmount()
+
+    // 2) 多组 + 处方拦截 + 待批准操作：验证分段浮层、条目摘要、剔除拦截项、前置自动勾选、互斥展开
+    const base = makePreview().groups[0]!
+    const blockedPreview = makePreview({
+      selectedGroupIds: ['grp-note-1', 'grp-dx-1', 'grp-rx-1'],
+      canSign: false,
+      groups: [
+        { ...base, groupId: 'grp-note-1', groupKind: 'clinical-note', status: 'ready', issues: [] },
+        { ...base, groupId: 'grp-dx-1', groupKind: 'diagnosis-set', status: 'ready', issues: [] },
+        {
+          ...base,
+          groupId: 'grp-rx-1',
+          groupKind: 'prescription-sheet',
+          status: 'blocked',
+          issues: [{ severity: 'hard-block', code: 'PRESCRIPTION_ALLERGY_CONFLICT', message: '与阿司匹林过敏冲突', rowId: 'rx-1', overridable: false, source: 'cds' }],
+        },
+      ],
+    })
+    const proposal = makeActionProposal({ proposalId: '00000000-0000-4000-8000-000000000099', operationSummary: '发送随访宣教' })
+
+    render(
+      <ClinicalSignBar
+        changeset={{ ...makeChangeset([note, dx, rx]), lastPreview: blockedPreview, lastPreviewRev: 1, lastPreviewAt: NOW }}
+        pendingActionProposals={[proposal]}
+        outpatientPrerequisites={{ clinicalNoteSigned: false, primaryDiagnosisConfirmed: false }}
+        locale="zh-CN"
+        getItemName={() => '阿司匹林肠溶片'}
+        onPreviewSign={vi.fn()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    // 退回态无裸 <ul>，左下角以紧凑胶囊呈现
+    expect(screen.queryByRole('list', { name: '最近预演问题' })).toBeNull()
+    expect(screen.getByRole('button', { name: /1 项签批拦截 · 查看/ })).toBeTruthy()
+    const scopeTrigger = document.querySelector<HTMLButtonElement>('[data-changeset-scope-trigger="true"]')!
+    expect(scopeTrigger.textContent).toContain('3/3 项')
+
+    // 打开范围浮层，验证摘要、状态徽标、剔除拦截项
+    fireEvent.click(scopeTrigger)
+    const selector = document.querySelector<HTMLElement>('[data-changeset-group-selector="true"]')!
+    expect(selector.textContent).toContain('2 项字段')
+    expect(selector.textContent).toContain('1 种药')
+    expect(within(selector).getByText('与阿司匹林过敏冲突')).toBeTruthy()
+    fireEvent.click(within(selector).getByRole('button', { name: '剔除拦截项' }))
+    expect(scopeTrigger.textContent).toContain('2/3 项')
+
+    // 取消病历与诊断后重新勾选处方，触发前置依赖提醒并支持一键「自动勾选前置」
+    fireEvent.click(within(selector).getByRole('checkbox', { name: '门诊病历' }))
+    fireEvent.click(within(selector).getByRole('checkbox', { name: '诊断' }))
+    fireEvent.click(within(selector).getByRole('checkbox', { name: '处方' }))
+    expect(within(selector).getByText(/开立检验\/处方需同时或预先签署门诊病历与主诊断/)).toBeTruthy()
+    fireEvent.click(within(selector).getByRole('button', { name: '自动勾选前置' }))
+    expect(scopeTrigger.textContent).toContain('3/3 项')
+
+    // 清空与全选
+    fireEvent.click(within(selector).getByRole('button', { name: '清空' }))
+    expect(scopeTrigger.textContent).toContain('0/3 项')
+    fireEvent.click(within(selector).getByRole('button', { name: '全选' }))
+    expect(scopeTrigger.textContent).toContain('3/3 项')
+
+    // 打开「待批准 1」浮层时与范围浮层互斥
+    fireEvent.click(screen.getByRole('button', { name: '待批准 1' }))
+    expect(document.querySelector('[data-changeset-approvals-drawer="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-changeset-group-selector="true"]')).toBeNull()
+  })
+
+  it('#1125 AC02 执行失败态优先呈现「先处理未完成签批」而非拦截胶囊', () => {
+    const note = makeGroup({ groupId: 'grp-note-1', groupKind: 'clinical-note', payload: { chiefComplaint: '胸闷' } })
+    const failed = makeGroup({ groupId: 'grp-fail-1', groupKind: 'diagnosis-set', status: 'failed', stepNo: 2, createdSeq: 2, payload: { items: [{ rowId: 'd1', catalogItemId: 'icd-1', role: 'primary' }] } })
+    const preview = makePreview({
+      selectedGroupIds: ['grp-note-1'],
+      canSign: false,
+      groups: [{ ...makePreview().groups[0]!, status: 'blocked', issues: [{ severity: 'hard-block', code: 'NOTE_REQUIRED', message: '缺评估', overridable: false, source: 'domain' }] }],
+    })
+    const onFocusRecovery = vi.fn()
+    render(
+      <ClinicalSignBar
+        changeset={{ ...makeChangeset([note, failed]), status: 'attention-required', lastPreview: preview, lastPreviewRev: 1, lastPreviewAt: NOW }}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onFocusRecovery={onFocusRecovery}
+        onPreviewSign={vi.fn()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /项签批拦截/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '先处理未完成签批' }))
+    expect(onFocusRecovery).toHaveBeenCalledOnce()
+  })
+
+  it('#1125 AC03/AC04 处方拦截时弹窗内支持全 4 分区跳转定位、顶部改选及一键跳过拦截原地重演后人工确认签署', async () => {
+    const note = makeGroup({ groupId: 'grp-note-1', groupKind: 'clinical-note', payload: { chiefComplaint: '胸闷', assessment: '稳定型心绞痛' } })
+    const dx = makeGroup({ groupId: 'grp-dx-1', groupKind: 'diagnosis-set', stepNo: 2, createdSeq: 2, payload: { items: [{ rowId: 'd1', catalogItemId: 'icd-1', role: 'primary' }] } })
+    const lab = makeGroup({ groupId: 'grp-lab-1', groupKind: 'investigation-batch', investigationKind: 'laboratory', stepNo: 3, createdSeq: 3, payload: { items: [{ rowId: 'l1', catalogItemId: 'lab-1', indicationCode: 'ind-1' }] } })
+    const rx = makeGroup({ groupId: 'grp-rx-1', groupKind: 'prescription-sheet', stepNo: 4, createdSeq: 4, payload: { items: [{ rowId: 'rx-bad', catalogItemId: 'med-asa', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 30 }] } })
+
+    const base = makePreview().groups[0]!
+    const blockedPreview = makePreview({
+      selectedGroupIds: ['grp-note-1', 'grp-dx-1', 'grp-lab-1', 'grp-rx-1'],
+      canSign: false,
+      groups: [
+        { ...base, groupId: 'grp-note-1', groupKind: 'clinical-note', status: 'ready', issues: [] },
+        { ...base, groupId: 'grp-dx-1', groupKind: 'diagnosis-set', status: 'ready', issues: [] },
+        { ...base, groupId: 'grp-lab-1', groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'ready', issues: [] },
+        {
+          ...base,
+          groupId: 'grp-rx-1',
+          groupKind: 'prescription-sheet',
+          status: 'blocked',
+          issues: [{ severity: 'hard-block', code: 'PRESCRIPTION_ALLERGY_CONFLICT', message: '阿司匹林过敏冲突', rowId: 'rx-bad', fieldPath: 'prescription.items[rx-bad]', overridable: false, source: 'cds' }],
+        },
+      ],
+    })
+    const cleanDigest = 'b'.repeat(64)
+    const cleanPreview = makePreview({
+      selectedGroupIds: ['grp-note-1', 'grp-dx-1', 'grp-lab-1'],
+      payloadDigest: cleanDigest,
+      expectedVersions: { 'Encounter/enc-1': '2' },
+      canSign: true,
+      groups: [
+        { ...base, groupId: 'grp-note-1', groupKind: 'clinical-note', status: 'ready', issues: [] },
+        { ...base, groupId: 'grp-dx-1', groupKind: 'diagnosis-set', status: 'ready', issues: [] },
+        { ...base, groupId: 'grp-lab-1', groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'ready', issues: [] },
+      ],
+    })
+
+    const onPreviewSign = vi.fn()
+      .mockResolvedValueOnce(blockedPreview)
+      .mockResolvedValueOnce(blockedPreview)
+      .mockResolvedValueOnce(cleanPreview)
+    const onSign = vi.fn().mockResolvedValue({})
+    const navigate = vi.fn()
+
+    render(
+      <ClinicalSignBar
+        changeset={makeChangeset([note, dx, lab, rx])}
+        pendingActionProposals={[]}
+        outpatientPrerequisites={{ clinicalNoteSigned: false, primaryDiagnosisConfirmed: false }}
+        locale="zh-CN"
+        getItemName={(_, id) => id === 'med-asa' ? '阿司匹林肠溶片' : '合成项'}
+        onNavigateToSection={navigate}
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    // 1) 第一次打开弹窗，点击处方卡片的「前往修改 →」精准定位到 prescription.items[rx-bad]
+    fireEvent.click(screen.getByRole('button', { name: '核对4 组医嘱与记录' }))
+    const dialog1 = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    const rxCard = dialog1.querySelector<HTMLElement>('[data-preview-group-id="grp-rx-1"]')!
+    fireEvent.click(within(rxCard).getByRole('button', { name: '前往修改 →' }))
+    expect(navigate).toHaveBeenCalledWith('prescription')
+    expect(useClinicalProposalLocatorStore.getState().request?.target).toMatchObject({
+      section: 'prescription',
+      fieldPath: 'prescription.items[rx-bad]',
+      focusTarget: true,
+    })
+
+    // 2) 再次打开弹窗，点击「跳过 1 项拦截，先核对可签的 3 组」原地重演刷新 previewDigest 并由医生手动签署
+    fireEvent.click(screen.getByRole('button', { name: '核对4 组医嘱与记录' }))
+    const dialog2 = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    const skipBtn = within(dialog2).getByRole('button', { name: '跳过 1 项拦截，先核对可签的 3 组' })
+    fireEvent.click(skipBtn)
+    await waitFor(() => expect(onPreviewSign).toHaveBeenLastCalledWith(['grp-note-1', 'grp-dx-1', 'grp-lab-1']))
+    expect(onSign).not.toHaveBeenCalled()
+
+    const confirmBtn = await within(dialog2).findByRole('button', { name: '签署3 组医嘱与记录' })
+    expect(confirmBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    expect(confirmBtn).toHaveProperty('disabled', false)
+    fireEvent.click(confirmBtn)
+    await waitFor(() => expect(onSign).toHaveBeenCalledWith({
+      expectedRev: 1,
+      selectedGroupIds: ['grp-note-1', 'grp-dx-1', 'grp-lab-1'],
+      previewDigest: cleanDigest,
+      expectedVersions: { 'Encounter/enc-1': '2' },
+    }))
+  })
+
+  it('#1125 AC04 前置病历拦截时展示依赖因果说明，跳过仅保留无依赖的诊断而不撞 409', async () => {
+    const note = makeGroup({ groupId: 'grp-note-1', groupKind: 'clinical-note', payload: { chiefComplaint: '胸闷' } })
+    const dx = makeGroup({ groupId: 'grp-dx-1', groupKind: 'diagnosis-set', stepNo: 2, createdSeq: 2, payload: { items: [{ rowId: 'd1', catalogItemId: 'icd-1', role: 'primary' }] } })
+    const lab = makeGroup({ groupId: 'grp-lab-1', groupKind: 'investigation-batch', investigationKind: 'laboratory', stepNo: 3, createdSeq: 3, payload: { items: [{ rowId: 'l1', catalogItemId: 'lab-1', indicationCode: 'ind-1' }] } })
+    const rx = makeGroup({ groupId: 'grp-rx-1', groupKind: 'prescription-sheet', stepNo: 4, createdSeq: 4, payload: { items: [{ rowId: 'rx-1', catalogItemId: 'med-1', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14 }] } })
+
+    const base = makePreview().groups[0]!
+    const noteBlockedPreview = makePreview({
+      selectedGroupIds: ['grp-note-1', 'grp-dx-1', 'grp-lab-1', 'grp-rx-1'],
+      canSign: false,
+      groups: [
+        { ...base, groupId: 'grp-note-1', groupKind: 'clinical-note', status: 'blocked', issues: [{ severity: 'hard-block', code: 'NOTE_REQUIRED_FIELD_MISSING', fieldPath: 'clinicalNote.assessment', message: '评估为必填项', overridable: false, source: 'domain' }] },
+        { ...base, groupId: 'grp-dx-1', groupKind: 'diagnosis-set', status: 'ready', issues: [] },
+        { ...base, groupId: 'grp-lab-1', groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'ready', issues: [] },
+        { ...base, groupId: 'grp-rx-1', groupKind: 'prescription-sheet', status: 'ready', issues: [] },
+      ],
+    })
+    const dxOnlyPreview = makePreview({
+      selectedGroupIds: ['grp-dx-1'],
+      canSign: true,
+      groups: [{ ...base, groupId: 'grp-dx-1', groupKind: 'diagnosis-set', status: 'ready', issues: [] }],
+    })
+    const onPreviewSign = vi.fn()
+      .mockResolvedValueOnce(noteBlockedPreview)
+      .mockResolvedValueOnce(dxOnlyPreview)
+
+    render(
+      <ClinicalSignBar
+        changeset={makeChangeset([note, dx, lab, rx])}
+        pendingActionProposals={[]}
+        outpatientPrerequisites={{ clinicalNoteSigned: false, primaryDiagnosisConfirmed: false }}
+        locale="zh-CN"
+        getItemName={() => '合成项'}
+        onPreviewSign={onPreviewSign}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '核对4 组医嘱与记录' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    const callout = dialog.querySelector<HTMLElement>('[data-modal-prereq-callout="true"]')!
+    expect(callout).not.toBeNull()
+    expect(callout.textContent).toContain('门诊病历')
+    expect(callout.textContent).toContain('检验申请')
+    expect(callout.textContent).toContain('处方')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '先核对无依赖的「诊断」' }))
+    await waitFor(() => expect(onPreviewSign).toHaveBeenLastCalledWith(['grp-dx-1']))
+    expect(await within(dialog).findByRole('button', { name: '签署1 项诊断' })).toHaveProperty('disabled', false)
+  })
+
+  it('#1125 AC03 检验检查被拦截时「前往修改 →」精准定位到 laboratory 分区及对应检验行', async () => {
+    const lab = makeGroup({ groupId: 'grp-lab-1', groupKind: 'investigation-batch', investigationKind: 'laboratory', stepNo: 3, payload: { items: [{ rowId: 'lab-bad', catalogItemId: 'lab-1', indicationCode: 'ind-1' }] } })
+    const base = makePreview().groups[0]!
+    const preview = makePreview({
+      selectedGroupIds: ['grp-lab-1'],
+      canSign: false,
+      groups: [{
+        ...base,
+        groupId: 'grp-lab-1',
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        status: 'blocked',
+        issues: [{ severity: 'hard-block', code: 'LAB_INDICATION_INVALID', message: '适应证缺失', rowId: 'lab-bad', fieldPath: 'investigation.items[lab-bad].indicationCode', overridable: false, source: 'domain' }],
+      }],
+    })
+    const navigate = vi.fn()
+    render(
+      <ClinicalSignBar
+        changeset={makeChangeset([lab])}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        getItemName={() => '血常规'}
+        onNavigateToSection={navigate}
+        onPreviewSign={async () => preview}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '核对1 项检验检查' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '前往修改 →' }))
+    expect(navigate).toHaveBeenCalledWith('laboratory')
+    expect(useClinicalProposalLocatorStore.getState().request?.target).toMatchObject({
+      section: 'laboratory',
+      investigationKind: 'laboratory',
+      fieldPath: 'investigation.items[lab-bad]',
+      focusTarget: true,
+    })
+  })
+
+  it('#1125 AC05 住院单组无提示保持原位确认，多组使用右侧分段浮层与汇总确认', async () => {
+    const order1 = makeGroup({ groupId: 'ord-1', groupKind: 'inpatient-order', orderAction: 'issue', stepNo: 5, payload: { kind: 'service', catalogItemId: 'svc-1' } })
+    const order2 = makeGroup({ groupId: 'ord-2', groupKind: 'inpatient-order', orderAction: 'issue', stepNo: 5, createdSeq: 2, payload: { kind: 'service', catalogItemId: 'svc-2' } })
+    const base = makePreview({ subjectKind: 'inpatient', subjectId: 'adm-1' }).groups[0]!
+    const singlePreview = makePreview({
+      subjectKind: 'inpatient',
+      subjectId: 'adm-1',
+      selectedGroupIds: ['ord-1'],
+      groups: [{ ...base, groupId: 'ord-1', groupKind: 'inpatient-order', status: 'ready', issues: [] }],
+    })
+    const onSign = vi.fn().mockResolvedValue({})
+    const single = render(
+      <ClinicalSignBar
+        changeset={{ ...makeChangeset([order1]), subjectKind: 'inpatient', subjectId: 'adm-1' }}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        getGroupLabel={g => g.groupId === 'ord-1' ? '饮食指导' : '心电监护'}
+        onPreviewSign={async () => singlePreview}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+    expect(document.querySelector('[data-changeset-scope-trigger="true"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    const inlineConfirm = await screen.findByRole('button', { name: '确认签批' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(inlineConfirm.hasAttribute('data-agent-confirm')).toBe(true)
+    fireEvent.click(inlineConfirm)
+    await waitFor(() => expect(onSign).toHaveBeenCalledOnce())
+    single.unmount()
+
+    const multiPreview = makePreview({
+      subjectKind: 'inpatient',
+      subjectId: 'adm-1',
+      selectedGroupIds: ['ord-1', 'ord-2'],
+      groups: [
+        { ...base, groupId: 'ord-1', groupKind: 'inpatient-order', status: 'ready', issues: [] },
+        { ...base, groupId: 'ord-2', groupKind: 'inpatient-order', status: 'ready', issues: [] },
+      ],
+    })
+    render(
+      <ClinicalSignBar
+        changeset={{ ...makeChangeset([order1, order2]), subjectKind: 'inpatient', subjectId: 'adm-1' }}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        getGroupLabel={g => g.groupId === 'ord-1' ? '饮食指导' : '心电监护'}
+        onPreviewSign={async () => multiPreview}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+    const trigger = document.querySelector<HTMLButtonElement>('[data-changeset-scope-trigger="true"]')!
+    expect(trigger.textContent).toContain('2/2 项')
+    fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
+    expect(await screen.findByRole('alertdialog', { name: '签批确认（2 项）' })).toBeTruthy()
+  })
+
+  it('#1125 审查回归：重演取消不回弹、重演失败不污染选择、组级拦截优先于行警示、无恢复回调不露拦截胶囊且浮层具可访问标题', async () => {
+    const note = makeGroup({ groupId: 'grp-note-1', groupKind: 'clinical-note', payload: { chiefComplaint: '胸闷' } })
+    const rx = makeGroup({ groupId: 'grp-rx-1', groupKind: 'prescription-sheet', stepNo: 4, createdSeq: 2, payload: { items: [{ rowId: 'rx-1', catalogItemId: 'med-1', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 7 }] } })
+    const base = makePreview().groups[0]!
+    const mixedPreview = makePreview({
+      selectedGroupIds: ['grp-note-1', 'grp-rx-1'],
+      canSign: false,
+      groups: [
+        { ...base, groupId: 'grp-note-1', groupKind: 'clinical-note', status: 'ready', issues: [] },
+        {
+          ...base,
+          groupId: 'grp-rx-1',
+          groupKind: 'prescription-sheet',
+          status: 'blocked',
+          issues: [
+            { severity: 'warning', code: 'RENAL_CREATININE_MISSING', message: '行级肾功提示', rowId: 'rx-1', overridable: true, source: 'cds' },
+            { severity: 'hard-block', code: 'PRESCRIPTION_DIAGNOSIS_UNCONFIRMED', message: '整组未确诊硬拦截', overridable: false, source: 'domain' },
+          ],
+        },
+      ],
+    })
+    let resolvePendingRecheck!: (result: ClinicalChangesetSignPreviewResult) => void
+    const pendingRecheck = new Promise<ClinicalChangesetSignPreviewResult>((resolve) => {
+      resolvePendingRecheck = resolve
+    })
+    const onPreviewSign = vi.fn()
+      .mockResolvedValueOnce(mixedPreview)
+      .mockRejectedValueOnce(new ApiClientError(500, 'PREVIEW_DOWN', '服务繁忙'))
+      .mockImplementationOnce(() => pendingRecheck)
+
+    const first = render(
+      <ClinicalSignBar
+        changeset={{ ...makeChangeset([note, rx]), lastPreview: mixedPreview, lastPreviewRev: 1, lastPreviewAt: NOW }}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        getItemName={() => '合成药甲'}
+        onPreviewSign={onPreviewSign}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    // 1) 浮层对话框具可访问名称，且组级硬拦截优先于行级警示
+    fireEvent.click(screen.getByRole('button', { name: /选择签批项/ }))
+    const namedDialog = screen.getByRole('dialog', { name: '选择本次签批项（2/2）' })
+    expect(within(namedDialog).getByText(/整组未确诊硬拦截/)).toBeTruthy()
+    expect(within(namedDialog).queryByText(/行级肾功提示/)).toBeNull()
+
+    // 2) 弹窗内跳过拦截重演失败时，底部 M/N 选择不被提前污染
+    fireEvent.click(screen.getByRole('button', { name: '核对2 组医嘱与记录' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '跳过 1 项拦截，先核对可签的 1 组' }))
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toBeTruthy())
+    expect(document.querySelector('[data-changeset-scope-trigger="true"]')?.textContent).toContain('2/2 项')
+
+    // 3) 重演进行中点击「返回修改」关闭弹窗后，迟到响应不会重新弹开弹窗
+    fireEvent.click(within(dialog).getByRole('button', { name: '跳过 1 项拦截，先核对可签的 1 组' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '返回修改' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await act(async () => {
+      resolvePendingRecheck(makePreview({ selectedGroupIds: ['grp-note-1'] }))
+    })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    first.unmount()
+
+    // 4) 存在执行失败/冻结组且未传 onFocusRecovery 时，不降级展示可点拦截胶囊
+    const failedOrder = makeGroup({ groupId: 'ord-fail', groupKind: 'inpatient-order', status: 'failed', stepNo: 5, payload: { kind: 'service', catalogItemId: 'svc-1' } })
+    const draftOrder1 = makeGroup({ groupId: 'ord-1', groupKind: 'inpatient-order', stepNo: 5, createdSeq: 2, payload: { kind: 'service', catalogItemId: 'svc-2' } })
+    const draftOrder2 = makeGroup({ groupId: 'ord-2', groupKind: 'inpatient-order', stepNo: 5, createdSeq: 3, payload: { kind: 'service', catalogItemId: 'svc-3' } })
+    const blockedInpatientPreview = makePreview({
+      subjectKind: 'inpatient',
+      subjectId: 'adm-1',
+      selectedGroupIds: ['ord-1', 'ord-2'],
+      canSign: false,
+      groups: [
+        { ...base, groupId: 'ord-1', groupKind: 'inpatient-order', status: 'blocked', issues: [{ severity: 'hard-block', code: 'BLOCK', message: '阻断', overridable: false, source: 'domain' }] },
+        { ...base, groupId: 'ord-2', groupKind: 'inpatient-order', status: 'ready', issues: [] },
+      ],
+    })
+    render(
+      <ClinicalSignBar
+        changeset={{ ...makeChangeset([failedOrder, draftOrder1, draftOrder2]), subjectKind: 'inpatient', subjectId: 'adm-1', status: 'attention-required', lastPreview: blockedInpatientPreview, lastPreviewRev: 1, lastPreviewAt: NOW }}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={vi.fn()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+    expect(document.querySelector('[data-changeset-blocker-pill="true"]')).toBeNull()
+    expect(document.querySelector<HTMLButtonElement>('[data-changeset-scope-trigger="true"]')?.disabled).toBe(true)
   })
 })
 
@@ -1820,4 +2303,461 @@ it('检验建议未通过载荷预检时，不提供单条或全部加入，显�
   expect(adopt).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: '忽略' }))
   expect(dismiss).toHaveBeenCalledWith(draft.draftId)
+})
+
+describe('门诊多张处方自动拆方摘要在底部签批栏与核对弹窗的呈现', () => {
+  it('底部签批栏范围浮层与核对弹窗按本院/外延分桶展示拆方摘要，并保留跨方安全告警定位与医生本人确认契约', async () => {
+    const rxGroup = makeGroup({
+      groupId: 'grp-rx-split',
+      groupKind: 'prescription-sheet',
+      payload: {
+        items: [
+          { rowId: 'loc-1', catalogItemId: 'med-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14, courseDays: 14 },
+          { rowId: 'loc-2', catalogItemId: 'med-clopidogrel', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14, courseDays: 14 },
+          { rowId: 'ext-1', catalogItemId: 'ref-ext-1', doseText: '10 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 1, courseDays: 7 },
+        ],
+      },
+    })
+    const noteGroup = makeGroup({
+      groupId: 'grp-note-1',
+      groupKind: 'clinical-note',
+      payload: { chiefComplaint: '胸闷 2 天' },
+    })
+    const splitPreview: ClinicalChangesetSignPreviewResult = {
+      changesetId: 'cs-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      rev: 3,
+      selectedGroupIds: ['grp-note-1', 'grp-rx-split'],
+      payloadDigest: 'd'.repeat(64),
+      expectedVersions: { 'Encounter/enc-1': '1' },
+      canSign: true,
+      degraded: false,
+      degradedMessage: null,
+      requiresSummaryConfirmation: true,
+      unadoptedAgentDraftCount: 0,
+      checkedAt: NOW,
+      groups: [
+        {
+          groupId: 'grp-note-1',
+          groupKind: 'clinical-note',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 0,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.clinical-document.sign',
+          commandOperation: 'clinical-document.sign',
+          payloadSha256: 'a'.repeat(64),
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        },
+        {
+          groupId: 'grp-rx-split',
+          groupKind: 'prescription-sheet',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 3,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.prescription.issue',
+          commandOperation: 'encounter.issue-prescription',
+          payloadSha256: 'b'.repeat(64),
+          status: 'warning',
+          issues: [{
+            severity: 'warning',
+            code: 'RENAL_CREATININE_MISSING',
+            message: '请结合肾功能复核跨方用药安全',
+            fieldPath: 'prescription.items[loc-2]',
+            overridable: true,
+            source: 'cds',
+          }],
+          unadoptedAgentDraftCount: 0,
+          prescriptionSplit: {
+            totalItemCount: 3,
+            prescriptionCount: 2,
+            localPrescriptionCount: 1,
+            externalPrescriptionCount: 1,
+            buckets: [
+              { category: 'western-or-patent', batchSequence: 1, batchTotal: 2, itemCount: 2, rowIds: ['loc-1', 'loc-2'], catalogItemIds: ['med-aspirin', 'med-clopidogrel'] },
+              { category: 'external', batchSequence: 2, batchTotal: 2, itemCount: 1, rowIds: ['ext-1'], catalogItemIds: ['ref-ext-1'] },
+            ],
+          },
+        },
+      ],
+    }
+
+    const changeset = {
+      ...makeChangeset([noteGroup, rxGroup], 3),
+      lastPreviewRev: 3,
+      lastPreviewAt: NOW,
+      lastPreview: splitPreview,
+    }
+    const onPreviewSign = vi.fn().mockResolvedValue(splitPreview)
+    const onSign = vi.fn().mockResolvedValue({})
+
+    render(
+      <ClinicalSignBar
+        changeset={changeset}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        getItemName={(_group, id) => ({
+          'med-aspirin': '阿司匹林肠溶片',
+          'med-clopidogrel': '硫酸氢氯吡格雷片',
+          'ref-ext-1': '国家参考外延药',
+        }[id] ?? id)}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择签批项/ }))
+    expect(await screen.findByText(/3 种药 → 拆 2 张/)).toBeTruthy()
+    expect(screen.getByText('本院 1 张（2）、外延 1 张（1）')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /核对\s*2 组医嘱与记录/ }))
+    const dialog = await screen.findByRole('alertdialog')
+    await waitFor(() => expect(within(dialog).getByText(/共 3 味药 → 自动拆为 2 张处方：本院 1 张（2）、外延 1 张（1）/)).toBeTruthy())
+    expect(dialog.querySelector('[data-prescription-split-bucket="1/2"]')?.textContent).toContain('阿司匹林肠溶片')
+    expect(dialog.querySelector('[data-prescription-split-bucket="1/2"]')?.textContent).toContain('请结合肾功能复核跨方用药安全')
+    expect(dialog.querySelector('[data-prescription-split-bucket="2/2"]')?.textContent).toContain('国家参考外延药')
+    const confirmButton = within(dialog).getByRole('button', { name: /签署\s*2 组医嘱与记录/ })
+    expect(confirmButton.hasAttribute('data-agent-confirm')).toBe(true)
+  })
+
+  it('单组门诊多张拆方处方在底部签批栏直接呈现拆方张数、分源摘要与确认按钮文案', async () => {
+    const rxGroup = makeGroup({
+      groupId: 'grp-rx-only',
+      groupKind: 'prescription-sheet',
+      payload: {
+        items: [
+          { rowId: 'rx-1', catalogItemId: 'med-a', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+          { rowId: 'rx-2', catalogItemId: 'med-b', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+          { rowId: 'rx-3', catalogItemId: 'ref-ext-1', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14 },
+        ],
+      },
+    })
+    const splitPreview: ClinicalChangesetSignPreviewResult = {
+      changesetId: 'cs-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      rev: 1,
+      checkedAt: NOW,
+      payloadDigest: 'b'.repeat(64),
+      selectedGroupIds: ['grp-rx-only'],
+      expectedVersions: { 'Encounter/enc-1': '1' },
+      canSign: true,
+      degraded: false,
+      degradedMessage: null,
+      requiresSummaryConfirmation: true,
+      unadoptedAgentDraftCount: 0,
+      groups: [
+        {
+          groupId: 'grp-rx-only',
+          groupKind: 'prescription-sheet',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 3,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.prescription.issue',
+          commandOperation: 'encounter.issue-prescription',
+          payloadSha256: 'c'.repeat(64),
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+          prescriptionSplit: {
+            totalItemCount: 3,
+            prescriptionCount: 2,
+            localPrescriptionCount: 1,
+            externalPrescriptionCount: 1,
+            buckets: [
+              { batchSequence: 1, batchTotal: 2, category: 'western-or-patent', itemCount: 2, rowIds: ['rx-1', 'rx-2'], catalogItemIds: ['med-a', 'med-b'] },
+              { batchSequence: 2, batchTotal: 2, category: 'external', itemCount: 1, rowIds: ['rx-3'], catalogItemIds: ['ref-ext-1'] },
+            ],
+          },
+        },
+      ],
+    }
+    const changeset = {
+      ...makeChangeset([rxGroup], 1),
+      lastPreviewRev: 1,
+      lastPreviewAt: NOW,
+      lastPreview: splitPreview,
+    }
+    render(
+      <ClinicalSignBar
+        changeset={changeset}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={vi.fn().mockResolvedValue(splitPreview)}
+        onSign={vi.fn().mockResolvedValue({})}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        getItemName={(_group, id) => id}
+      />,
+    )
+
+    expect(screen.getByText('本院 1 张（2）、外延 1 张（1）')).toBeTruthy()
+    const triggerButton = screen.getByRole('button', { name: '核对处方（3 种药 · 拆 2 张）' })
+    expect(triggerButton.hasAttribute('data-agent-confirm')).toBe(true)
+    fireEvent.click(triggerButton)
+    const dialog = await screen.findByRole('alertdialog')
+    const confirmButton = within(dialog).getByRole('button', { name: '签发处方（3 种药 · 拆 2 张）' })
+    expect(confirmButton.hasAttribute('data-agent-confirm')).toBe(true)
+  })
+
+  it('resolvePrescriptionSplitPreview 优先采用预演结果，未预演时按本院目录混源拆桶并在目录缺省时回落为本院 5 味拆桶', () => {
+    const items = [
+      { rowId: 'r1', catalogItemId: 'med-1', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { rowId: 'r2', catalogItemId: 'med-2', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { rowId: 'r3', catalogItemId: 'med-3', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { rowId: 'r4', catalogItemId: 'med-4', doseText: '47.5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { rowId: 'r5', catalogItemId: 'med-5', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { rowId: 'r6', catalogItemId: 'nhsa-medication-product:test:ext-1', doseText: '0.5 mg', frequencyCode: 'PRN', routeCode: 'SL', courseDays: 7, quantity: 1 },
+    ]
+    const rxGroup = makeGroup({ groupId: 'grp-rx', groupKind: 'prescription-sheet', payload: { items } })
+
+    const mixed = resolvePrescriptionSplitPreview(rxGroup, undefined, new Set(['med-1', 'med-2', 'med-3', 'med-4', 'med-5']))
+    expect(mixed).toMatchObject({
+      totalItemCount: 6,
+      prescriptionCount: 2,
+      localPrescriptionCount: 1,
+      externalPrescriptionCount: 1,
+    })
+
+    const fallbackLocal = resolvePrescriptionSplitPreview(rxGroup, undefined, undefined)
+    expect(fallbackLocal).toMatchObject({
+      totalItemCount: 6,
+      prescriptionCount: 2,
+      localPrescriptionCount: 2,
+      externalPrescriptionCount: 0,
+    })
+
+    const serverSplit = {
+      totalItemCount: 6,
+      prescriptionCount: 3,
+      localPrescriptionCount: 2,
+      externalPrescriptionCount: 1,
+      buckets: [
+        { batchSequence: 1, batchTotal: 3, category: 'western-or-patent' as const, itemCount: 5, rowIds: ['r1', 'r2', 'r3', 'r4', 'r5'], catalogItemIds: ['med-1', 'med-2', 'med-3', 'med-4', 'med-5'] },
+        { batchSequence: 2, batchTotal: 3, category: 'western-or-patent' as const, itemCount: 0, rowIds: [], catalogItemIds: [] },
+        { batchSequence: 3, batchTotal: 3, category: 'external' as const, itemCount: 1, rowIds: ['r6'], catalogItemIds: ['nhsa-medication-product:test:ext-1'] },
+      ],
+    }
+    const overridden = resolvePrescriptionSplitPreview(rxGroup, {
+      groupId: 'grp-rx',
+      groupKind: 'prescription-sheet',
+      investigationKind: null,
+      orderAction: null,
+      stepNo: 3,
+      executionBinding: 'internal-command',
+      catalogOperationId: 'encounter.prescription.issue',
+      commandOperation: 'encounter.issue-prescription',
+      payloadSha256: 'c'.repeat(64),
+      status: 'ready',
+      issues: [],
+      unadoptedAgentDraftCount: 0,
+      prescriptionSplit: serverSplit,
+    }, new Set(['med-1']))
+    expect(overridden).toBe(serverSplit)
+  })
+
+  it('extractProposalReceiptsFromBlocks 忽略处方字段修改与删除条目，并按本院/外延混源精准估算拆方张数', () => {
+    const editOnlyBlocks: AgentContentBlock[] = [
+      {
+        type: 'tool-call',
+        callId: 'c-edit',
+        name: 'clinical_changeset_propose',
+        status: 'done',
+        argumentsJson: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-1',
+            expectedRev: 1,
+            turnId: 'turn-1',
+            proposals: [
+              {
+                groupKind: 'prescription-sheet',
+                entries: [
+                  { fieldPath: 'prescription.items[r1].doseText', operation: 'set', value: '50 mg' },
+                  { fieldPath: 'prescription.items[r1].frequencyCode', operation: 'set', value: 'BID' },
+                  { fieldPath: 'prescription.items[r1].routeCode', operation: 'set', value: 'PO' },
+                  { fieldPath: 'prescription.items[r1].courseDays', operation: 'set', value: 14 },
+                  { fieldPath: 'prescription.items[r1].quantity', operation: 'set', value: 28 },
+                  { fieldPath: 'prescription.items[r2]', operation: 'list-remove' },
+                ],
+              },
+            ],
+          },
+        }),
+      },
+    ]
+    const editReceipts = extractProposalReceiptsFromBlocks(editOnlyBlocks, 'zh-CN')
+    expect(editReceipts[0]?.summaryText).toBe('已在中栏起草：处方 6 项')
+    expect(editReceipts[0]?.summaryText).not.toContain('预计拆')
+
+    const mixedBlocks: AgentContentBlock[] = [
+      {
+        type: 'tool-call',
+        callId: 'c-mix',
+        name: 'clinical_changeset_propose',
+        status: 'done',
+        argumentsJson: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-1',
+            expectedRev: 1,
+            turnId: 'turn-2',
+            proposals: [
+              {
+                groupKind: 'prescription-sheet',
+                entries: [
+                  { fieldPath: 'prescription.items[l1]', operation: 'list-add', value: { rowId: 'l1', catalogItemId: 'med-1' } },
+                  { fieldPath: 'prescription.items[l2]', operation: 'list-add', value: { rowId: 'l2', catalogItemId: 'med-2' } },
+                  { fieldPath: 'prescription.items[e1]', operation: 'list-add', value: { rowId: 'e1', catalogItemId: 'nhsa-medication-product:ref:1' } },
+                ],
+              },
+            ],
+          },
+        }),
+      },
+    ]
+    expect(extractProposalReceiptsFromBlocks(mixedBlocks, 'zh-CN')[0]?.summaryText).toBe('已在中栏起草：处方 3 项（预计拆 2 张）')
+
+    const eightMixedBlocks: AgentContentBlock[] = [
+      {
+        type: 'tool-call',
+        callId: 'c-mix-8',
+        name: 'clinical_changeset_propose',
+        status: 'done',
+        argumentsJson: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-1',
+            expectedRev: 1,
+            turnId: 'turn-3',
+            proposals: [
+              {
+                groupKind: 'prescription-sheet',
+                entries: [
+                  { fieldPath: 'prescription.items[l1]', operation: 'list-add', value: { rowId: 'l1', catalogItemId: 'med-1' } },
+                  { fieldPath: 'prescription.items[l2]', operation: 'list-add', value: { rowId: 'l2', catalogItemId: 'med-2' } },
+                  ...Array.from({ length: 6 }, (_, index) => ({
+                    fieldPath: `prescription.items[e${index + 1}]`,
+                    operation: 'list-add' as const,
+                    value: { rowId: `e${index + 1}`, catalogItemId: `nhsa-medication-product:ref:${index + 1}` },
+                  })),
+                ],
+              },
+            ],
+          },
+        }),
+      },
+    ]
+    expect(extractProposalReceiptsFromBlocks(eightMixedBlocks, 'zh-CN')[0]?.summaryText).toBe('已在中栏起草：处方 8 项（预计拆 3 张）')
+  })
+
+  it('多组弹窗中仅剩唯一前置组被拦截时禁止静默清空关窗，且弹窗内范围控件携带 data-agent-responsibility', async () => {
+    const noteGroup = makeGroup({
+      groupId: 'grp-note',
+      groupKind: 'clinical-note',
+      payload: { chiefComplaint: '胸闷 2 天' },
+    })
+    const rxGroup = makeGroup({
+      groupId: 'grp-rx',
+      groupKind: 'prescription-sheet',
+      payload: {
+        items: [
+          { rowId: 'r1', catalogItemId: 'med-1', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+        ],
+      },
+    })
+    const blockedPreview: ClinicalChangesetSignPreviewResult = {
+      changesetId: 'cs-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      rev: 1,
+      checkedAt: NOW,
+      payloadDigest: 'd'.repeat(64),
+      selectedGroupIds: ['grp-note', 'grp-rx'],
+      expectedVersions: { 'Encounter/enc-1': '1' },
+      canSign: false,
+      degraded: false,
+      degradedMessage: null,
+      requiresSummaryConfirmation: true,
+      unadoptedAgentDraftCount: 0,
+      groups: [
+        {
+          groupId: 'grp-note',
+          groupKind: 'clinical-note',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 1,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.clinical-document.sign',
+          commandOperation: 'clinical-document.sign',
+          payloadSha256: 'e'.repeat(64),
+          status: 'blocked',
+          issues: [{ severity: 'hard-block', code: 'MISSING_FIELD', fieldPath: 'clinicalNote.assessment', message: '请补充评估', overridable: false, source: 'domain' }],
+          unadoptedAgentDraftCount: 0,
+        },
+        {
+          groupId: 'grp-rx',
+          groupKind: 'prescription-sheet',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 3,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.prescription.issue',
+          commandOperation: 'encounter.issue-prescription',
+          payloadSha256: 'f'.repeat(64),
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        },
+      ],
+    }
+    const changeset = {
+      ...makeChangeset([noteGroup, rxGroup], 1),
+      lastPreviewRev: 1,
+      lastPreviewAt: NOW,
+      lastPreview: blockedPreview,
+    }
+    const onPreviewSign = vi.fn().mockResolvedValue(blockedPreview)
+    render(
+      <ClinicalSignBar
+        changeset={changeset}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        outpatientPrerequisites={{ clinicalNoteSigned: false, primaryDiagnosisConfirmed: true }}
+        onPreviewSign={onPreviewSign}
+        onSign={vi.fn().mockResolvedValue({})}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        getItemName={(_group, id) => id}
+      />,
+    )
+
+    // 多组拦截胶囊带 aria-expanded 属性
+    const blockerPill = document.querySelector('[data-changeset-blocker-pill="true"]') as HTMLButtonElement
+    expect(blockerPill).not.toBeNull()
+    expect(blockerPill.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerDown(blockerPill)
+    fireEvent.click(blockerPill)
+    expect(blockerPill.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.pointerDown(blockerPill)
+    fireEvent.click(blockerPill)
+    expect(blockerPill.getAttribute('aria-expanded')).toBe('false')
+
+    // 打开核对弹窗：病历作为唯一前置组且移除后无独立可签组，不渲染「移出本次签批」；手动取消勾选保持弹窗并提示
+    fireEvent.click(screen.getByRole('button', { name: '核对2 组医嘱与记录' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).queryByRole('button', { name: '移出本次签批' })).toBeNull()
+    const noteScopeCheckbox = within(dialog).getByRole('checkbox', { name: '签批范围：门诊病历' })
+    expect(noteScopeCheckbox.hasAttribute('data-agent-responsibility')).toBe(true)
+    fireEvent.click(noteScopeCheckbox)
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
+    expect(within(dialog).getByText(/移出前置病历／主诊断后本次已无可独立签批的分组/)).toBeTruthy()
+  })
 })

@@ -554,7 +554,9 @@ function CompletedCaseGovernanceView({
     request => request.correctionSupported
       && (request.report !== undefined || request.previousReports.length > 0),
   )
-  const hasWithdrawablePrescription = detail.medicationConclusion?.prescription?.withdrawalSupported === true
+  const hasWithdrawablePrescription = (detail.medicationConclusion?.prescriptions ?? []).some(
+    prescription => prescription.withdrawalSupported === true,
+  )
   const hasAnyCorrection = hasCorrectableClinicalDocument
     || hasCorrectableLaboratoryReport
     || hasWithdrawablePrescription
@@ -861,6 +863,7 @@ function CompletedCaseGovernanceView({
               locale={locale}
               metrics={metrics}
               onNavigateTab={navigateToTab}
+              onOpenMedicationCorrection={() => onOpenCorrection(detail.caseId, 'medication-conclusion')}
             />
           </TabsContent>
 
@@ -890,6 +893,7 @@ function CompletedCaseGovernanceView({
               catalog={catalog}
               detail={detail}
               locale={locale}
+              onOpenMedicationCorrection={() => onOpenCorrection(detail.caseId, 'medication-conclusion')}
             />
           </TabsContent>
 
@@ -990,10 +994,12 @@ function CompletedCaseDiagnosisAndMedicationTab({
   catalog,
   detail,
   locale,
+  onOpenMedicationCorrection,
 }: {
   catalog: ClinicalCatalog | undefined
   detail: DoctorCompletedCaseDetail
   locale: WorkspaceLocale
+  onOpenMedicationCorrection?: (() => void) | undefined
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const zh = locale === 'zh-CN'
@@ -1087,7 +1093,14 @@ function CompletedCaseDiagnosisAndMedicationTab({
           )}
         </CardHeader>
         <CardContent className="p-3.5">
-          <CompletedMedicationSection catalog={catalog} detail={detail} locale={locale} showEvolution showResourceIds />
+          <CompletedMedicationSection
+            catalog={catalog}
+            detail={detail}
+            locale={locale}
+            onOpenMedicationCorrection={onOpenMedicationCorrection}
+            showEvolution
+            showResourceIds
+          />
         </CardContent>
       </Card>
     </div>

@@ -6,6 +6,7 @@ import type {
   ApiConflict,
   ClinicalCatalog,
   DiagnosisConfirmation,
+  PrescriptionCategory,
   PrescriptionConflictReason,
   PrescriptionDraftItem,
   confirmNoMedicationResponseSchema,
@@ -147,13 +148,21 @@ export interface PharmacyOutpatientContextPort {
   assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   assertNoLegacyPrescriptionOwner(context: ActorContext, caseId: string): void
-  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
+  assertOutpatientOrderPrerequisites(
+    context: ActorContext,
+    caseId: string,
+    purpose?: 'prescription' | 'no-medication',
+  ): void
   requireDoctorCase(context: ActorContext, caseId: string): void
   caseByEncounter(context: ActorContext, encounterId: string): PharmacyOutpatientCaseRow
   readCaseById(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
   ): PharmacyOutpatientCaseStatusRow | undefined
+  readCasesByIds?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseIds: readonly string[],
+  ): Map<string, PharmacyOutpatientCaseStatusRow>
   listPharmacyQueueCases(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     input: {
@@ -172,6 +181,11 @@ export interface PharmacyOutpatientContextPort {
   ): boolean
   markCaseCompletedIfAwaitingDispense(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    updatedAt: string,
+  ): void
+  reconcileCaseStatusAfterPrescriptionChange?(
+    context: ActorContext,
     caseId: string,
     updatedAt: string,
   ): void
@@ -396,6 +410,44 @@ export interface PharmacyPort {
   }
   hasNoMedicationConclusion(context: RepositoryContext, caseId: string): boolean
   hasActiveUndispensedPrescription(context: RepositoryContext, caseId: string): boolean
+  listCasePrescriptionStatuses(
+    context: RepositoryContext,
+    caseId: string,
+  ): Array<{
+    readonly prescriptionId: string
+    readonly category: PrescriptionCategory
+    readonly status: 'draft' | 'signed' | 'paid' | 'dispensed' | 'withdrawn' | 'returned'
+    readonly withdrawn: boolean
+  }>
+  listActiveOutpatientPrescriptionMedications?(
+    context: RepositoryContext,
+    caseId: string,
+  ): Array<{
+    readonly catalogItemId: string
+    readonly external: boolean
+    readonly quantity: number
+    readonly unit?: string | undefined
+    readonly displayName: string
+  }>
+  readReturnedPrescriptionResolutionSnapshot?(context: RepositoryContext, caseId: string): {
+    readonly returned: ReadonlyArray<{
+      readonly prescriptionId: string
+      readonly batchId: string
+      readonly returnedAt: string
+      readonly returnWatermarkId: string
+    }>
+    readonly candidateReplacements: ReadonlyArray<{
+      readonly prescriptionId: string
+      readonly batchId: string
+      readonly authoredAt: string
+    }>
+    readonly latestActiveNoMedication?: {
+      readonly authoredAt: string
+      readonly conclusionId: string
+    } | undefined
+  }
+  findLatestUnresolvedReturnedPrescriptionId?(context: RepositoryContext, caseId: string): string | undefined
+  hasUnresolvedReturnedPrescription?(context: RepositoryContext, caseId: string): boolean
   hasPrescriptionDraftState(context: RepositoryContext, caseId: string): boolean
   assertMedicationAllergies(
     context: ActorContext,

@@ -12,7 +12,7 @@ import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { createPreloadableLoader, lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { doctorHistoryRegionLabel } from './doctor-document-entry.tsx'
@@ -27,8 +27,20 @@ import {
   type VisitReportSummaryOpenHandler,
 } from './visit-report-summary.tsx'
 
-const loadDoctorHistoryContent = () => import('./doctor-history-panel.tsx').then(mod => ({ default: mod.DoctorHistoryContent }))
-const DoctorHistoryContent = lazyWorkspace(loadDoctorHistoryContent, 'parent')
+const doctorHistoryContentLoader = createPreloadableLoader(
+  async () => ({ default: (await import('./doctor-history-panel.tsx')).DoctorHistoryContent }),
+)
+const DoctorHistoryContent = lazyWorkspace(
+  doctorHistoryContentLoader,
+  'parent',
+  ({ locale }) => (
+    <div className="px-3 py-2.5 text-sm">
+      <p className="text-xs text-muted-foreground" role="status">
+        {locale === 'zh-CN' ? '正在读取病史…' : 'Loading history…'}
+      </p>
+    </div>
+  ),
+)
 
 export type OutpatientRecordReferenceKey =
   | 'visit-reports'
@@ -148,8 +160,6 @@ export function OutpatientRecordReferenceStrip({
     updateActive(resolvedActive === key ? null : key)
   }
 
-  const closeDrawer = () => updateActive(null)
-
   if (items.length === 0) {
     return <>{previsitState.modals}</>
   }
@@ -173,17 +183,6 @@ export function OutpatientRecordReferenceStrip({
                 {zh ? `${reportMeta.unviewedCount} 待查看` : `${reportMeta.unviewedCount} unread`}
               </Badge>
             ) : null}
-            <Button
-              aria-expanded={true}
-              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={closeDrawer}
-              size="xs"
-              type="button"
-              variant="ghost"
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
           </header>
           <VisitReportSummaryContent
             detail={detail}
@@ -197,7 +196,7 @@ export function OutpatientRecordReferenceStrip({
     }
 
     if (key === 'previsit-handoff' || key === 'consultation-facts') {
-      return previsitState.renderDrawer(closeDrawer)
+      return previsitState.renderDrawer()
     }
 
     const historyTitle = doctorHistoryRegionLabel(locale)
@@ -209,17 +208,6 @@ export function OutpatientRecordReferenceStrip({
         <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
           <HistoryIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
           <h3 className="text-[13px] font-semibold text-foreground">{historyTitle}</h3>
-          <Button
-            aria-expanded={true}
-            className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-            onClick={closeDrawer}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
-            <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-            <span>{zh ? '收起' : 'Collapse'}</span>
-          </Button>
         </header>
         <SectionErrorBoundary
           locale={locale}
@@ -231,6 +219,14 @@ export function OutpatientRecordReferenceStrip({
         </SectionErrorBoundary>
       </section>
     )
+  }
+
+  const preloadItem = (key: OutpatientRecordReferenceKey) => {
+    if (key === 'local-history') {
+      doctorHistoryContentLoader.preload()
+    } else if (key === 'previsit-handoff') {
+      previsitState.preloadDrawer()
+    }
   }
 
   return (
@@ -263,6 +259,8 @@ export function OutpatientRecordReferenceStrip({
               )}
               data-record-reference-trigger={item.key}
               onClick={() => toggleItem(item.key)}
+              onFocus={() => preloadItem(item.key)}
+              onPointerEnter={() => preloadItem(item.key)}
               size="sm"
               title={buttonTitle}
               type="button"

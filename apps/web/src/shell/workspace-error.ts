@@ -116,14 +116,12 @@ const PRESCRIPTION_REASON_MESSAGE_KEYS: Record<PrescriptionConflictReason, keyof
   PRESCRIPTION_ENCOUNTER_NOT_ACTIVE: 'prescriptionIssueReason_encounterNotActive',
   PRESCRIPTION_NO_MEDICATION_RECORDED: 'prescriptionIssueReason_noMedicationRecorded',
   PRESCRIPTION_DRAFT_STALE: 'prescriptionIssueReason_draftStale',
-  PRESCRIPTION_ALREADY_ISSUED: 'prescriptionIssueReason_alreadyIssued',
   PRESCRIPTION_ALLERGY_CONFLICT: 'prescriptionIssueReason_allergyConflict',
   PRESCRIPTION_DIAGNOSIS_UNCONFIRMED: 'prescriptionIssueReason_diagnosisUnconfirmed',
   PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED: 'prescriptionIssueReason_diagnosisNotAllowed',
   PRESCRIPTION_COMBINATION_NOT_ALLOWED: 'prescriptionIssueReason_combinationNotAllowed',
   PRESCRIPTION_DOSAGE_NOT_ALLOWED: 'prescriptionIssueReason_dosageNotAllowed',
   PRESCRIPTION_ROUTE_NOT_ALLOWED: 'prescriptionIssueReason_routeNotAllowed',
-  PRESCRIPTION_MIXED_CATALOG_SOURCES: 'prescriptionIssueReason_mixedCatalogSources',
 }
 
 function prescriptionIssueReasonMessage(

@@ -189,7 +189,7 @@ _Avoid_: Order set template, prescription, execution plan
 _Avoid_: Clinical Request, Request Orchestration, automatic order execution
 
 **Prescription**:
-按处方号和业务规则归组、用于审核、收费与调剂的一组药品 **Clinical Request**。门诊同一病例同一时刻最多有一张有效处方；撤回或退回的处方保留原签署与支付历史，并退出后续发药与收费候选，医生可另开新处方。
+按处方号和业务规则归组、用于审核、收费与调剂的一组药品 **Clinical Request**。门诊同一次就诊允许并存多张有效处方（西药／中成药按本院药房与国家参考外延分张且每张至多 5 味自动拆方，本院处方签发后即开放收费与药房调剂，外延处方零院内计费）；单张撤回或退回的处方保留原签署与支付历史并退出后续发药与收费候选，不影响同病例其他有效处方，医生可原位修改重签或补开新处方。
 _Avoid_: MedicationRequest, Request Orchestration
 
 **Downstream Return**:

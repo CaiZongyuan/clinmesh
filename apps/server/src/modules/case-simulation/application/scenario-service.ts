@@ -27,6 +27,7 @@ import {
   getStandardMedicationDoseBasis,
   HospitalCatalogRepository,
   syncDefaultDisplayNames,
+  toDiagnosisCatalogSeedEntry,
   type HospitalBaseline,
   type HospitalCatalogPort,
 } from '../../hospital-catalog/index.ts'
@@ -426,6 +427,11 @@ export class ScenarioService {
       try {
         const epochContext = { workspaceId: input.workspaceId, epoch: existingEpoch }
         syncDefaultDisplayNames(this.#fhir, epochContext, syntheticAccounts)
+        this.#hospitalCatalogRepo.insertDiagnosisCatalogIfAbsent(
+          input.workspaceId,
+          existingEpoch,
+          epochBaseline.catalog.diagnoses.map(toDiagnosisCatalogSeedEntry),
+        )
         seedInpatientEnvironmentFromPorts(
           this.#hospitalCatalogRepo,
           this.#fhir,

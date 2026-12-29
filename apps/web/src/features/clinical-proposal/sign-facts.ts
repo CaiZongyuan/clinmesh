@@ -6,10 +6,16 @@ import {
   investigationBatchGroupPayloadSchema,
   medicationConclusionGroupPayloadSchema,
   prescriptionSheetGroupPayloadSchema,
+  type ChangesetSignPreviewGroupResult,
   type ChangesetSignPreviewIssue,
   type ClinicalChangesetGroupView,
+  type PrescriptionSplitPreview,
 } from '@clinmesh/contracts/clinical-proposal'
 import { resolveInpatientOrderTiming } from '@clinmesh/core/inpatient-dose'
+import {
+  MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS,
+  splitOutpatientPrescriptionItems,
+} from '@clinmesh/core/medication-safety'
 
 // undefined 表示加载中，null 表示查询失败或目录缺项。
 export type SignItemName = (group: ClinicalChangesetGroupView, id: string) => string | null | undefined
@@ -125,7 +131,48 @@ export function locateSignIssues(facts: ReturnType<typeof signFacts>, issues: re
   return { rows, groupIssues }
 }
 
-export function outpatientSignAction(groups: readonly ClinicalChangesetGroupView[], zh: boolean) {
+export function resolvePrescriptionSplitPreview(
+  group: ClinicalChangesetGroupView,
+  previewGroup?: ChangesetSignPreviewGroupResult | undefined,
+  hospitalMedicationIds?: ReadonlySet<string> | undefined,
+): PrescriptionSplitPreview | undefined {
+  if (previewGroup?.prescriptionSplit !== undefined) {
+    return previewGroup.prescriptionSplit
+  }
+  if (group.groupKind !== 'prescription-sheet') return undefined
+  const items = prescriptionSheetGroupPayloadSchema.safeParse(group.payload).data?.items ?? []
+  if (items.length === 0) return undefined
+  const hasHospitalCatalog = hospitalMedicationIds !== undefined && hospitalMedicationIds.size > 0
+  const buckets = splitOutpatientPrescriptionItems(
+    items.map(item => ({
+      rowId: item.rowId,
+      catalogItemId: item.catalogItemId,
+      external: hasHospitalCatalog ? !hospitalMedicationIds.has(item.catalogItemId) : false,
+    })),
+    MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS,
+  )
+  return {
+    totalItemCount: items.length,
+    prescriptionCount: buckets.length,
+    localPrescriptionCount: buckets.filter(bucket => bucket.category === 'western-or-patent').length,
+    externalPrescriptionCount: buckets.filter(bucket => bucket.category === 'external').length,
+    buckets: buckets.map(bucket => ({
+      category: bucket.category,
+      batchSequence: bucket.batchSequence,
+      batchTotal: bucket.batchTotal,
+      itemCount: bucket.items.length,
+      rowIds: bucket.items.map(item => item.rowId),
+      catalogItemIds: bucket.items.map(item => item.catalogItemId),
+    })),
+  }
+}
+
+export function outpatientSignAction(
+  groups: readonly ClinicalChangesetGroupView[],
+  zh: boolean,
+  previewByGroupId?: ReadonlyMap<string, ChangesetSignPreviewGroupResult> | undefined,
+  hospitalMedicationIds?: ReadonlySet<string> | undefined,
+) {
   const [group] = groups
   if (!group) return { review: zh ? '请选择内容' : 'Select items', sign: '' }
   const issue = groups.every(item => item.groupKind === 'investigation-batch' || item.groupKind === 'prescription-sheet')
@@ -143,6 +190,16 @@ export function outpatientSignAction(groups: readonly ClinicalChangesetGroupView
       }
       case 'prescription-sheet': {
         const count = prescriptionSheetGroupPayloadSchema.safeParse(group.payload).data?.items.length ?? 0
+        const estimatedSplitCount = resolvePrescriptionSplitPreview(
+          group,
+          previewByGroupId?.get(group.groupId),
+          hospitalMedicationIds,
+        )?.prescriptionCount ?? 1
+        if (estimatedSplitCount > 1) {
+          return zh
+            ? `处方（${count} 种药 · 拆 ${estimatedSplitCount} 张）`
+            : `prescriptions (${count} items · ${estimatedSplitCount} Rx)`
+        }
         return zh ? `处方（${count} 种药）` : `prescription (${count} items)`
       }
       case 'medication-conclusion': return zh ? '无需用药结论' : 'no-medication decision'

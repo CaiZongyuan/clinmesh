@@ -1121,7 +1121,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     const issued = issuePrescriptionResponseSchema.parse(await issueResponse.json()).data
     expect(issued).toMatchObject({
       draftVersion: 2,
-      prescription: {
+      prescriptions: [{
         authoredAt: '2026-08-24T09:00:00+08:00',
         authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
         items: [{
@@ -1131,9 +1131,10 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         }],
         status: 'signed',
         version: 1,
-      },
+      }],
     })
-    const medicationRequestId = issued.prescription.items[0]?.medicationRequestId
+    const issuedPrescription = issued.prescriptions[0]!
+    const medicationRequestId = issuedPrescription.items[0]?.medicationRequestId
     if (medicationRequestId === undefined) throw new Error('Prescription has no MedicationRequest')
     const medicationRequest = fhirResourceSchema.parse(await (
       await runtime.app.request(`/fhir/R5/MedicationRequest/${medicationRequestId}`, {
@@ -1156,7 +1157,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         timing: { repeat: { boundsDuration: { code: 'd', value: 5 } } },
       }],
       encounter: { reference: `Encounter/${started.encounterId}` },
-      groupIdentifier: { value: issued.prescription.number },
+      groupIdentifier: { value: issuedPrescription.number },
       intent: 'order',
       medication: { reference: {
         display: '磷酸奥司他韦胶囊',
@@ -1173,7 +1174,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     expect(doctorCaseDetailSchema.parse(await detailResponse.json())).toMatchObject({
       medicationConclusion: {
         draftVersion: 2,
-        prescription: issued.prescription,
+        prescriptions: [issuedPrescription],
       },
     })
     const duplicateResponse = await issue()
@@ -1726,11 +1727,11 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       await completedDetailResponse.json(),
     )).toMatchObject({
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           id: pendingPrescription.prescriptionId,
           status: 'paid',
           withdrawalSupported: true,
-        },
+        }],
       },
     })
 
@@ -1812,10 +1813,10 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       await withdrawnDetailResponse.json(),
     )).toMatchObject({
       medicationConclusion: {
-        prescription: {
+        prescriptionHistory: [expect.objectContaining({
           status: 'withdrawn',
           withdrawalSupported: false,
-        },
+        })],
       },
     })
     const dispenseResponse = await runtime.app.request(
@@ -2158,6 +2159,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
 
     const activeConclusionResponse = await confirmNoMedication(testCase.issued.draftVersion)
     expect(activeConclusionResponse.status).toBe(409)
+    // 多张处方体系下，已有生效处方时允许起草补开草稿（同品规补开改为黄牌提示）；清理草稿后仍须先撤回生效处方才可确认无需用药
     const editResponse = await runtime.app.request(
       `/api/his/v1/encounters/${testCase.started.encounterId}/prescription/draft`,
       {
@@ -2174,18 +2176,35 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         method: 'PUT',
       },
     )
-    expect(editResponse.status).toBe(409)
-    const medicationRequest = testCase.issued.prescription.items[0]
+    expect(editResponse.status).toBe(200)
+    const savedFollowupDraft = prescriptionDraftResponseSchema.parse(await editResponse.json()).data
+    const deleteDraftResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${testCase.started.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${testCase.started.encounterId}`]: testCase.encounterVersion,
+          },
+          input: { expectedDraftVersion: savedFollowupDraft.draftVersion },
+        }),
+        headers: commandHeaders(testCase.doctorCookie),
+        method: 'DELETE',
+      },
+    )
+    expect(deleteDraftResponse.status).toBe(200)
+    const deletedDraft = prescriptionDraftResponseSchema.parse(await deleteDraftResponse.json()).data
+    const issuedPrescription = testCase.issued.prescriptions[0]!
+    const medicationRequest = issuedPrescription.items[0]
     if (medicationRequest === undefined) throw new Error('Issued prescription has no medication')
     const withdrawalResponse = await runtime.app.request(
-      `/api/his/v1/prescriptions/${testCase.issued.prescription.id}/actions/withdraw`,
+      `/api/his/v1/prescriptions/${issuedPrescription.id}/actions/withdraw`,
       {
         body: JSON.stringify({
           expectedVersions: {
             [`MedicationRequest/${medicationRequest.medicationRequestId}`]
               : medicationRequest.medicationRequestVersion,
           },
-          input: { expectedPrescriptionVersion: testCase.issued.prescription.version },
+          input: { expectedPrescriptionVersion: issuedPrescription.version },
         }),
         headers: commandHeaders(testCase.doctorCookie),
         method: 'POST',
@@ -2193,26 +2212,28 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     )
     expect(withdrawalResponse.status).toBe(200)
 
-    const noMedicationResponse = await confirmNoMedication(testCase.issued.draftVersion)
+    const noMedicationResponse = await confirmNoMedication(deletedDraft.draftVersion)
 
     expect(noMedicationResponse.status).toBe(200)
     const noMedication = confirmNoMedicationResponseSchema.parse(
       await noMedicationResponse.json(),
     ).data
-    expect(noMedication.draftVersion).toBe(testCase.issued.draftVersion + 1)
+    expect(noMedication.draftVersion).toBe(deletedDraft.draftVersion + 1)
     const detailResponse = await runtime.app.request(
       `/api/his/v1/doctor/cases/${testCase.started.caseId}`,
       { headers: { cookie: testCase.doctorCookie } },
     )
-    expect(doctorCaseDetailSchema.parse(await detailResponse.json())).toMatchObject({
+    const parsedAfterNoMed = doctorCaseDetailSchema.parse(await detailResponse.json())
+    expect(parsedAfterNoMed.medicationConclusion?.prescriptions).toBeUndefined()
+    expect(parsedAfterNoMed).toMatchObject({
       medicationConclusion: {
         draftVersion: noMedication.draftVersion,
         noMedication: noMedication.noMedication,
-        prescription: {
-          id: testCase.issued.prescription.id,
+        prescriptionHistory: [expect.objectContaining({
+          id: issuedPrescription.id,
           status: 'withdrawn',
           version: 2,
-        },
+        })],
       },
     })
   })
@@ -2308,10 +2329,10 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       await completedDetailResponse.json(),
     )).toMatchObject({
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           status: 'paid',
           withdrawalSupported: false,
-        },
+        }],
       },
     })
     expectCommandAuditOutcomes(runtime, 'prescription.withdraw', ['failed'])
@@ -2328,6 +2349,258 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       { headers: { cookie: testCase.doctorCookie } },
     )
     expect(fhirBundleSchema.parse(await dispenseSearchResponse.json()).total).toBe(1)
+  })
+
+  it('exposes mild-observation diagnosis codes and enforces tiered prerequisites for prescription vs no-medication', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-tiered-order-prereq-http-'))
+    temporaryDirectories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      chatCompletionsProvider: new QueuePersonaProvider(),
+      consultationModel: 'fake-consultation-model',
+      investigationModel: 'fake-investigation-model',
+      patientPersonaModel: 'fake-persona-model',
+      syntheaProvider: new StubSyntheaProvider(),
+    })
+    runtimes.push(runtime)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, password)
+
+    // O03: all 5 mild-observation and symptom diagnosis codes are exposed alongside existing codes
+    const catalogResponse = await runtime.app.request('/api/his/v1/catalogs/clinical', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(catalogResponse.status).toBe(200)
+    const catalog = clinicalCatalogSchema.parse(await catalogResponse.json())
+    expect(catalog.diagnoses.map(item => item.code)).toEqual(expect.arrayContaining([
+      'Z03.9',
+      'Z71.1',
+      'Z71.9',
+      'R05',
+      'R51',
+      'J06.9',
+      'R07.4',
+      'R50.9',
+    ]))
+
+    await signInitialOutpatientDocument(runtime, doctorCookie, started.caseId)
+    let encounterVersion = started.encounterVersion
+
+    // Zero diagnosis still blocks confirm-no-medication with 409 DIAGNOSIS_UNCONFIRMED
+    const zeroDxNoMed = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: { expectedDraftVersion: 0 },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(zeroDxNoMed.status).toBe(409)
+    expect(apiErrorSchema.parse(await zeroDxNoMed.json())).toMatchObject({
+      error: { code: 'DIAGNOSIS_UNCONFIRMED' },
+    })
+
+    // Confirm R05 as provisional primary diagnosis
+    const saveProvisional = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/diagnosis/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: {
+            entries: [{ catalogItemId: 'diagnosis-cough', role: 'primary', verificationStatus: 'provisional' }],
+            expectedDraftVersion: 0,
+          },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'PUT',
+      },
+    )
+    expect(saveProvisional.status).toBe(200)
+    const confirmProvisional = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/diagnosis/actions/confirm`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: { expectedDraftVersion: 1 },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(confirmProvisional.status).toBe(200)
+    encounterVersion = confirmDiagnosisResponseSchema.parse(await confirmProvisional.json()).data.encounterVersion
+
+    // Prescription issuance still strictly requires confirmed primary diagnosis
+    const saveRxDraft = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: {
+            expectedDraftVersion: 0,
+            items: [{
+              catalogItemId: 'medication-acetaminophen',
+              courseDays: 3,
+              doseText: '0.5 g',
+              frequencyCode: 'PRN',
+              quantity: 6,
+              routeCode: 'PO',
+            }],
+          },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'PUT',
+      },
+    )
+    expect(saveRxDraft.status).toBe(200)
+    const rxDraftVersion = prescriptionDraftResponseSchema.parse(await saveRxDraft.json()).data.draftVersion
+    const blockedRxIssue = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/prescription/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: { expectedDraftVersion: rxDraftVersion },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(blockedRxIssue.status).toBe(409)
+    expect(apiErrorSchema.parse(await blockedRxIssue.json())).toMatchObject({
+      error: {
+        code: 'DIAGNOSIS_UNCONFIRMED',
+        message: expect.stringContaining('主诊断仍为初步'),
+      },
+    })
+
+    // No-medication conclusion succeeds with provisional primary diagnosis and records audit
+    const provisionalNoMed = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: { expectedDraftVersion: rxDraftVersion },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(provisionalNoMed.status, await provisionalNoMed.clone().text()).toBe(200)
+    const provisionalNoMedParsed = confirmNoMedicationResponseSchema.parse(await provisionalNoMed.json())
+    await expectCommandAudit(runtime, doctorCookie, provisionalNoMedParsed.auditId, 'encounter.confirm-no-medication')
+
+    // Withdraw no-medication, switch primary diagnosis to unconfirmed Z71.1, and verify same tiered split
+    const withdrawNoMed = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/withdraw-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: {
+            conclusionId: provisionalNoMedParsed.data.noMedication.id,
+            expectedConclusionVersion: provisionalNoMedParsed.data.noMedication.version,
+          },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(withdrawNoMed.status, await withdrawNoMed.clone().text()).toBe(200)
+
+    const saveUnconfirmed = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/diagnosis/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: {
+            entries: [{
+              catalogItemId: 'diagnosis-feared-complaint-no-diagnosis',
+              role: 'primary',
+              verificationStatus: 'unconfirmed',
+            }],
+            expectedDraftVersion: 2,
+          },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'PUT',
+      },
+    )
+    expect(saveUnconfirmed.status).toBe(200)
+    const confirmUnconfirmed = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/diagnosis/actions/confirm`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: { expectedDraftVersion: 3 },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(confirmUnconfirmed.status).toBe(200)
+    encounterVersion = confirmDiagnosisResponseSchema.parse(await confirmUnconfirmed.json()).data.encounterVersion
+
+    const unconfirmedRxDraft = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: {
+            expectedDraftVersion: provisionalNoMedParsed.data.draftVersion,
+            items: [{
+              catalogItemId: 'medication-acetaminophen',
+              courseDays: 3,
+              doseText: '0.5 g',
+              frequencyCode: 'PRN',
+              quantity: 6,
+              routeCode: 'PO',
+            }],
+          },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'PUT',
+      },
+    )
+    expect(unconfirmedRxDraft.status).toBe(200)
+    const unconfirmedRxDraftVersion = prescriptionDraftResponseSchema.parse(await unconfirmedRxDraft.json()).data.draftVersion
+
+    const blockedUnconfirmedRx = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/prescription/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: { expectedDraftVersion: unconfirmedRxDraftVersion },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(blockedUnconfirmedRx.status).toBe(409)
+    expect(apiErrorSchema.parse(await blockedUnconfirmedRx.json())).toMatchObject({
+      error: { code: 'DIAGNOSIS_UNCONFIRMED' },
+    })
+
+    const unconfirmedNoMed = await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+          input: { expectedDraftVersion: unconfirmedRxDraftVersion },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(unconfirmedNoMed.status, await unconfirmedNoMed.clone().text()).toBe(200)
+    expect(confirmNoMedicationResponseSchema.parse(await unconfirmedNoMed.json()).data.noMedication).toBeDefined()
   })
 
 })

@@ -765,7 +765,7 @@ export async function createCompletionReadyConsultation(
       )
       const prescription = issuePrescriptionResponseSchema.parse(
         await issueResponse.json(),
-      ).data.prescription
+      ).data.prescriptions[0]!
       if (medicationMode === 'withdrawn-prescription') {
         const withdrawResponse = await runtime.app.request(
           `/api/his/v1/prescriptions/${prescription.id}/actions/withdraw`,

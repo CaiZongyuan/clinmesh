@@ -1073,17 +1073,18 @@ export class AmbientTriggerService {
         title: '确认本次暂不开药',
         body: '医生已确认本次就诊暂不开具处方',
       })
-    } else if (detail.medicationConclusion?.prescription) {
-      const rx = detail.medicationConclusion.prescription
-      timeline.push({
-        id: `medication:rx:${rx.id}`,
-        at: rx.authoredAt,
-        actorKind: 'doctor',
-        actorLabel: '医生 · 门诊处方',
-        category: 'medication',
-        title: '签发门诊处方',
-        body: rx.items.map(item => `${item.display} ${item.doseText}`).join('；') || '已签发门诊处方',
-      })
+    } else if ((detail.medicationConclusion?.prescriptions?.length ?? 0) > 0) {
+      for (const rx of detail.medicationConclusion?.prescriptions ?? []) {
+        timeline.push({
+          id: `medication:rx:${rx.id}`,
+          at: rx.authoredAt,
+          actorKind: 'doctor',
+          actorLabel: '医生 · 门诊处方',
+          category: 'medication',
+          title: rx.category === 'external' ? '签发外延电子处方' : '签发门诊处方',
+          body: rx.items.map(item => `${item.display} ${item.doseText}`).join('；') || '已签发门诊处方',
+        })
+      }
     }
 
     for (const rev of adviceHistory) {

@@ -6,6 +6,7 @@ import type {
   PrescriptionGroupItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
 import type { ReferenceMedicationCatalogItem } from '@clinmesh/contracts/reference-data'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -22,6 +23,7 @@ import {
 } from './outpatient-changeset.test-support.tsx'
 import { ClinicalDownstreamReturns } from '../clinical-proposal/index.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
 
 type Medication = Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }>['medications'][number]
@@ -77,7 +79,7 @@ const detail: DoctorCaseDetail = {
   taskVersion: '1',
 }
 
-const issuedPrescription: NonNullable<DoctorCaseDetail['medicationConclusion']>['prescription'] = {
+const issuedPrescription: NonNullable<NonNullable<DoctorCaseDetail['medicationConclusion']>['prescriptions']>[number] = {
   authoredAt: '2026-10-10T09:40:00+08:00',
   authoredByPractitionerRoleId: 'role-doctor',
   id: 'prescription-1',
@@ -288,13 +290,11 @@ describe('开具拦截文案', () => {
       ['PRESCRIPTION_ENCOUNTER_NOT_ACTIVE', '请回到候诊队列确认患者状态'],
       ['PRESCRIPTION_NO_MEDICATION_RECORDED', '已记录"无需用药"'],
       ['PRESCRIPTION_DRAFT_STALE', '请刷新处方页签后重试'],
-      ['PRESCRIPTION_ALREADY_ISSUED', '已有正式处方'],
       ['PRESCRIPTION_ALLERGY_CONFLICT', '与患者活动过敏冲突'],
       ['PRESCRIPTION_DIAGNOSIS_UNCONFIRMED', '请先在诊断页签确认主诊断'],
       ['PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED', '不在该药品允许的目录范围'],
       ['PRESCRIPTION_DOSAGE_NOT_ALLOWED', '剂量、频次、疗程或数量不在该药品目录允许的范围'],
       ['PRESCRIPTION_ROUTE_NOT_ALLOWED', '给药途径不在该药品目录允许的范围'],
-      ['PRESCRIPTION_MIXED_CATALOG_SOURCES', '不能同时包含本院药房药品与国家参考目录药品'],
     ]
     for (const [reason, fragment] of expectations) {
       expect(getPrescriptionIssueErrorMessage(errorWith('WORKFLOW_CONFLICT', reason), messages)).toContain(fragment)
@@ -425,7 +425,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
   it('先通过行内表格建立并修改普通草稿，再点重签保留医生的新内容', async () => {
     const original = { ...makePrescriptionGroup([{ rowId: 'old-rx', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 10, courseDays: 3 }]),
       groupId: 'original-rx', status: 'committed' as const, downstreamStatusSeq: 1, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }
-    const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
+    const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { draftVersion: 1, prescriptions: [], prescriptionHistory: [{ ...issuedPrescription!, status: 'returned' }] } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
     const user = userEvent.setup()
     await pickInlineMedication(user, /合成对乙酰氨基酚/)
     const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
@@ -445,7 +445,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
   })
 
   it('已退回处方保留原记录，同时允许医生行内另起待签批处方', async () => {
-    renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } })
+    renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, prescriptions: [], prescriptionHistory: [{ ...issuedPrescription!, status: 'returned' }] } } })
     const user = userEvent.setup()
     expect(screen.getByText('已退回')).toBeTruthy()
     await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
@@ -676,7 +676,8 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     const user = userEvent.setup()
     const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
     expect(pending.getByRole('heading', { name: '处方草稿' })).toBeTruthy()
-    expect(pending.getByText('1 / 8')).toBeTruthy()
+    expect(pending.getByText('已选 1 味')).toBeTruthy()
+    expect(pending.getByTestId('prescription-split-preview').textContent).toContain('共 1 味药 → 1 张本院处方')
     expect(pending.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '套用组套' })).toBeNull()
     expect(pending.getByRole('button', { name: '删除草稿' })).toBeTruthy()
@@ -686,7 +687,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(dialog.getByText('合成对乙酰氨基酚')).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
-    expect(pending.getByText('0 / 8')).toBeTruthy()
+    expect(pending.getByText('已选 0 味')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '删除草稿' })).toBeNull()
   })
 
@@ -953,9 +954,9 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(input).toHaveProperty('value', value)
   })
 
-  it('保留 8 条处方上限并在末行联想中禁选与已选药品存在联用冲突的候选', async () => {
+  it('支持单草稿超过 5 味自动拆方至 32 味上限，并在末行联想中禁选与已选药品存在联用冲突的候选', async () => {
     const user = userEvent.setup()
-    const ids = Array.from({ length: 9 }, (_, index) => `medication-${index + 1}`)
+    const ids = Array.from({ length: 33 }, (_, index) => `medication-${index + 1}`)
     const catalog = ids.map((id, index) => ({ ...medication, allowedCombinationIds: ids, id, nameZh: `合成药品 ${index + 1}` }))
     const eightItems: PrescriptionGroupItem[] = catalog.slice(0, 8).map((item, idx) => ({
       rowId: `rx-${idx + 1}`,
@@ -966,7 +967,21 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
       courseDays: 3,
       quantity: 6,
     }))
-    const { unmount } = renderPage({ catalog }, { initialChangeset: makeChangesetWithGroups([makePrescriptionGroup(eightItems)]) })
+    const firstRender = renderPage({ catalog }, { initialChangeset: makeChangesetWithGroups([makePrescriptionGroup(eightItems)]) })
+    expect(screen.getByRole('combobox', { name: '搜索并添加药品' })).toHaveProperty('disabled', false)
+    expect(screen.getByTestId('prescription-split-preview').textContent).toContain('共 8 味药 → 自动拆为 2 张处方')
+    firstRender.unmount()
+
+    const thirtyTwoItems: PrescriptionGroupItem[] = catalog.slice(0, 32).map((item, idx) => ({
+      rowId: `rx-cap-${idx + 1}`,
+      catalogItemId: item.id,
+      doseText: '500 mg',
+      frequencyCode: 'PRN',
+      routeCode: 'PO',
+      courseDays: 3,
+      quantity: 6,
+    }))
+    const { unmount } = renderPage({ catalog }, { initialChangeset: makeChangesetWithGroups([makePrescriptionGroup(thirtyTwoItems)]) })
     expect(screen.getByRole('combobox', { name: '搜索并添加药品' })).toHaveProperty('disabled', true)
     unmount()
 
@@ -995,7 +1010,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
 
   it('已开具只保留处方卡片与药品表，不再提供搜索或空的待签批区', async () => {
     const { props } = renderPage({
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: [issuedPrescription] } },
     })
 
     expect(screen.queryByLabelText('搜索处方药品')).toBeNull()
@@ -1019,7 +1034,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
   it.each(['signed', 'paid', 'dispensed', 'withdrawn'] as const)('只读病例在 %s 处方状态下保留浏览且不暴露写操作', status => {
     renderPage({
       allowWithdrawal: false,
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: { ...issuedPrescription, status } } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: status === 'withdrawn' ? [] : [{ ...issuedPrescription, status }], prescriptionHistory: [{ ...issuedPrescription, status }] } },
       readOnly: true,
     })
     expect(within(screen.getByRole('region', { name: '药品列表' })).getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
@@ -1063,7 +1078,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(mode.compareDocumentPosition(pending)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(pending).getByRole('heading', { name: '处方草稿' })).toBeTruthy()
-    expect(within(pending).getByText('0 / 8')).toBeTruthy()
+    expect(within(pending).getByText('已选 0 味')).toBeTruthy()
     expect(within(pending).getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeTruthy()
   })
 
@@ -1105,7 +1120,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
         ...detail,
         medicationConclusion: {
           draftVersion: 2,
-          prescription: {
+          prescriptions: [{
             ...issuedPrescription,
             items: [{
               catalogItemId: craft.id,
@@ -1119,7 +1134,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
               quantity: 10,
               referenceProduct: craft,
             }],
-          },
+          }],
         },
       },
     })
@@ -1132,7 +1147,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
 
   it('开具后状态收敛为单行徽章与处方进度，撤回终态保留明细与退款说明', () => {
     const { container, unmount } = renderPage({
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: [issuedPrescription] } },
     })
     const statusRow = container.querySelector('[data-prescription-status]')
     expect(statusRow).not.toBeNull()
@@ -1149,7 +1164,8 @@ describe('处方页签布局、双源目录与安全规则', () => {
         ...detail,
         medicationConclusion: {
           draftVersion: 2,
-          prescription: {
+          prescriptions: [],
+          prescriptionHistory: [{
             ...issuedPrescription,
             status: 'withdrawn',
             withdrawal: {
@@ -1160,7 +1176,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
               withdrawnByActorId: 'actor-synthetic',
               withdrawnByPractitionerRoleId: 'role-doctor',
             },
-          },
+          }],
         },
       },
     })
@@ -1168,11 +1184,11 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(screen.getByText(/原处方明细保留，已支付记录不会自动退款/)).toBeTruthy()
   })
 
-  it('提供英文界面（待签批态、双源跨源禁选与已开具态）', async () => {
+  it('提供英文界面（待签批态、双源混选与已开具态）', async () => {
     const user = userEvent.setup()
     const first = renderPage({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
     expect(screen.getByRole('heading', { name: 'Prescription draft' })).toBeTruthy()
-    expect(screen.getByText('0 / 8')).toBeTruthy()
+    expect(screen.getByText('0 med(s)')).toBeTruthy()
     expect(screen.getByRole('group', { name: 'Medication conclusion' })).toBeTruthy()
     first.unmount()
 
@@ -1206,16 +1222,16 @@ describe('处方页签布局、双源目录与安全规则', () => {
     )
     expect(screen.getByRole('button', { name: 'Hospital pharmacy' }).getAttribute('aria-pressed')).toBe('true')
     await user.click(screen.getByRole('button', { name: 'National reference' }))
-    expect(screen.getByText(/generate external electronic prescriptions only/i)).toBeTruthy()
     await user.click(screen.getByRole('combobox', { name: 'Search and add medication' }))
     const listbox = await screen.findByRole('listbox', { name: 'Search and add medication' })
-    const disabledCandidate = within(listbox).getByRole('option', { name: /^合成参考药品/ })
-    expect(disabledCandidate).toHaveProperty('disabled', true)
-    expect(disabledCandidate.textContent).toMatch(/issue separately from hospital prescriptions/i)
+    const refCandidate = within(listbox).getByRole('option', { name: /^合成参考药品/ })
+    expect(refCandidate).toHaveProperty('disabled', false)
+    await user.click(refCandidate)
+    await waitFor(() => expect(screen.getByTestId('prescription-split-preview').textContent).toContain('2 meds → auto-split into 2 Rx: 1 hospital (1), 1 external (1)'))
     second.unmount()
 
     renderPage({
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: [issuedPrescription] } },
       locale: 'en-US',
       messages: getWorkspaceMessages('en-US'),
     })
@@ -1259,7 +1275,6 @@ describe('处方页签布局、双源目录与安全规则', () => {
     await user.click(within(listbox).getByRole('button', { name: '切换至国家参考目录' }))
     expect(screen.getByRole('button', { name: '国家参考目录' }).getAttribute('aria-pressed')).toBe('true')
     expect(onSearch).toHaveBeenLastCalledWith('氯', 1)
-    expect(screen.getByText(/国家参考目录药品仅生成电子外延处方，不在本院收费与药房发药/)).toBeTruthy()
     first.unmount()
 
     const retrySearch = vi.fn()
@@ -1288,7 +1303,16 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(screen.getByRole('region', { name: '待签批处方清单' }).textContent).toContain('合成对乙酰氨基酚')
   })
 
-  it('跨源候选在行内联想中置灰并写明原因，严格分轨锁定', async () => {
+  it('取消单源加锁，支持本院与国家参考目录同表混选并实时展示确定性拆方预演', async () => {
+    const extraLocalMeds: Medication[] = Array.from({ length: 6 }, (_, index) => ({
+      ...medication,
+      id: `medication-local-${index + 1}`,
+      nameZh: `本院合成药${index + 1}`,
+      nameEn: `Hospital Med ${index + 1}`,
+      priceFen: 120,
+      strength: '500 mg',
+      allowedCombinationIds: Array.from({ length: 6 }, (_, j) => `medication-local-${j + 1}`),
+    }))
     const search: ReferenceCatalogSearches['medications'] = {
       data: { items: [referenceProduct], page: 1, pageSize: 20, total: 1, releaseId: 'synthetic' },
       error: null,
@@ -1299,53 +1323,43 @@ describe('处方页签布局、双源目录与安全规则', () => {
     }
     const user = userEvent.setup()
 
-    const first = renderPage(
-      { catalog: [{ ...medication, priceFen: 120, strength: '500 mg' }], referenceSearch: search },
+    renderPage(
+      { catalog: extraLocalMeds, referenceSearch: search },
       {
         initialChangeset: makeChangesetWithGroups([
-          makePrescriptionGroup([{
-            rowId: 'rx-local-1',
-            catalogItemId: medication.id,
-            doseText: '500 mg',
-            frequencyCode: 'PRN',
-            routeCode: 'PO',
-            courseDays: 3,
-            quantity: 6,
-          }]),
+          makePrescriptionGroup(
+            extraLocalMeds.map((med, index) => ({
+              rowId: `rx-local-${index + 1}`,
+              catalogItemId: med.id,
+              doseText: '500 mg',
+              frequencyCode: 'PRN',
+              routeCode: 'PO',
+              courseDays: 3,
+              quantity: 6,
+            })),
+          ),
         ]),
       },
     )
+
+    // 6 味本院药实时预演为 5+1
+    expect(screen.getByTestId('prescription-split-preview').textContent).toContain('共 6 味药 → 自动拆为 2 张处方：本院 2 张（5+1）')
+
+    // 自由切换至国家参考目录混加外延药
     await user.click(screen.getByRole('button', { name: '国家参考目录' }))
     await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
     const refListbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
-    const disabledRefCandidate = within(refListbox).getByRole('option', { name: /^合成参考药品/ })
-    expect(disabledRefCandidate).toHaveProperty('disabled', true)
-    expect(disabledRefCandidate.textContent).toContain('已含本院药房药品，需与本院处方分开开具')
-    first.unmount()
+    const refCandidate = within(refListbox).getByRole('option', { name: /^合成参考药品/ })
+    expect(refCandidate).toHaveProperty('disabled', false)
+    await user.click(refCandidate)
 
-    renderPage(
-      { catalog: [{ ...medication, priceFen: 120, strength: '500 mg' }], referenceSearch: search },
-      {
-        initialChangeset: makeChangesetWithGroups([
-          makePrescriptionGroup([{
-            rowId: 'rx-ref-1',
-            catalogItemId: referenceProduct.id,
-            doseText: '75 mg',
-            frequencyCode: 'BID',
-            routeCode: 'PO',
-            courseDays: 5,
-            quantity: 2,
-          }]),
-        ]),
-      },
-    )
-    expect(screen.getByRole('button', { name: '国家参考目录' }).getAttribute('aria-pressed')).toBe('true')
-    await user.click(screen.getByRole('button', { name: '本院药房' }))
-    await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
-    const localListbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
-    const disabledLocalCandidate = within(localListbox).getByRole('option', { name: /合成对乙酰氨基酚/ })
-    expect(disabledLocalCandidate).toHaveProperty('disabled', true)
-    expect(disabledLocalCandidate.textContent).toContain('已含国家参考目录药品，需与外延处方分开开具')
+    await waitFor(() => {
+      expect(screen.getByTestId('prescription-split-preview').textContent).toContain('共 7 味药 → 自动拆为 3 张处方：本院 2 张（5+1）、外延 1 张（1）')
+    })
+    const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
+    expect(pending.getByText('已选 7 味')).toBeTruthy()
+    expect(pending.getAllByText('本院').length).toBeGreaterThan(0)
+    expect(pending.getAllByText('外延').length).toBeGreaterThan(0)
   })
 
   it('带声明式安全规则药品支持行内自由输入多日数量，多途径药品支持受控胶囊切换给药途径', async () => {
@@ -1571,7 +1585,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
       ...detail,
       medicationConclusion: {
         draftVersion: 2,
-        prescription: {
+        prescriptions: [{
           ...issuedPrescription,
           authoredByName: '合成门诊医生',
           items: [{
@@ -1589,7 +1603,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
             strength: '47.5 mg',
             unit: '片',
           }],
-        },
+        }],
       },
     }} />)
     const statusRow = document.querySelector('[data-prescription-status]') as HTMLElement
@@ -1687,7 +1701,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
         ...detail,
         medicationConclusion: {
           draftVersion: 2,
-          prescription: activeRx,
+          prescriptions: [activeRx],
           prescriptionHistory: [activeRx],
         },
       },
@@ -1701,7 +1715,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
         medicationConclusion: {
           draftVersion: 5,
           noMedicationHistory: [withdrawnNoMed],
-          prescription: activeRx,
+          prescriptions: [activeRx],
           prescriptionHistory: [withdrawnRx, activeRx],
         },
       },
@@ -1714,5 +1728,538 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(historyRegion.getByText('无需用药结论')).toBeTruthy()
     expect(historyRegion.getAllByText('已撤回')).toHaveLength(2)
     expect(historyRegion.getByText(/RX-OLD-001/)).toBeTruthy()
+  })
+
+  it('同批次拆分出多张有效处方且首张已发药时，仍可撤回后续未发药处方并传回目标处方 ID', async () => {
+    const dispensedRx = {
+      ...issuedPrescription,
+      batchId: 'batch-1',
+      batchSequence: 1,
+      batchTotal: 2,
+      id: 'prescription-dispensed',
+      number: 'RX-SPLIT-1',
+      status: 'dispensed' as const,
+    }
+    const signedSecondRx = {
+      ...issuedPrescription,
+      batchId: 'batch-1',
+      batchSequence: 2,
+      batchTotal: 2,
+      id: 'prescription-second-signed',
+      items: [issuedPrescription.items[1]!],
+      number: 'RX-SPLIT-2',
+      status: 'signed' as const,
+    }
+    const actions = createActions()
+    renderPage({
+      actions,
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 3,
+          prescriptions: [dispensedRx, signedSecondRx],
+          prescriptionHistory: [dispensedRx, signedSecondRx],
+        },
+      },
+    })
+    const user = userEvent.setup()
+
+    expect(screen.getByText(/RX-SPLIT-1/)).toBeTruthy()
+    expect(screen.getByText(/RX-SPLIT-2/)).toBeTruthy()
+    expect(screen.getByText('Rp 1')).toBeTruthy()
+    expect(screen.getByText('Rp 2')).toBeTruthy()
+    expect(screen.queryByText('1/2')).toBeNull()
+    expect(screen.queryByText('2/2')).toBeNull()
+
+    const withdrawButtons = screen.getAllByRole('button', { name: '撤回处方' })
+    expect(withdrawButtons).toHaveLength(1)
+    await user.click(withdrawButtons[0]!)
+    const dialog = within(await screen.findByRole('alertdialog', { name: '确认撤回处方' }))
+    expect(dialog.getByText('RX-SPLIT-2')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '确认撤回' }))
+    expect(actions.withdraw.onSubmit).toHaveBeenCalledWith('prescription-second-signed')
+  })
+
+  it('后端按最新批次倒序返回多张生效处方时，默认按最早开具时间升序排为 Rp 1、Rp 2、Rp 3，并支持正反排序切换且保持原 Rp 编号不变', async () => {
+    const firstBatchRx1 = {
+      ...issuedPrescription,
+      id: 'rx-earliest-1',
+      number: 'CM-RX-20261228-0001',
+      authoredAt: '2026-12-28T20:28:00+08:00',
+      batchId: 'batch-1',
+      batchSequence: 1,
+      batchTotal: 2,
+      status: 'signed' as const,
+    }
+    const firstBatchRx2 = {
+      ...issuedPrescription,
+      id: 'rx-earliest-2',
+      number: 'CM-RX-20261228-0002',
+      authoredAt: '2026-12-28T20:28:00+08:00',
+      batchId: 'batch-1',
+      batchSequence: 2,
+      batchTotal: 2,
+      status: 'signed' as const,
+    }
+    const followUpRx3 = {
+      ...issuedPrescription,
+      id: 'rx-latest-3',
+      number: 'CM-RX-20261228-0003',
+      authoredAt: '2026-12-28T20:30:00+08:00',
+      batchId: 'batch-2',
+      batchSequence: 1,
+      batchTotal: 1,
+      status: 'signed' as const,
+    }
+
+    // 模拟后端 authored_at DESC 返回顺序：0003 在最前，0001/0002 在后
+    renderPage({
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 3,
+          prescriptions: [followUpRx3, firstBatchRx1, firstBatchRx2],
+        },
+      },
+    })
+    const user = userEvent.setup()
+
+    const sortButton = screen.getByTestId('prescription-sort-order-toggle')
+    expect(sortButton.textContent).toContain('按时间正序')
+    const ascRows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
+    expect(ascRows).toHaveLength(3)
+    expect(ascRows[0]?.textContent).toContain('Rp 1')
+    expect(ascRows[0]?.textContent).toContain('CM-RX-20261228-0001')
+    expect(ascRows[1]?.textContent).toContain('Rp 2')
+    expect(ascRows[1]?.textContent).toContain('CM-RX-20261228-0002')
+    expect(ascRows[2]?.textContent).toContain('Rp 3')
+    expect(ascRows[2]?.textContent).toContain('CM-RX-20261228-0003')
+
+    // 切换为按时间倒序：展示顺序翻转为 0003 -> 0002 -> 0001，但每张处方保持各自固定 Rp 编号（Rp 3 -> Rp 2 -> Rp 1）
+    await user.click(sortButton)
+    expect(sortButton.textContent).toContain('按时间倒序')
+    const descRows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
+    expect(descRows[0]?.textContent).toContain('Rp 3')
+    expect(descRows[0]?.textContent).toContain('CM-RX-20261228-0003')
+    expect(descRows[1]?.textContent).toContain('Rp 2')
+    expect(descRows[1]?.textContent).toContain('CM-RX-20261228-0002')
+    expect(descRows[2]?.textContent).toContain('Rp 1')
+    expect(descRows[2]?.textContent).toContain('CM-RX-20261228-0001')
+
+    // 再次点击切回正序
+    await user.click(sortButton)
+    expect(sortButton.textContent).toContain('按时间正序')
+    const restoredRows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
+    expect(restoredRows[0]?.textContent).toContain('Rp 1')
+    expect(restoredRows[0]?.textContent).toContain('CM-RX-20261228-0001')
+  })
+
+  it('存在生效处方时禁用「无需用药」切换并提示原因，点击「补开新处方」允许带黄牌提示补量同品规，同时仍禁选药理互斥药', async () => {
+    const activeMed: Medication = {
+      ...medication,
+      id: medication.id,
+      nameZh: '合成对乙酰氨基酚',
+      allowedCombinationIds: ['medication-second'],
+    }
+    const followUpMed: Medication = {
+      ...medication,
+      id: 'medication-second',
+      nameZh: '合成补开药',
+      nameEn: 'Synthetic follow-up med',
+      allowedCombinationIds: [medication.id],
+    }
+    const conflictingMed: Medication = {
+      ...medication,
+      id: 'medication-conflict',
+      nameZh: '合成互斥药',
+      nameEn: 'Synthetic conflicting med',
+      allowedCombinationIds: [],
+    }
+    const mounted = renderPage({
+      catalog: [activeMed, followUpMed, conflictingMed],
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 2,
+          prescriptions: [{
+            ...issuedPrescription,
+            items: [issuedPrescription.items[0]!],
+          }],
+        },
+      },
+    })
+    const user = userEvent.setup()
+
+    // 存在生效处方时，「无需用药」按钮保持可见但禁用（aria-disabled），页面不额外铺陈解释文本，点击不切入无需用药模式
+    const noMedButton = screen.getByRole('button', { name: '无需用药' })
+    expect(noMedButton.getAttribute('aria-disabled')).toBe('true')
+    expect(noMedButton.getAttribute('title')).toContain('撤回全部生效处方')
+    expect(screen.queryByTestId('no-medication-disabled-hint')).toBeNull()
+    await user.click(noMedButton)
+    expect(screen.queryByRole('region', { name: '确认无需用药' })).toBeNull()
+
+    // 初始未展开补开草稿，点击「补开新处方」展开新 Rp 网格
+    expect(screen.queryByRole('region', { name: '待签批处方清单' })).toBeNull()
+    await user.click(screen.getByTestId('add-follow-up-prescription-btn'))
+    const pending = within(await screen.findByRole('region', { name: '待签批处方清单' }))
+    expect(pending.getByRole('heading', { name: '补开新处方草稿' })).toBeTruthy()
+
+    // 同诊次生效处方已有同品规允许补量（带黄牌提示「本诊已开」），药理互斥药仍置灰禁选
+    await user.click(pending.getByRole('combobox', { name: '搜索并添加药品' }))
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
+    const conflictOption = within(listbox).getByRole('option', { name: /合成互斥药/ })
+    expect(conflictOption).toHaveProperty('disabled', true)
+    expect(conflictOption.textContent).toContain('联用冲突')
+    const refillOption = within(listbox).getByRole('option', { name: /合成对乙酰氨基酚/ })
+    expect(refillOption).toHaveProperty('disabled', false)
+    expect(refillOption.textContent).toContain('本诊已开')
+    await user.click(refillOption)
+    await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(1))
+    expect(pending.getByText(/本诊已开/)).toBeTruthy()
+  })
+
+  it('补开草稿套用组套时带入未超上限的本诊已开同品规并标黄牌，同时跳过超上限与药理互斥项并说明原因', async () => {
+    const sha = 'a'.repeat(64)
+    const aspirinMed: Medication = {
+      ...medication,
+      id: 'medication-aspirin',
+      nameEn: 'Aspirin',
+      nameZh: '阿司匹林肠溶片',
+      allowedCombinationIds: [],
+      allowedCourseDays: [1, 7, 14, 30],
+      allowedDoseTexts: ['100 mg'],
+      allowedFrequencyCodes: ['QD'],
+      allowedQuantities: [1, 30],
+      defaultCourseDays: 30,
+      defaultDoseText: '100 mg',
+      defaultFrequencyCode: 'QD',
+      defaultQuantity: 30,
+      unit: '片',
+      safety: {
+        doseLimits: { maximumDailyDose: 300, maximumSingleDose: 300, minimumSingleDose: 50, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 3,
+        pharmacologyClasses: ['antiplatelet-aspirin'],
+      },
+    }
+    const atorvastatinMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-atorvastatin',
+      nameEn: 'Atorvastatin',
+      nameZh: '阿托伐他汀钙片',
+      allowedDoseTexts: ['20 mg'],
+      allowedFrequencyCodes: ['QN'],
+      defaultDoseText: '20 mg',
+      defaultFrequencyCode: 'QN',
+      safety: {
+        doseLimits: { maximumDailyDose: 80, maximumSingleDose: 80, minimumSingleDose: 10, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 4,
+        pharmacologyClasses: ['statin'],
+      },
+    }
+    const perindoprilMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-perindopril',
+      nameEn: 'Perindopril',
+      nameZh: '培哚普利片',
+      allowedDoseTexts: ['4 mg'],
+      defaultDoseText: '4 mg',
+      safety: {
+        doseLimits: { maximumDailyDose: 8, maximumSingleDose: 8, minimumSingleDose: 2, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 2,
+        pharmacologyClasses: ['acei'],
+      },
+    }
+    const clopidogrelMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-clopidogrel',
+      nameEn: 'Clopidogrel',
+      nameZh: '硫酸氢氯吡格雷片',
+      allowedDoseTexts: ['75 mg'],
+      defaultDoseText: '75 mg',
+      safety: {
+        doseLimits: { maximumDailyDose: 300, maximumSingleDose: 300, minimumSingleDose: 75, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 4,
+        pharmacologyClasses: ['p2y12'],
+      },
+    }
+    const ticagrelorMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-ticagrelor',
+      nameEn: 'Ticagrelor',
+      nameZh: '替格瑞洛片',
+      allowedDoseTexts: ['90 mg'],
+      allowedFrequencyCodes: ['BID'],
+      defaultDoseText: '90 mg',
+      defaultFrequencyCode: 'BID',
+      defaultQuantity: 60,
+      safety: {
+        doseLimits: { maximumDailyDose: 180, maximumSingleDose: 180, minimumSingleDose: 60, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 2,
+        pharmacologyClasses: ['p2y12'],
+      },
+    }
+
+    const orderSetBundle = orderSetDraftBundleSchema.parse({
+      drafts: [{
+        counts: { excluded: 0, needsReview: 0, ready: 4, unavailable: 0 },
+        fingerprint: sha,
+        items: [
+          {
+            candidate: {
+              catalogItemId: aspirinMed.id,
+              catalogVersion: 1,
+              display: aspirinMed.nameZh,
+              doseText: '100 mg',
+              frequencyCode: 'QD',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'aspirin',
+            kind: 'medication',
+            matchedCatalogId: aspirinMed.id,
+            reasons: [],
+            titleZh: '阿司匹林',
+          },
+          {
+            candidate: {
+              catalogItemId: atorvastatinMed.id,
+              catalogVersion: 1,
+              display: atorvastatinMed.nameZh,
+              doseText: '20 mg',
+              frequencyCode: 'QN',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'statin',
+            kind: 'medication',
+            matchedCatalogId: atorvastatinMed.id,
+            reasons: [],
+            titleZh: '阿托伐他汀',
+          },
+          {
+            candidate: {
+              catalogItemId: perindoprilMed.id,
+              catalogVersion: 1,
+              display: perindoprilMed.nameZh,
+              doseText: '4 mg',
+              frequencyCode: 'QD',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'acei',
+            kind: 'medication',
+            matchedCatalogId: perindoprilMed.id,
+            reasons: [],
+            titleZh: '培哚普利',
+          },
+          {
+            candidate: {
+              catalogItemId: clopidogrelMed.id,
+              catalogVersion: 1,
+              display: clopidogrelMed.nameZh,
+              doseText: '75 mg',
+              frequencyCode: 'QD',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'p2y12-inhibitor',
+            kind: 'medication',
+            matchedCatalogId: clopidogrelMed.id,
+            reasons: [],
+            titleZh: '氯吡格雷',
+          },
+        ],
+        template: {
+          descriptionZh: '二级预防标准用药',
+          fingerprint: sha,
+          id: 'cad-pci-secondary-prevention',
+          scopes: ['outpatient', 'inpatient'],
+          titleEn: 'CAD/PCI secondary prevention',
+          titleZh: '冠心病/PCI 二级预防',
+          version: '2026-11-18.r1',
+        },
+      }],
+      evaluatedAt: NOW,
+      patientFacts: {
+        allergies: [],
+        egfr: { sourceReferences: [], status: 'present', valueMlMin173: 82 },
+        vitalSigns: {
+          diastolicMmHg: 76,
+          pulseBpm: 72,
+          recordedAt: NOW,
+          reference: 'Observation/vitals-1',
+          source: 'triage',
+          status: 'present',
+          systolicMmHg: 122,
+          versionId: '1',
+        },
+        weight: { status: 'missing' },
+      },
+      target: { caseId: detail.caseId, encounterId: detail.encounter.id, encounterVersion: '1', scope: 'outpatient' },
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/order-set-drafts')) {
+        return Response.json(orderSetBundle)
+      }
+      return Response.json({ items: [] })
+    }))
+
+    const mounted = renderPage({
+      catalog: [aspirinMed, atorvastatinMed, perindoprilMed, clopidogrelMed, ticagrelorMed],
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 2,
+          prescriptions: [{
+            ...issuedPrescription,
+            items: [
+              {
+                catalogItemId: aspirinMed.id,
+                courseDays: 30,
+                display: aspirinMed.nameZh,
+                doseText: '100 mg',
+                frequencyCode: 'QD',
+                medicationRequestId: 'req-asp',
+                medicationRequestVersion: '1',
+                quantity: 30,
+                routeCode: 'PO',
+              },
+              {
+                catalogItemId: perindoprilMed.id,
+                courseDays: 30,
+                display: perindoprilMed.nameZh,
+                doseText: '4 mg',
+                frequencyCode: 'QD',
+                medicationRequestId: 'req-per',
+                medicationRequestVersion: '1',
+                quantity: 60,
+                routeCode: 'PO',
+              },
+              {
+                catalogItemId: ticagrelorMed.id,
+                courseDays: 30,
+                display: ticagrelorMed.nameZh,
+                doseText: '90 mg',
+                frequencyCode: 'BID',
+                medicationRequestId: 'req-tic',
+                medicationRequestVersion: '1',
+                quantity: 60,
+                routeCode: 'PO',
+              },
+            ],
+          }],
+        },
+      },
+    })
+    const user = userEvent.setup()
+
+    await user.click(screen.getByTestId('add-follow-up-prescription-btn'))
+    const pending = within(await screen.findByRole('region', { name: '待签批处方清单' }))
+    await user.click(pending.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
+
+    await waitFor(() => {
+      const rxGroup = mounted.recorder.current?.getChangeset()?.groups.find(g => g.groupKind === 'prescription-sheet')
+      const items = (rxGroup?.payload.items ?? []) as PrescriptionGroupItem[]
+      expect(items.map(i => i.catalogItemId)).toEqual([aspirinMed.id, atorvastatinMed.id])
+    })
+
+    // 本诊已开但未超上限的阿司匹林被带入并显示黄牌累计提示，超上限的培哚普利与互斥的氯吡格雷被跳过并说明原因
+    expect(pending.getByText(/本诊已开 30片 · 累计 60片/)).toBeTruthy()
+    const feedbackStatus = document.querySelector('[data-order-set-feedback="status"]')
+    expect(feedbackStatus).not.toBeNull()
+    const statusText = feedbackStatus?.textContent ?? ''
+    expect(statusText).toContain('加入待开清单 2 项')
+    expect(statusText).toContain('其中 1 项本诊已开（可删去无需补开的药品）')
+    expect(statusText).toContain('超同诊累计上限跳过 1 项')
+    expect(statusText).toContain('联用互斥跳过 1 项')
+
+    // 再次点击同组套时，已加入草稿的项不再重复加入并明确说明原因
+    await user.click(pending.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
+    await waitFor(() => {
+      const text = document.querySelector('[data-order-set-feedback="status"]')?.textContent ?? ''
+      expect(text).toContain('加入待开清单 0 项')
+      expect(text).toContain('已在待开清单 2 项')
+    })
+  })
+
+  it('主诊断为初步或疑似时，开具处方仍提示主诊断仍为初步，切换至无需用药不再误报需确诊', async () => {
+    const user = userEvent.setup()
+    const provisionalDetail: DoctorCaseDetail = {
+      ...detail,
+      consultation: { turns: [], version: 1 },
+      clinicalDocument: {
+        signed: [{
+          bundleId: 'bundle-1',
+          compositionId: 'comp-1',
+          compositionVersion: '1',
+          content: {
+            chiefComplaint: '偶发干咳 2 天。',
+            historyOfPresentIllness: '无发热胸闷。',
+            priorMedicalHistory: '无特殊。',
+            physicalExamination: '双肺呼吸音清。',
+            auxiliaryExamination: '无。',
+            assessment: '轻症咳嗽。',
+            disposition: '居家观察。',
+            followUp: '加重复诊。',
+          },
+          documentId: 'doc-1',
+          provenanceId: 'prov-1',
+          revisionNumber: 1,
+          signedAt: NOW,
+        }],
+      },
+      diagnosis: {
+        confirmation: {
+          confirmedAt: NOW,
+          entries: [{
+            catalogItemId: 'diagnosis-cough',
+            code: 'R05',
+            conditionId: 'cond-cough',
+            conditionVersion: '1',
+            display: '咳嗽',
+            role: 'primary',
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            verificationStatus: 'provisional',
+          }],
+          id: 'confirm-1',
+          provenanceId: 'prov-dx',
+          revisionNumber: 1,
+        },
+        draftVersion: 1,
+      },
+    }
+    renderPage({
+      detail: provisionalDetail,
+      orderGate: resolveOutpatientOrderPrerequisiteGate(provisionalDetail, vi.fn()),
+    })
+
+    // 开具处方视图仍要求确诊主诊断
+    expect(screen.getByText('主诊断仍为初步')).toBeTruthy()
+    // 切换至无需用药视图后，不再误报「主诊断仍为初步」
+    await user.click(screen.getByRole('button', { name: '无需用药' }))
+    expect(screen.queryByText('主诊断仍为初步')).toBeNull()
   })
 })

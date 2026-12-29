@@ -649,6 +649,9 @@ export interface BillingPharmacyPort {
       unitPriceFen: number
       totalFen: number
       createdAt: string
+      prescriptionNumber?: string | undefined
+      batchSequence?: number | undefined
+      batchTotal?: number | undefined
     },
   ): void
   prescriptionHasUnsettledFunds(context: ActorContext, prescriptionId: string): boolean

@@ -52,7 +52,7 @@ const catalogConfigSchema = z.object({ safety: medicationSafetyRuleSchema.option
 
 interface Facts {
   allergyCodes?: ReadonlySet<string> | undefined
-  activeMedications?: readonly QualityMedication[] | undefined
+  activeMedications?: readonly (QualityMedication | QualityMedicationCandidate)[] | undefined
   diagnosisCodes?: readonly string[] | undefined
   medications?: readonly QualityMedicationCandidate[] | undefined
   renal?: (() => RenalFunctionFact) | undefined
@@ -199,9 +199,36 @@ export class ClinicalQualityService {
     caseId?: string | undefined
     patientId?: string | undefined
     diagnosisCodes?: readonly string[] | undefined
+    activeMedications?: readonly QualityMedication[] | undefined
     medications: readonly QualityMedicationCandidate[]
   }): ClinicalQualityCheck {
+    const activeMedications: readonly (QualityMedication | QualityMedicationCandidate)[] | undefined = input.activeMedications ?? (
+      input.caseId === undefined
+        ? undefined
+        : (this.#clinicalData.readActiveOutpatientPrescriptionItems?.(context, input.caseId) ?? [])
+            .map((item): QualityMedicationCandidate => {
+              if (item.external) {
+                return {
+                  catalogItemId: item.catalogItemId,
+                  display: item.catalogItemId,
+                  pharmacologyClasses: [],
+                }
+              }
+              const entry = this.#medicationCatalog.readMedication(context, item.catalogItemId, { medicationKindOnly: true })
+              const safety = this.medicationSafety(context, item.catalogItemId)
+              return {
+                catalogItemId: item.catalogItemId,
+                ...(entry?.code === undefined ? {} : { code: entry.code }),
+                display: entry?.nameZh ?? item.catalogItemId,
+                ...(safety?.doseLimits === undefined ? {} : { doseLimits: safety.doseLimits }),
+                doseText: item.doseText,
+                frequencyCode: item.frequencyCode,
+                pharmacologyClasses: [...(safety?.pharmacologyClasses ?? [])],
+              }
+            })
+    )
     return this.#check(context, 'outpatient-prescription', {
+      activeMedications,
       allergyCodes: input.patientId === undefined ? undefined : this.#outpatientData.patientAllergyCodes(context, input.patientId),
       diagnosisCodes: input.diagnosisCodes,
       medications: input.medications.map(medication => this.#enrichMedicationCandidate(context, medication)),
@@ -643,12 +670,25 @@ export class ClinicalQualityService {
 
   #check(context: ActorContext, gate: ClinicalQualityGate, facts: Facts): ClinicalQualityCheck {
     const medications = facts.medications ?? []
+    const activeMedications = facts.activeMedications ?? []
+    // 门诊跨方联合安全检查覆盖「本诊有效处方 ∪ 当前草稿」；住院新开医嘱仅对当前拟开药做过敏／极量／肾功红线校验，避免既有在用药误阻无关新医嘱。
+    const crossPrescriptionScope = gate === 'outpatient-prescription' && activeMedications.length > 0
+      ? [...medications, ...activeMedications]
+      : medications
     const redLines: ClinicalQualityRedLine[] = []
+    const seenRedLineKeys = new Set<string>()
+    const pushRedLine = (finding: ClinicalQualityRedLine) => {
+      const key = `${finding.code}:${finding.catalogItemId ?? ''}:${finding.message}`
+      if (seenRedLineKeys.has(key)) return
+      seenRedLineKeys.add(key)
+      redLines.push(finding)
+    }
     const alerts: ClinicalQualityAlert[] = []
     if (facts.allergyCodes !== undefined) {
-      for (const medication of medications) {
-        if (medication.code !== undefined && facts.allergyCodes.has(medication.code)) {
-          redLines.push({
+      for (const medication of crossPrescriptionScope) {
+        const code = 'code' in medication ? medication.code : undefined
+        if (code !== undefined && facts.allergyCodes.has(code)) {
+          pushRedLine({
             code: 'MEDICATION_ALLERGY_CONFLICT',
             tier: 'red-line',
             message: `${medication.display}与已确认的有效药物过敏冲突。`,
@@ -658,12 +698,20 @@ export class ClinicalQualityService {
         }
       }
     }
-    redLines.push(...doseLimitFindings(medications))
-    redLines.push(...classDuplicationFindings(medications, facts.activeMedications))
-    if (medications.some(medication => medication.pharmacologyClasses.some(item => (renalMonitoredClasses as readonly string[]).includes(item))) && facts.renal !== undefined) {
-      const renal = renalMedicationFindings(medications, facts.renal())
-      redLines.push(...renal.redLines)
-      alerts.push(...renal.alerts)
+    for (const finding of doseLimitFindings(crossPrescriptionScope)) pushRedLine(finding)
+    for (const finding of classDuplicationFindings(medications, activeMedications, {
+      allowSameCatalogIdWithActive: gate === 'outpatient-prescription',
+    })) pushRedLine(finding)
+    const hasRenalMonitoredInScope = crossPrescriptionScope.some(
+      medication => medication.pharmacologyClasses.some(item => (renalMonitoredClasses as readonly string[]).includes(item)),
+    )
+    if (hasRenalMonitoredInScope && facts.renal !== undefined) {
+      const measuredRenal = facts.renal()
+      const scopedRenal = renalMedicationFindings(crossPrescriptionScope, measuredRenal)
+      for (const finding of scopedRenal.redLines) pushRedLine(finding)
+      if (medications.some(medication => medication.pharmacologyClasses.some(item => (renalMonitoredClasses as readonly string[]).includes(item)))) {
+        alerts.push(...renalMedicationFindings(medications, measuredRenal).alerts)
+      }
     }
     alerts.push(...antibioticIndicationFindings(medications, facts.diagnosisCodes ?? []))
     return this.#result(context, gate, redLines, alerts)

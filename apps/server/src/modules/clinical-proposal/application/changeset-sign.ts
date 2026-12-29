@@ -34,6 +34,10 @@ import {
 isHardSafetyBlockError,
 summarizeSignGroupError
 } from './changeset-sign-errors.ts'
+import {
+buildSplitPrescriptionCommitPlan,
+type SplitPrescriptionCommitPlan,
+} from './prescription-changeset-split.ts'
 
 import type { ChangesetExecutionEngine } from './changeset-execution-engine.ts'
 import type { ChangesetProjectionService } from './changeset-projection.ts'
@@ -1037,6 +1041,7 @@ export class ChangesetSignOrchestrator {
 
         try {
           let execReceipt: Record<string, unknown> = {}
+          let splitPlan: SplitPrescriptionCommitPlan | undefined
           const execResult = withChangesetTelemetry(
             this.#ctx.telemetry,
             {
@@ -1067,13 +1072,25 @@ export class ChangesetSignOrchestrator {
                     draftingAgentActorIds,
                     isPreview: false,
                   })
-                  execReceipt = {
-                    catalogOperationId: result.catalogOperationId,
-                    commandOperation: result.commandOperation,
-                    idempotencyKey: groupIdempotencyKey,
-                    data: result.data,
-                    effects: result.effects,
-                  }
+                  splitPlan = subject.subjectKind === 'outpatient' && plan.groupKind === 'prescription-sheet'
+                    ? buildSplitPrescriptionCommitPlan({
+                        sourceGroup: plan.group,
+                        baseIdempotencyKey: groupIdempotencyKey,
+                        catalogOperationId: result.catalogOperationId,
+                        commandOperation: result.commandOperation,
+                        data: result.data,
+                        effects: result.effects,
+                      })
+                    : undefined
+                  execReceipt = splitPlan !== undefined
+                    ? splitPlan.parentReceipt
+                    : {
+                        catalogOperationId: result.catalogOperationId,
+                        commandOperation: result.commandOperation,
+                        idempotencyKey: groupIdempotencyKey,
+                        data: result.data,
+                        effects: result.effects,
+                      }
                   return result
                 },
                 {
@@ -1084,15 +1101,27 @@ export class ChangesetSignOrchestrator {
                       groupKind: plan.groupKind,
                       runId,
                     })
-                    const fenced = this.#ctx.repository.commitGroupFenced(input.context, {
-                      changesetId: loaded.changeset.changeset_id,
-                      groupId: plan.group.group_id,
-                      runId,
-                      attemptActorId: input.context.actorId,
-                      attemptPractitionerRoleId: practitionerRoleId,
-                      receiptJson: JSON.stringify(execReceipt),
-                      updatedAt: this.#ctx.currentTime(input.context),
-                    })
+                    const committedAt = this.#ctx.currentTime(input.context)
+                    const fenced = splitPlan !== undefined
+                      ? this.#ctx.repository.commitSplitPrescriptionGroupsFenced(input.context, {
+                          changesetId: loaded.changeset.changeset_id,
+                          sourceGroupId: plan.group.group_id,
+                          runId,
+                          attemptActorId: input.context.actorId,
+                          attemptPractitionerRoleId: practitionerRoleId,
+                          parentReceiptJson: splitPlan.parentReceiptJson,
+                          entries: splitPlan.entries,
+                          updatedAt: committedAt,
+                        })
+                      : this.#ctx.repository.commitGroupFenced(input.context, {
+                          changesetId: loaded.changeset.changeset_id,
+                          groupId: plan.group.group_id,
+                          runId,
+                          attemptActorId: input.context.actorId,
+                          attemptPractitionerRoleId: practitionerRoleId,
+                          receiptJson: JSON.stringify(execReceipt),
+                          updatedAt: committedAt,
+                        })
                     if (!fenced) {
                       throw new ClinicalProposalError(
                         CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
@@ -1121,24 +1150,47 @@ export class ChangesetSignOrchestrator {
           }
           allEffects.push(...execResult.effects)
           allWarnings.push(...execResult.warnings)
-          groupOutcomes.push({
-            groupId: plan.group.group_id,
-            groupKind: plan.groupKind,
-            investigationKind: plan.group.investigation_kind,
-            orderAction: plan.group.order_action,
-            stepNo: plan.stepNo,
-            status: 'committed',
-            executionBinding: plan.executionBinding,
-            catalogOperationId: execResult.catalogOperationId,
-            commandOperation: execResult.commandOperation,
-            executionIdempotencyKey: groupIdempotencyKey,
-            frozenPayloadSha256: plan.payloadSha256,
-            leaseVersion: 0,
-            reconciliationState: null,
-            directiveReceipt: null,
-            receipt: execReceipt,
-            error: null,
-          })
+          if (splitPlan !== undefined) {
+            for (const entry of splitPlan.entries) {
+              groupOutcomes.push({
+                groupId: entry.groupId,
+                groupKind: plan.groupKind,
+                investigationKind: plan.group.investigation_kind,
+                orderAction: plan.group.order_action,
+                stepNo: plan.stepNo,
+                status: 'committed',
+                executionBinding: plan.executionBinding,
+                catalogOperationId: execResult.catalogOperationId,
+                commandOperation: execResult.commandOperation,
+                executionIdempotencyKey: entry.executionIdempotencyKey,
+                frozenPayloadSha256: entry.frozenPayloadSha256,
+                leaseVersion: 0,
+                reconciliationState: null,
+                directiveReceipt: null,
+                receipt: entry.receipt,
+                error: null,
+              })
+            }
+          } else {
+            groupOutcomes.push({
+              groupId: plan.group.group_id,
+              groupKind: plan.groupKind,
+              investigationKind: plan.group.investigation_kind,
+              orderAction: plan.group.order_action,
+              stepNo: plan.stepNo,
+              status: 'committed',
+              executionBinding: plan.executionBinding,
+              catalogOperationId: execResult.catalogOperationId,
+              commandOperation: execResult.commandOperation,
+              executionIdempotencyKey: groupIdempotencyKey,
+              frozenPayloadSha256: plan.payloadSha256,
+              leaseVersion: 0,
+              reconciliationState: null,
+              directiveReceipt: null,
+              receipt: execReceipt,
+              error: null,
+            })
+          }
         } catch (error) {
           const errorSummary = summarizeSignGroupError(error)
           const isFencingLost = error instanceof ClinicalProposalError

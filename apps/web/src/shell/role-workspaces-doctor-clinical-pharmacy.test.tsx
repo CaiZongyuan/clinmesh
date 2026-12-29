@@ -1012,7 +1012,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       },
       onSign: (_input, selectedGroups) => {
         if (selectedGroups.some(g => g.groupKind === 'prescription-sheet')) {
-          medicationConclusion = { draftVersion: 4, prescription: issuedPrescription }
+          medicationConclusion = { draftVersion: 4, prescriptions: [issuedPrescription] }
         }
         if (selectedGroups.some(g => g.groupKind === 'medication-conclusion')) {
           medicationConclusion = { ...medicationConclusion, draftVersion: 5, noMedication }
@@ -1140,7 +1140,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           expectedVersions: { 'Encounter/encounter-prescription-conclusion': '6' },
           input: { expectedDraftVersion: 3, resolveExistingDraft: true, selections: [{ source: 'manual', kind: 'prescription', ...draftItem }] },
         })
-        medicationConclusion = { draftVersion: 4, prescription: issuedPrescription }
+        medicationConclusion = { draftVersion: 4, prescriptions: [issuedPrescription] }
         return Response.json(commandResponse({
           kind: 'prescription', draftVersion: 4, encounterVersion: '6', recordIds: [issuedPrescription.id],
         }))
@@ -1153,12 +1153,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         })
         medicationConclusion = {
           draftVersion: 4,
-          prescription: {
+          prescriptions: [],
+          prescriptionHistory: [{
             ...issuedPrescription,
             status: 'withdrawn',
             version: 2,
             withdrawal,
-          },
+          }],
         }
         return Response.json(commandResponse({
           medicationRequests: [{ id: issuedItem.medicationRequestId, version: '2' }],
@@ -2042,7 +2043,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           id: 'no-medication-completed-1',
           version: 1,
         },
-        prescription: {
+        prescriptions: [],
+        prescriptionHistory: [{
           authoredAt: '2026-08-24T08:35:00+08:00',
           authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
           id: 'prescription-completed-1',
@@ -2069,7 +2071,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
             withdrawnByActorId: 'actor-outpatient-doctor',
             withdrawnByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
           },
-        },
+        }],
       },
       patient,
       timeline: [{
@@ -2199,7 +2201,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       caseId: 'case-completed-paid-1',
       consultation: { turns: [], version: 1 },
       encounter: { id: 'encounter-completed-paid-1', status: 'completed', versionId: '6' },
-      medicationConclusion: { draftVersion: 3, prescription },
+      medicationConclusion: { draftVersion: 3, prescriptions: [prescription] },
       patient,
       presentation: doctorPresentation,
       priorFacts: [],
@@ -2221,7 +2223,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       pathologyRequests: [],
       laboratoryRequests: [],
       medicationConclusion: {
-        prescription: { ...prescription, withdrawalSupported: true },
+        prescriptions: [{ ...prescription, withdrawalSupported: true }],
       },
       patient,
       timeline: [{
@@ -2260,12 +2262,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           }
           activeDetail = {
             ...activeDetail,
-            medicationConclusion: { draftVersion: 3, prescription: withdrawnPrescription },
+            medicationConclusion: { draftVersion: 3, prescriptions: [], prescriptionHistory: [withdrawnPrescription] },
           }
           completedDetail = {
             ...completedDetail,
             medicationConclusion: {
-              prescription: { ...withdrawnPrescription, withdrawalSupported: false },
+              prescriptions: [],
+              prescriptionHistory: [{ ...withdrawnPrescription, withdrawalSupported: false }],
             },
             timeline: [...completedDetail.timeline, {
               kind: 'prescription-withdrawn',
@@ -2394,7 +2397,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         version: 1,
       }],
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           authoredAt: '2026-08-24T08:35:00+08:00',
           authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
           id: 'prescription-completed-legacy-1',
@@ -2413,7 +2416,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           status: 'signed',
           version: 1,
           withdrawalSupported: false,
-        },
+        }],
       },
       patient,
       timeline: [],
@@ -2759,13 +2762,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
             ...currentActiveDetail,
             medicationConclusion: {
               draftVersion: 4,
-              prescription: issuedPrescription,
+              prescriptions: [issuedPrescription],
             },
           }
           currentCompletedDetail = {
             ...currentCompletedDetail,
             medicationConclusion: {
-              prescription: { ...issuedPrescription, withdrawalSupported: true },
+              prescriptions: [{ ...issuedPrescription, withdrawalSupported: true }],
             },
             timeline: [...currentCompletedDetail.timeline, prescriptionIssuedEvent],
           }
@@ -2968,13 +2971,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
             ...currentActiveDetail,
             medicationConclusion: {
               draftVersion: 4,
-              prescription: issuedPrescription,
+              prescriptions: [issuedPrescription],
             },
           }
           currentCompletedDetail = {
             ...currentCompletedDetail,
             medicationConclusion: {
-              prescription: { ...issuedPrescription, withdrawalSupported: true },
+              prescriptions: [{ ...issuedPrescription, withdrawalSupported: true }],
             },
             timeline: [...currentCompletedDetail.timeline, prescriptionIssuedEvent],
           }
@@ -2991,13 +2994,15 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
             ...currentActiveDetail,
             medicationConclusion: {
               draftVersion: 4,
-              prescription: withdrawnPrescription,
+              prescriptions: [],
+              prescriptionHistory: [withdrawnPrescription],
             },
           }
           currentCompletedDetail = {
             ...currentCompletedDetail,
             medicationConclusion: {
-              prescription: { ...withdrawnPrescription, withdrawalSupported: false },
+              prescriptions: [],
+              prescriptionHistory: [{ ...withdrawnPrescription, withdrawalSupported: false }],
             },
             timeline: [...currentCompletedDetail.timeline, prescriptionWithdrawalEvent],
           }

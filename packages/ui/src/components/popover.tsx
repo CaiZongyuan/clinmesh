@@ -72,7 +72,7 @@ function PopoverContent({
         ? { container: containerElement }
         : {})}
       className={cn(
-        "isolate z-50 w-80 max-w-[calc(100vw-1rem)] origin-(--transform-origin) rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none data-closed:pointer-events-none",
+        "isolate z-50 w-80 max-w-[calc(100vw-1rem)] origin-(--transform-origin) rounded-xl border border-border bg-popover p-2 text-popover-foreground outline-none data-closed:pointer-events-none",
         className
       )}
       {...omitUndefined(props)}

@@ -448,7 +448,7 @@ mappings:
       - tableName: prescription
         tableRole: MASTER
         primaryKey: workspace_id,epoch,id
-        tableNote: 门诊单源处方主表（区分 hospital-pharmacy 与 national-reference）。
+        tableNote: 门诊多张处方主表（区分 western-or-patent / external / herbal-decoction 分类、catalog_source 与同批分张元数据 batch_id / batch_sequence / batch_total）。
         foreignKeys:
           - fkName: fk_rx_encounter
             localColumn: encounter_id

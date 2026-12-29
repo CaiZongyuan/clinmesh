@@ -389,7 +389,7 @@ describe('W3-30 P1-1: 空草稿组清理与下游退回重签', () => {
     expect(carriedGroup.agentDrafts.map(d => d.draftId)).toEqual(['draft-rx-2'])
     expect(carriedGroup.lockedFieldPaths).toContain('prescription.items[rx-1]')
 
-    const prescriptionId = String(((signed1.groups[0]!.receipt!.data as Record<string, unknown>).prescription as Record<string, unknown>).id)
+    const prescriptionId = String((((signed1.groups[0]!.receipt!.data as Record<string, unknown>).prescriptions as Array<Record<string, unknown>>)[0]!).id)
 
     // 3. 药师退回原处方
     const returnRes = await s.post(s.pharmacist, `/api/his/v1/prescriptions/${prescriptionId}/actions/return`, {
@@ -533,7 +533,7 @@ describe('W3-30 P1-1: 空草稿组清理与下游退回重签', () => {
     const sign1 = await s.sign(prev1.rev, [rxGroup.groupId], prev1.payloadDigest)
     expect(sign1.status).toBe(200)
     const signed1 = signClinicalChangesetResponseSchema.parse(await sign1.json()).data
-    const prescriptionId = String(((signed1.groups[0]!.receipt!.data as Record<string, unknown>).prescription as Record<string, unknown>).id)
+    const prescriptionId = String((((signed1.groups[0]!.receipt!.data as Record<string, unknown>).prescriptions as Array<Record<string, unknown>>)[0]!).id)
 
     expect((await s.post(s.pharmacist, `/api/his/v1/prescriptions/${prescriptionId}/actions/return`, {
       expectedPrescriptionVersion: 1,
@@ -608,7 +608,7 @@ describe('W3-30 P1-1: 空草稿组清理与下游退回重签', () => {
     const signRx = await s.sign(prevRx.rev, [rxGroup.groupId], prevRx.payloadDigest)
     expect(signRx.status, await signRx.clone().text()).toBe(200)
     const signedRx = signClinicalChangesetResponseSchema.parse(await signRx.json()).data
-    const prescriptionId = String(((signedRx.groups[0]!.receipt!.data as Record<string, unknown>).prescription as Record<string, unknown>).id)
+    const prescriptionId = String((((signedRx.groups[0]!.receipt!.data as Record<string, unknown>).prescriptions as Array<Record<string, unknown>>)[0]!).id)
 
     expect((await s.post(s.pharmacist, `/api/his/v1/prescriptions/${prescriptionId}/actions/return`, {
       expectedPrescriptionVersion: 1,

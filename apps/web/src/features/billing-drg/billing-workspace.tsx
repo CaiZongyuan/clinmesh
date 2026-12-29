@@ -402,17 +402,24 @@ export function BillingWorkspace({ locale, session }: BillingWorkspaceProps): Re
           </Empty>
         ) : (
           <div data-workspace-queue-items="" className="flex flex-col gap-2" role="list">
-            {queue.data.items.map(item => (
-              <ChargeRow
-                disabled={paymentPending}
-                item={item}
-                key={item.chargeItemId}
-                locale={locale}
-                messages={messages}
-                onSelect={() => selectCharge(item.chargeItemId)}
-                selected={item.chargeItemId === selectedCharge?.chargeItemId}
-              />
-            ))}
+            {(() => {
+              const caseCountByCaseId = new Map<string, number>()
+              for (const entry of queue.data.items) {
+                caseCountByCaseId.set(entry.caseId, (caseCountByCaseId.get(entry.caseId) ?? 0) + 1)
+              }
+              return queue.data.items.map(item => (
+                <ChargeRow
+                  disabled={paymentPending}
+                  item={item}
+                  key={item.chargeItemId}
+                  locale={locale}
+                  messages={messages}
+                  onSelect={() => selectCharge(item.chargeItemId)}
+                  selected={item.chargeItemId === selectedCharge?.chargeItemId}
+                  siblingCount={caseCountByCaseId.get(item.caseId) ?? 1}
+                />
+              ))
+            })()}
           </div>
         )}
         {queue.data === undefined || queue.data.items.length === 0 ? null : (
@@ -638,17 +645,32 @@ function paymentQueueStatus(payment: { outcome: 'success' | 'declined' | 'ambigu
   return ['awaiting-lis', 'awaiting-dispense'].includes(payment.status) ? 'paid' : 'pending'
 }
 
-function ChargeRow({ disabled, item, locale, messages, onSelect, selected }: {
+function ChargeRow({ disabled, item, locale, messages, onSelect, selected, siblingCount = 1 }: {
   disabled: boolean
   item: BillingQueueItem
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onSelect: () => void
   selected: boolean
+  siblingCount?: number | undefined
 }): React.JSX.Element {
+  const description = locale === 'zh-CN' ? item.descriptionZh : item.descriptionEn
+  const label = siblingCount > 1
+    ? `${messages.selectCharge} ${item.patient.name} ${description}`
+    : `${messages.selectCharge} ${item.patient.name}`
   return (
-    <Button disabled={disabled} data-agent-selection={item.chargeItemId} aria-label={`${messages.selectCharge} ${item.patient.name}`} className="h-auto min-h-16 w-full justify-between gap-3 px-3 py-2 text-left" onClick={onSelect} role="listitem" type="button" variant={selected ? 'secondary' : 'outline'}>
-      <span className="min-w-0"><span className="block truncate font-medium">{item.patient.name}</span><span className="block truncate text-xs text-muted-foreground">{locale === 'zh-CN' ? item.descriptionZh : item.descriptionEn}</span></span>
+    <Button disabled={disabled} data-agent-selection={item.chargeItemId} aria-label={label} className="h-auto min-h-16 w-full justify-between gap-3 px-3 py-2 text-left" onClick={onSelect} role="listitem" type="button" variant={selected ? 'secondary' : 'outline'}>
+      <span className="min-w-0">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate font-medium">{item.patient.name}</span>
+          {siblingCount > 1 ? (
+            <Badge className="shrink-0 px-1 py-0 text-[10px] tabular-nums" variant="outline">
+              {locale === 'zh-CN' ? `同诊 ${siblingCount} 项` : `${siblingCount} items`}
+            </Badge>
+          ) : null}
+        </span>
+        <span className="block truncate text-xs text-muted-foreground">{description}</span>
+      </span>
       <span className="shrink-0 font-semibold">{formatFen(item.amountFen, locale)}</span>
     </Button>
   )

@@ -1,6 +1,6 @@
 import type { PrevisitTaskPort } from '../../previsit/ports.ts'
 import { createHmac } from 'node:crypto'
-import type { ApiConflict, DiagnosisConfirmation, DiagnosisDraftEntry } from '@clinmesh/contracts/his'
+import type { ApiConflict, DiagnosisConfirmation, DiagnosisDraftEntry, EncounterCompletionItem } from '@clinmesh/contracts/his'
 import { referenceConceptSnapshotSchema } from '@clinmesh/contracts/reference-data'
 import type {
   ActorContext,
@@ -23,13 +23,17 @@ import type {
 import type { PharmacyPort } from '../../pharmacy/ports.ts'
 import {
   confirmedDiagnosisConditionSchema,
+  deriveOutpatientCaseStatusFromPrescriptions,
+  findUnresolvedReturnedPrescriptionIds,
   primaryDiagnosisState,
   consultationTurnDto,
   extractAllergyCodes,
   extractAllergyWarnings,
   extractPractitionerDisplayName,
   filterActiveMedicationAllergies,
+  outpatientCaseStatusSchema,
   type OutpatientCaseRow,
+  type OutpatientCaseStatus,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
 import type { OutpatientCaseRepository } from '../infra/outpatient-case-repository.ts'
@@ -139,8 +143,13 @@ export class OutpatientWorkflowContext {
         const extension = this.#medicationConclusionExtension?.evaluate(context, caseId)
         if (this.#hasPharmacy) {
           const status = this.#pharmacy.medicationCompletionStatus(context, caseId)
+          const hasActivePrescription = status.hasIssuedPrescription || extension?.hasActivePrescription === true
+          const hasNoMedicationConclusion = !hasActivePrescription
+            && (status.hasNoMedicationConclusion || extension?.hasNoMedicationConclusion === true)
           return {
             enforced: status.prescriptionConclusionSupported || extension?.recorded === true,
+            hasActivePrescription,
+            hasNoMedicationConclusion,
             hasPendingDraft: status.hasDraft || extension?.hasPendingDraft === true,
             recorded: status.hasIssuedPrescription
               || status.hasNoMedicationConclusion
@@ -153,6 +162,8 @@ export class OutpatientWorkflowContext {
         if (extension !== undefined) {
           return {
             enforced: extension.enforceWhenPharmacyDisabled ?? true,
+            hasActivePrescription: extension.hasActivePrescription === true,
+            hasNoMedicationConclusion: extension.hasNoMedicationConclusion === true,
             hasPendingDraft: extension.hasPendingDraft ?? false,
             recorded: extension.recorded,
             source: extension.source ?? 'external-approved-order',
@@ -160,6 +171,8 @@ export class OutpatientWorkflowContext {
         }
         return {
           enforced: false,
+          hasActivePrescription: false,
+          hasNoMedicationConclusion: false,
           hasPendingDraft: false,
           recorded: true,
           source: 'pharmacy-disabled',
@@ -461,8 +474,13 @@ export class OutpatientWorkflowContext {
       const isEffectivelyFinished = encounter?.status === 'completed'
         && !['awaiting-medication-payment', 'awaiting-dispense'].includes(candidate.status)
         && (!this.#hasPharmacy || (
-          this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
-          && !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
+          !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
+          && !this.hasUnresolvedReturnedPrescription(context, candidate.case_id)
+          && (
+            this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
+            || this.pharmacy.listCasePrescriptionStatuses(context, candidate.case_id)
+              .some(item => !item.withdrawn && (item.status === 'dispensed' || item.category === 'external'))
+          )
         ))
         && (!this.requiresLocalPayment || !this.billing.hasBillableNonRegistrationCharge(context, candidate.case_id))
       if (!isEffectivelyFinished) {
@@ -642,7 +660,11 @@ export class OutpatientWorkflowContext {
     return this.cases.findSubjectBinding(context, caseId)?.visit_type_id === 'visit-specialist-cad'
   }
 
-  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string, purpose: 'investigation' | 'medication'): void {
+  assertOutpatientOrderPrerequisites(
+    context: ActorContext,
+    caseId: string,
+    purpose: 'investigation' | 'prescription' | 'no-medication',
+  ): void {
     if (!this.consultations.hasConsultation(context, caseId)) return
     if (this.documents.findSignedDocumentRoot(context, caseId) === undefined) {
       throw new WorkflowError(
@@ -651,15 +673,23 @@ export class OutpatientWorkflowContext {
       )
     }
     const primary = primaryDiagnosisState(this.confirmedDiagnoses(context, caseId)?.entries)
-    if (primary === 'missing' || (purpose === 'medication' && primary !== 'confirmed')) {
+    if (primary === 'missing' || (purpose === 'prescription' && primary !== 'confirmed')) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。'
-          : primary === 'preliminary' ? '主诊断仍为初步' : '确认用药结论前须有已确认的主诊断。',
+        purpose === 'investigation'
+          ? '开立检查前须先记录一条未排除的主诊断。'
+          : purpose === 'no-medication'
+            ? '确认无需用药前须先记录一条未排除的主诊断。'
+            : primary === 'preliminary'
+              ? '主诊断仍为初步'
+              : '确认用药结论前须有已确认的主诊断。',
       )
     }
-    if (purpose === 'medication' && this.requiresSameVisitReview(context, caseId)
-      && !this.reportClosure.evaluate(context, caseId).allClosed) {
+    if (
+      (purpose === 'prescription' || purpose === 'no-medication')
+      && this.requiresSameVisitReview(context, caseId)
+      && !this.reportClosure.evaluate(context, caseId).allClosed
+    ) {
       throw new WorkflowError('WORKFLOW_CONFLICT', '本次就诊的必要报告尚未全部回报并确认已阅，请复核每份报告的最新版本。')
     }
   }
@@ -883,6 +913,103 @@ export class OutpatientWorkflowContext {
   }
 
   get reportClosureExtension() { return this.#reportClosureExtension }
+
+  hasUnresolvedReturnedPrescription(
+    context: ActorContext,
+    caseId: string,
+    precomputedExtensionItems?: readonly EncounterCompletionItem[],
+  ): boolean {
+    const extensionItems = precomputedExtensionItems
+      ?? this.#encounterCompletionExtension?.evaluateCompletionConditions(context, caseId)
+      ?? []
+    if (extensionItems.some(
+      item => item.code === 'medication-conclusion-recorded' && item.status === 'incomplete',
+    )) {
+      return true
+    }
+    if (!this.#hasPharmacy) return false
+    const snapshot = this.pharmacy.readReturnedPrescriptionResolutionSnapshot?.(context, caseId)
+    if (snapshot !== undefined) {
+      const resolveStatus = (prescriptionId: string) => {
+        if (this.#encounterCompletionExtension?.getPrescriptionReturnChangesetStatus !== undefined) {
+          return this.#encounterCompletionExtension.getPrescriptionReturnChangesetStatus(
+            context,
+            caseId,
+            prescriptionId,
+          )
+        }
+        return this.#encounterCompletionExtension?.isPrescriptionReturnResolvedByChangeset?.(
+          context,
+          caseId,
+          prescriptionId,
+        ) === true
+          ? 'resolved' as const
+          : 'untracked' as const
+      }
+      return findUnresolvedReturnedPrescriptionIds({
+        ...snapshot,
+        resolveChangesetStatus: resolveStatus,
+      }).length > 0
+    }
+    const latestReturnedId = this.pharmacy.findLatestUnresolvedReturnedPrescriptionId?.(context, caseId)
+    if (latestReturnedId === undefined) {
+      return this.pharmacy.findLatestUnresolvedReturnedPrescriptionId === undefined
+        && (this.pharmacy.hasUnresolvedReturnedPrescription?.(context, caseId) ?? false)
+    }
+    if (
+      this.#encounterCompletionExtension?.isPrescriptionReturnResolvedByChangeset?.(
+        context,
+        caseId,
+        latestReturnedId,
+      ) === true
+    ) {
+      return false
+    }
+    return true
+  }
+
+  reconcileCaseStatusAfterPrescriptionChange(
+    context: ActorContext,
+    caseId: string,
+    updatedAt: string,
+    options?: { readonly paidPrescriptionId?: string | null | undefined },
+  ): OutpatientCaseStatus | undefined {
+    const row = this.cases.findCaseById(context, caseId)
+    if (row === undefined) return undefined
+    const parsedStatus = outpatientCaseStatusSchema.safeParse(row.status)
+    if (!parsedStatus.success) return undefined
+    const encounter = this.fhir.read(context, 'Encounter', row.encounter_id)
+    const encounterStatus: 'in-progress' | 'completed' = encounter.status === 'completed' ? 'completed' : 'in-progress'
+    const hasConsultation = this.consultations.hasConsultation(context, caseId)
+    const rawPrescriptions = this.#hasPharmacy
+      ? this.pharmacy.listCasePrescriptionStatuses(context, caseId)
+      : []
+    const prescriptions = rawPrescriptions.map(prescription => (
+      options?.paidPrescriptionId != null
+      && prescription.prescriptionId === options.paidPrescriptionId
+      && !prescription.withdrawn
+      && prescription.status === 'signed'
+        ? { category: prescription.category, status: 'paid' as const }
+        : { category: prescription.category, status: prescription.status }
+    ))
+    const nextStatus = deriveOutpatientCaseStatusFromPrescriptions({
+      currentStatus: parsedStatus.data,
+      encounterStatus,
+      hasConsultation,
+      requiresLocalPayment: this.requiresLocalPayment,
+      hasNoMedicationConclusion: this.#hasPharmacy && this.pharmacy.hasNoMedicationConclusion(context, caseId),
+      hasUnresolvedReturnedPrescription: this.hasUnresolvedReturnedPrescription(context, caseId),
+      prescriptions,
+    })
+    if (nextStatus !== parsedStatus.data) {
+      this.cases.updateCaseStatus(context, {
+        caseId,
+        status: nextStatus,
+        updatedAt,
+      })
+    }
+    return nextStatus
+  }
 
   completeScenarioIfReady(
     context: ActorContext,
