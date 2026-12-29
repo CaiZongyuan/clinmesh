@@ -121,10 +121,10 @@ export function usePauseAmbientTrigger(caseId: string) {
 export function useRetryAmbientTrigger(caseId: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: () => apiMutation(
+    mutationFn: (turnId: string | undefined) => apiMutation(
       `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/ambient-trigger/retry`,
       ambientTriggerActionResponseSchema,
-      {},
+      turnId === undefined ? {} : { turnId },
       { idempotencyKey: crypto.randomUUID() },
     ),
     onSuccess: data => {

@@ -612,7 +612,7 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
     const deferredData: EncounterReviewResponse = {
       ...base,
       activeTriggerStatus: 'deferred',
-      turnProgress: { completed: 1, total: 2, pending: 0, failed: 1, failedTurnIndices: [2] },
+      turnProgress: { completed: 1, total: 2, pending: 0, failed: 1, failedTurnIndices: [2], failedTurnIds: ['turn-p2'] },
       agentWorkLog: [{
         ...base.agentWorkLog[0]!,
         status: 'deferred',
@@ -622,7 +622,12 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
         errorMessage: undefined,
       }],
     }
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json(deferredData)))
+    const retryBodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/ambient-trigger/retry')) return Response.json(deferredData)
+      retryBodies.push(JSON.parse(String(init?.body)))
+      return Response.json({ caseId: base.caseId, paused: false })
+    }))
     function Probe() {
       const ambient = useAmbientRecordControls(base.caseId, { enabled: true, zh: true })
       return (
@@ -638,6 +643,10 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
     await user.click(screen.getByLabelText('已暂缓写入'))
     expect(screen.getByText('已提取 1/2 轮问诊信息，第 2 轮超时，原始问答已保存')).toBeTruthy()
     expect(screen.queryByText('已整理 0 个字段')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '重试第 2 轮' }))
+    await waitFor(() => expect(retryBodies).toEqual([{ turnId: 'turn-p2' }]))
+    await user.click(retryBtn)
+    await waitFor(() => expect(retryBodies).toEqual([{ turnId: 'turn-p2' }, {}]))
 
     // 查询异常与整理异常明确区分，且不误报字段数
     cleanup()
@@ -670,6 +679,7 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
         <div>
           <div data-testid="src-1">{ambient.fieldSource('historyOfPresentIllness', '现病史', 'draft-1')}</div>
           <div data-testid="src-2">{ambient.fieldSource('historyOfPresentIllness', '现病史', 'draft-2')}</div>
+          <div data-testid="src-missing">{ambient.fieldSource('historyOfPresentIllness', '现病史', 'draft-3')}</div>
         </div>
       )
     }
@@ -678,6 +688,8 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
       expect(screen.getByTestId('src-1').textContent).toBe('第一条原话')
       expect(screen.getByTestId('src-2').textContent).toBe('第二条原话')
     })
+    // 找不到对应草稿时不借用同字段其他草稿的原话
+    expect(screen.getByTestId('src-missing').textContent).toBe('')
   })
 
   it('A8 诊疗回顾渲染月经史与孕产史中文标签并展示候选结果与覆盖范围提示，且保持只读', async () => {

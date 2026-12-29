@@ -44,7 +44,8 @@ const REVISION_RACE_PATTERN = /EXPECTED_VERSION_CONFLICT|CHANGESET_REV_CONFLICT|
 
 const REPRODUCTIVE_HISTORY_CUE_PATTERN = /月经|经期|经量|痛经|绝经|闭经|末次月经|LMP|初潮|周期|孕\s*\d|产\s*\d|怀孕|妊娠|分娩|流产|剖宫产|顺产|生育|绝育|G\d+P\d+/iu
 
-const DEPENDENT_CORRECTION_TURN_PATTERN = /说错|搞错|记错|更正|纠正|刚才|前面|上一|上面|不是我|其实是|应该是我|补充一下|刚才说|前面说/u
+// shortcut: 按关键词识别更正与指代，漏掉的说法会在前序缺口未补齐时按独立回答先行提取；需要更高召回时改由抽取模型标注依赖关系。
+const DEPENDENT_CORRECTION_TURN_PATTERN = /错了|说错|搞错|记错|更正|纠正|改成|刚才|前面|上一|上面|不是我|其实是|应该是|补充一下|不对(?![劲称])|不是[^。！？!?]*[，,、；;\s](?:而)?是/u
 
 function safeText(value: unknown, fallback: string, max: number): string {
   if (typeof value !== 'string') return fallback

@@ -153,7 +153,7 @@ const encounterReviewMetadata: HisOperationCliMetadata[] = [
     mode: 'command',
     risk: 'write',
     requirements: { expectedVersions: false, idempotency: 'none' },
-    summary: '手动重试当前门诊病例的后台病历整理任务',
+    summary: '手动重试当前门诊病例的后台病历整理任务，可用 turnId 只补跑一轮失败的问答',
     version: 1,
   },
   {

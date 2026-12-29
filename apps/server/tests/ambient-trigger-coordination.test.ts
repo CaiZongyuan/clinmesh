@@ -1,0 +1,306 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { ChatCompletionsError } from '../src/infrastructure/ai/openai-chat-completions.ts'
+import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
+import {
+  AmbientTriggerService,
+  type AmbientTriggerServiceOptions,
+} from '../src/modules/agent-runtime/application/ambient-trigger-service.ts'
+import { isDependentOrCorrectionTurn, type ConsultationFactsCollectionResult } from '../src/modules/agent-runtime/domain/ambient-reliability.ts'
+import { AmbientRunRepository } from '../src/modules/agent-runtime/infra/ambient-run-repository.ts'
+
+const SCOPE = { workspaceId: 'ws', epoch: 'ep' }
+const CASE_ID = 'case-1'
+const KEY = `ws::ep::${CASE_ID}`
+const doctor = {
+  actorId: 'doc-1', actorKind: 'human' as const, ...SCOPE,
+  scenarioRunId: 'sr', roleCode: 'outpatient-doctor', practitionerId: 'pr-1', practitionerRoleId: 'role-1',
+}
+
+type CollectOptions = NonNullable<Parameters<AmbientTriggerServiceOptions['collectFacts']>[4]>
+type JsonProvider = NonNullable<AmbientTriggerServiceOptions['modelExecution']['rawChatCompletions']>
+type CompleteJsonInput = Parameters<JsonProvider['completeJson']>[0]
+
+function factResult(patch: Partial<ConsultationFactsCollectionResult> = {}): ConsultationFactsCollectionResult {
+  return {
+    totalTurns: 1, completedTurns: 1, pendingTurns: 0, failedTurns: 0,
+    failedTurnIndices: [], extractedTurnIds: ['t-1'], failedInThisRun: [], telemetry: [], latestFactVersion: 1,
+    turnProgress: { completed: 1, total: 1, pending: 0, failed: 0 },
+    ...patch,
+  }
+}
+
+const failedTurn = factResult({
+  completedTurns: 0, failedTurns: 1, failedTurnIndices: [1], extractedTurnIds: [],
+  failedInThisRun: [{ turnId: 't-1', turnIndex: 1, code: 'AI_TIMEOUT', summary: '模型响应超时' }],
+  turnProgress: { completed: 0, total: 1, pending: 0, failed: 1, failedTurnIndices: [1] },
+})
+
+describe('后台病历整理调度与分批起草', () => {
+  const cleanups: Array<() => void> = []
+  afterEach(() => { while (cleanups.length > 0) cleanups.pop()?.() })
+
+  function harness() {
+    const db = openClinMeshDatabase({ databasePath: ':memory:', busyTimeoutMs: 5000 })
+    cleanups.push(() => db.close())
+    applyMigrations(db)
+    const runs = new AmbientRunRepository(db)
+    const state = {
+      caseStatus: 'in-progress',
+      factVersion: 1,
+      hasDraftOrder: false,
+      speechCount: 0,
+      model: 'gpt-5-mini',
+      aiTimeoutMs: undefined as number | undefined,
+    }
+    const passes: Array<{ manual: boolean; targetTurnId: string | undefined }> = []
+    const drafts: CompleteJsonInput[] = []
+    const proposed: string[][] = []
+    const hooks: {
+      collect: (pass: number, signal: AbortSignal) => Promise<ConsultationFactsCollectionResult> | ConsultationFactsCollectionResult
+      draft: (call: number, input: CompleteJsonInput) => Promise<unknown> | unknown
+    } = {
+      collect: () => factResult(),
+      draft: () => ({ summaryZh: '核对完毕', proposals: [] }),
+    }
+    const service = new AmbientTriggerService({
+      runs,
+      readVisitFacts: () => ({
+        version: state.factVersion, clues: [],
+        facts: [{
+          factId: '00000000-0000-4000-8000-000000000001', version: 1, subject: 'self',
+          concept: 'symptom.chest-discomfort', status: 'present', q: {}, time: null, revisions: [],
+          sources: [{ kind: 'patient', sessionId: CASE_ID, turn: 1, quote: '活动后胸闷' }],
+        }],
+      }),
+      executeAmbientTurn: async input => input.invoke(),
+      collectFacts: async (_actor, _caseId, _detail, signal, options?: CollectOptions) => {
+        passes.push({ manual: options?.isManualRetry === true, targetTurnId: options?.targetTurnId })
+        return hooks.collect(passes.length, signal)
+      },
+      modelExecution: {
+        consultationModel: 'bound-in-test',
+        get aiTimeoutMs() { return state.aiTimeoutMs },
+        bindModel: async () => state.model,
+        hasPendingModelTaskStep: () => false,
+        hasPendingModelReplyWait: () => false,
+        deferOnError: () => undefined,
+        createMeteringUnavailableError: () => new Error('MODEL_METERING_UNAVAILABLE'),
+        isOutcomeUnknown: () => false,
+        usageControlFailure: () => undefined,
+        rawChatCompletions: {
+          supportsUsageAccounting: true,
+          async completeJson(input: CompleteJsonInput) {
+            drafts.push(input)
+            return { model: input.model, content: JSON.stringify(await hooks.draft(drafts.length, input)) }
+          },
+        },
+      } as never,
+      resolveOutpatient: () => ({
+        doctorCaseDetail: () => ({
+          caseId: CASE_ID, status: state.caseStatus,
+          patient: { id: 'pat-1', name: '合成', gender: 'female', birthDate: '1990-01-01' },
+          encounter: { id: 'enc-1', status: state.caseStatus === 'completed' ? 'completed' : 'in-progress', versionId: '1' },
+          consultation: { version: 1, turns: [] },
+        }),
+      } as never),
+      resolveClinicalProposal: () => ({
+        readChangeset: () => ({
+          subjectKind: 'outpatient', subjectId: CASE_ID,
+          changeset: state.hasDraftOrder
+            ? {
+                rev: 1, lastPreviewRev: null, lastPreviewAt: null,
+                groups: [{
+                  groupKind: 'diagnosis-set', status: 'draft', agentDrafts: [],
+                  payload: { items: [{ code: 'I20.9', display: '心绞痛' }] },
+                }],
+              }
+            : null,
+        }),
+        propose: ({ body }: { body: { proposals: Array<{ entries: Array<{ fieldPath: string }> }> } }) => {
+          const agentDrafts = body.proposals[0]!.entries.map((entry, index) => ({ draftId: `d-${index}`, fieldPath: entry.fieldPath }))
+          proposed.push(agentDrafts.map(item => item.fieldPath))
+          return {
+            data: {
+              appliedDraftIds: agentDrafts.map(item => item.draftId),
+              precheckByGroup: {},
+              changeset: { groups: [{ groupKind: 'clinical-note', status: 'draft', agentDrafts }] },
+            },
+          }
+        },
+      } as never),
+      resolveClinicalEvidence: () => undefined,
+      resolveCds: () => undefined,
+      resolveVoice: () => ({
+        readAmbientScribe: () => ({
+          session: null,
+          segments: Array.from({ length: state.speechCount }, (_, seq) => ({
+            sessionId: 'amb-1', seq, streamId: 's1', finalized: true, examLane: false,
+            speaker: 'patient', text: `第 ${seq + 1} 段听写原话`, timing: { status: 'unknown' },
+          })),
+        }),
+      } as never),
+    })
+    const idle = () => service.waitForIdle(SCOPE, CASE_ID)
+    return { service, runs, state, passes, drafts, proposed, hooks, idle, latest: () => runs.list(KEY)[0]! }
+  }
+
+  const speechProposal = (value: string, sourceQuote: string) => ({
+    summaryZh: '已整理',
+    proposals: [{ field: 'presentIllness', value, rationale: '患者自述', sourceQuote, sourceKind: 'consultation' }],
+  })
+
+  it('提取期间连续到达 5 条回答时逐条收集，最后一条也不丢', async () => {
+    const h = harness()
+    h.hooks.collect = pass => {
+      if (pass <= 5) h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+      return factResult()
+    }
+    h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+    await h.idle()
+    expect(h.passes).toHaveLength(6)
+    expect(h.drafts).toHaveLength(1)
+  })
+
+  it('合并等待期间病例完诊时运行写入终态，不残留 running', async () => {
+    const h = harness()
+    h.hooks.collect = () => {
+      h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+      h.state.caseStatus = 'completed'
+      return factResult()
+    }
+    h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+    await h.idle()
+    expect(h.latest()).toMatchObject({ status: 'completed', stage: 'done', outcome: 'no-changes', canRetry: false })
+    expect(h.drafts).toHaveLength(0)
+  })
+
+  it('自动整理期间点击的单轮重试不被后到事件覆盖，且只有该次收集按手动执行', async () => {
+    const h = harness()
+    h.state.hasDraftOrder = true
+    h.hooks.collect = pass => {
+      if (pass === 1) h.service.retry(doctor, CASE_ID, { turnId: 't-1' })
+      if (pass === 2) {
+        h.service.retry(doctor, CASE_ID, { turnId: 't-2' })
+        h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+      }
+      if (pass === 3) h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+      return factResult()
+    }
+    h.hooks.draft = () => speechProposal('活动后胸闷。', '活动后胸闷')
+    h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+    await h.idle()
+    expect(h.passes).toEqual([
+      { manual: false, targetTurnId: undefined },
+      { manual: true, targetTurnId: 't-1' },
+      { manual: true, targetTurnId: undefined },
+      { manual: false, targetTurnId: undefined },
+    ])
+    // 医生明确要求重试，未签医嘱草稿不再拦截本次写入。
+    expect(h.latest().status).toBe('needs-review')
+  })
+
+  it('起草中的报告整理被新回答替代后，回答提取失败也不丢报告起草', async () => {
+    const h = harness()
+    h.hooks.collect = pass => (pass === 1 ? factResult() : failedTurn)
+    h.hooks.draft = call => {
+      if (call === 1) {
+        h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+        throw new ChatCompletionsError('AI_TIMEOUT', 'cancelled', { cancelled: true, abortReason: 'superseded' })
+      }
+      return { summaryZh: '核对完毕', proposals: [] }
+    }
+    h.service.schedule(doctor, CASE_ID, 'report-published')
+    await h.idle()
+    expect(h.drafts).toHaveLength(2)
+    expect(h.latest().status).toBe('completed')
+  })
+
+  it('起草期间点击单轮重试只重试该轮，不扩大为全部失败轮次', async () => {
+    const h = harness()
+    h.hooks.draft = call => {
+      if (call === 1) {
+        h.service.retry(doctor, CASE_ID, { turnId: 't-2' })
+        throw new ChatCompletionsError('AI_TIMEOUT', 'cancelled', { cancelled: true, abortReason: 'superseded' })
+      }
+      return { summaryZh: '核对完毕', proposals: [] }
+    }
+    h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+    await h.idle()
+    expect(h.passes.at(-1)).toEqual({ manual: true, targetTurnId: 't-2' })
+  })
+
+  it('提取中暂停后恢复会补跑被打断的整理，并保留手动意图', async () => {
+    for (const manual of [false, true]) {
+      const h = harness()
+      h.hooks.collect = (pass, signal) => pass > 1 ? factResult() : new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new ChatCompletionsError('AI_TIMEOUT', 'paused', { cancelled: true, abortReason: 'paused' })))
+      })
+      if (manual) h.service.retry(doctor, CASE_ID)
+      else h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+      await Promise.resolve()
+      h.service.setPaused(doctor, CASE_ID, true)
+      await h.idle()
+      expect(h.passes).toHaveLength(1)
+      h.service.setPaused(doctor, CASE_ID, false)
+      await h.idle()
+      expect(h.passes.map(item => item.manual)).toEqual([manual, manual])
+      expect(h.drafts).toHaveLength(1)
+    }
+  })
+
+  it('本轮提取失败时，已提取但尚未起草的事实仍进入草稿；没有新事实则直接失败', async () => {
+    const h = harness()
+    h.hooks.collect = () => failedTurn
+    h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+    await h.idle()
+    expect(h.drafts).toHaveLength(1)
+    expect(h.latest()).toMatchObject({ status: 'completed', inputFactVersion: 1, turnProgress: { failed: 1 } })
+
+    h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+    await h.idle()
+    expect(h.drafts).toHaveLength(1)
+    expect(h.latest()).toMatchObject({ status: 'failed', errorCode: 'AI_TIMEOUT' })
+  })
+
+  it('识别常见口语更正，独立陈述不误判', () => {
+    for (const text of [
+      '不是三天，是三周。', '不对，是三天前开始的。', '错了，是左边。', '应该是上个月开始的。', '改成五年吧。', '说错了，是三周。',
+    ]) expect(isDependentOrCorrectionTurn(text), text).toBe(true)
+    for (const text of ['我有高血压十年了。', '没有不舒服，晚上睡得还可以。', '不是很疼。', '有点不对劲，胸口发紧。']) {
+      expect(isDependentOrCorrectionTurn(text), text).toBe(false)
+    }
+  })
+
+  it('后续批次超时保留已完成批次的草稿，并披露未覆盖范围', async () => {
+    const h = harness()
+    h.state.speechCount = 45
+    h.hooks.draft = call => {
+      if (call === 2) throw new ChatCompletionsError('AI_TIMEOUT', 'timeout', { abortReason: 'timeout' })
+      return speechProposal('患者自述。', '第 45 段听写原话')
+    }
+    h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+    await h.idle()
+    expect(h.drafts).toHaveLength(2)
+    expect(h.proposed).toEqual([['clinicalNote.presentIllness']])
+    expect(h.latest()).toMatchObject({
+      status: 'needs-review',
+      coverage: { batchesRun: 1, speechSegmentsIncluded: 20, totalSpeechSegments: 45, truncated: true },
+    })
+    expect(h.latest().summary).toContain('第 2/3 批')
+  })
+
+  it('每个批次使用独立时限，前一批耗时不挤占后一批', async () => {
+    const h = harness()
+    h.state.speechCount = 45
+    h.state.aiTimeoutMs = 400
+    h.hooks.draft = async (_call, input) => {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      input.signal?.throwIfAborted()
+      return { summaryZh: '核对完毕', proposals: [] }
+    }
+    h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+    await h.idle()
+    expect(h.drafts).toHaveLength(3)
+    expect(h.latest()).toMatchObject({ status: 'completed', coverage: { batchesRun: 3 } })
+  })
+})

@@ -92,11 +92,33 @@ export function classifyAbortReason(reason: unknown): JsonCompletionAbortReason 
   return undefined
 }
 
+/** GLM 4.5 起默认开启深度思考，用 `thinking` 字段而非 `reasoning_effort` 关闭。 */
+export const GLM_THINKING_MODEL_PATTERN = /(?:^|\/)(?:zhipu\/)?glm-(?:4\.[5-9]|5)/iu
+
 export function resolveSuppressedReasoningEffort(model: string): 'none' | 'minimal' | 'low' | undefined {
+  if (GLM_THINKING_MODEL_PATTERN.test(model)) return 'none'
   if (/^(?:openai\/)?gpt-5(?:[-._:]|$)/i.test(model)) return 'minimal'
   if (/^(?:openai\/)?(?:o1|o3|o4)(?:[-._:]|$)/i.test(model)) return 'low'
   if (/^(?:google\/)?gemini-2\.5-/i.test(model)) return 'none'
   return undefined
+}
+
+/** 后台短任务的调用预算：只有能确认抑制推理的模型才收紧时限和输出上限，否则推理会耗尽小预算。 */
+export function boundedCompletionBudget(
+  model: string,
+  aiTimeoutMs: number | undefined,
+  limits: { readonly timeoutMs: number; readonly perAttemptTimeoutMs: number; readonly maxOutputTokens: number },
+): Pick<JsonChatCompletionInput, 'maxOutputTokens' | 'perAttemptTimeoutMs' | 'reasoningEffort'> & { timeoutMs: number } {
+  const availableMs = aiTimeoutMs ?? 60_000
+  const reasoningEffort = resolveSuppressedReasoningEffort(model)
+  if (reasoningEffort === undefined) return { timeoutMs: availableMs }
+  const timeoutMs = Math.min(availableMs, limits.timeoutMs)
+  return {
+    timeoutMs,
+    perAttemptTimeoutMs: Math.min(timeoutMs, limits.perAttemptTimeoutMs),
+    maxOutputTokens: limits.maxOutputTokens,
+    reasoningEffort,
+  }
 }
 
 function usesMaxCompletionTokens(model: string): boolean {
@@ -309,8 +331,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
   readonly #endpoint: URL
   readonly #fetch: CompletionFetch
   readonly #rejectedSchemas = new Set<string>()
-  readonly #rejectedReasoningModels = new Set<string>()
-  readonly #rejectedMaxCompletionTokensModels = new Set<string>()
+  readonly #rejectedBudgetModels = new Set<string>()
   readonly #maxRequestBytes: number
   readonly #maxResponseBytes: number
   readonly #timeoutMs: number
@@ -370,20 +391,16 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       if (set.size > 256) set.delete(set.values().next().value!)
     }
 
-    const buildCommonBody = () => {
-      const requestedEffort = input.reasoningEffort
-      const isSuppressionRequest = requestedEffort === 'none' || requestedEffort === 'minimal' || requestedEffort === 'low'
-      const modelAllowsReasoning = isSuppressionRequest
-        ? resolveSuppressedReasoningEffort(input.model) !== undefined && !this.#rejectedReasoningModels.has(input.model)
-        : requestedEffort !== undefined && !this.#rejectedReasoningModels.has(input.model)
-      const effectiveReasoningEffort = modelAllowsReasoning ? requestedEffort : undefined
-      const preferMaxCompletionTokens = usesMaxCompletionTokens(input.model)
-        && !this.#rejectedMaxCompletionTokensModels.has(input.model)
-      const tokenLimitField = input.maxOutputTokens === undefined
-        ? {}
-        : preferMaxCompletionTokens
-          ? { max_completion_tokens: input.maxOutputTokens }
-          : { max_tokens: input.maxOutputTokens }
+    const buildCommonBody = (dropBudgetParams = this.#rejectedBudgetModels.has(input.model)) => {
+      const effort = input.reasoningEffort
+      const isSuppression = effort === 'none' || effort === 'minimal' || effort === 'low'
+      const supportsEffort = effort !== undefined
+        && (!isSuppression || resolveSuppressedReasoningEffort(input.model) !== undefined)
+      const sendsEffort = supportsEffort && !(isSuppression && dropBudgetParams)
+      const usesThinkingSwitch = isSuppression && GLM_THINKING_MODEL_PATTERN.test(input.model)
+      // 推理未能抑制时，小输出上限和单次时限会截断仍在推理的回答，三者一起放开。
+      const maxOutputTokens = dropBudgetParams ? undefined : input.maxOutputTokens
+      const sendsMaxCompletionTokens = maxOutputTokens !== undefined && usesMaxCompletionTokens(input.model)
       const systemContent = lastValidationFeedback
         ? `${input.systemPrompt}\n\n上次输出未通过结构化校验，请仅根据原话与规则修正以下问题后重新输出完整 JSON：${lastValidationFeedback}`
         : input.systemPrompt
@@ -394,14 +411,19 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
             content: JSON.stringify(input.userPayload),
           }],
           model: input.model,
-          ...tokenLimitField,
-          ...(effectiveReasoningEffort ? { reasoning_effort: effectiveReasoningEffort } : { temperature: 0 }),
+          ...(maxOutputTokens === undefined ? {}
+            : sendsMaxCompletionTokens ? { max_completion_tokens: maxOutputTokens } : { max_tokens: maxOutputTokens }),
+          ...(sendsEffort ? usesThinkingSwitch ? { thinking: { type: 'disabled' } } : { reasoning_effort: effort } : {}),
+          // 接受推理强度参数的模型不支持自定义 temperature，回退时也不补发。
+          ...(supportsEffort && !usesThinkingSwitch ? {} : { temperature: 0 }),
         },
-        effectiveReasoningEffort,
-        sentMaxCompletionTokens: input.maxOutputTokens !== undefined && preferMaxCompletionTokens,
-        sentSuppressionReasoning: isSuppressionRequest && effectiveReasoningEffort !== undefined,
+        effectiveReasoningEffort: sendsEffort ? effort : undefined,
+        maxOutputTokens,
+        perAttemptTimeoutMs: dropBudgetParams ? undefined : input.perAttemptTimeoutMs,
+        hasOptionalBudgetParams: (isSuppression && sendsEffort) || sendsMaxCompletionTokens,
       }
     }
+    type RequestMeta = ReturnType<typeof buildCommonBody>
 
     const outerTimeoutMs = input.timeoutMs ?? this.#timeoutMs
     const timeoutSignal = AbortSignal.timeout(outerTimeoutMs)
@@ -427,7 +449,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
     const responseContents = new WeakMap<Response, string>()
     const request = async (
       payload: unknown,
-      meta: { effectiveReasoningEffort?: string | undefined },
+      meta: RequestMeta,
     ): Promise<Response> => {
       invokeChatCompletionRequestControl(
         this.#assertEndpointAllowed === undefined
@@ -448,9 +470,9 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           'The AI request exceeds the configured size limit',
         )
       }
-      const attemptSignal = input.perAttemptTimeoutMs === undefined
+      const attemptSignal = meta.perAttemptTimeoutMs === undefined
         ? outerSignal
-        : AbortSignal.any([outerSignal, AbortSignal.timeout(input.perAttemptTimeoutMs)])
+        : AbortSignal.any([outerSignal, AbortSignal.timeout(meta.perAttemptTimeoutMs)])
       if (attemptSignal.aborted) {
         const abortDetails = resolveAbortDetails()
         throw new ChatCompletionsError(
@@ -460,11 +482,11 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         )
       }
       const attemptId = beginChatCompletionUsage(input, { provider: this.#endpoint.hostname, model: input.model,
-        outputLimit: input.maxOutputTokens ?? null,
+        outputLimit: meta.maxOutputTokens ?? null,
         ...(meta.effectiveReasoningEffort === undefined ? {} : { reasoningEffort: meta.effectiveReasoningEffort }),
         kind: attempts === 1 ? input.usageKind ?? 'initial' : 'format-repair',
         reservationBoundary: { adapter: 'openai-chat', version: 'openai-chat-v1', inputTokens: null,
-          outputTokens: input.maxOutputTokens ?? null, reason: input.maxOutputTokens === undefined ? 'output-limit-unbounded' : null } })
+          outputTokens: meta.maxOutputTokens ?? null, reason: meta.maxOutputTokens === undefined ? 'output-limit-unbounded' : null } })
       let settled = false
       try {
         const response = await this.#fetch(this.#endpoint, {
@@ -540,6 +562,19 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         )
       }
     }
+    const requestWithBudgetFallback = async (toPayload: (body: RequestMeta['body']) => unknown): Promise<Response> => {
+      const meta = buildCommonBody()
+      const first = await request(toPayload(meta.body), meta)
+      if (first.status !== 400 || !meta.hasOptionalBudgetParams) return first
+      // 推理前的参数拒绝不占用结构化输出次数。
+      attempts -= 1
+      console.warn(`[ai-chat-completions] model ${input.model} rejected a request with optional budget params (HTTP 400); retrying without them`)
+      const fallback = buildCommonBody(true)
+      const second = await request(toPayload(fallback.body), fallback)
+      // 只有去掉预算参数后确实成功，才能断定被拒的是它们而不是输出格式。
+      if (second.ok) rememberBounded(this.#rejectedBudgetModels, input.model)
+      return second
+    }
     let response: Response | undefined
     let validationError: unknown
     try {
@@ -600,7 +635,6 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       let parsed: z.infer<typeof providerResponseSchema> | undefined
       let content: string | undefined
       let contentPath: string | undefined
-      const initialMeta = buildCommonBody()
       const responseFormat = {
         type: 'json_schema' as const,
         json_schema: {
@@ -612,16 +646,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       // 同名结构升级后重新尝试严格输出。缓存不持有请求正文或完整 schema。
       const schemaKey = createHash('sha256').update(JSON.stringify([input.model, responseFormat])).digest('hex')
       if (!this.#rejectedSchemas.has(schemaKey)) {
-        let meta = initialMeta
-        response = await request({ ...meta.body, response_format: responseFormat }, meta)
-        if (response.status === 400 && (meta.sentSuppressionReasoning || meta.sentMaxCompletionTokens)) {
-          if (meta.sentSuppressionReasoning) rememberBounded(this.#rejectedReasoningModels, input.model)
-          if (meta.sentMaxCompletionTokens) rememberBounded(this.#rejectedMaxCompletionTokensModels, input.model)
-          attempts = Math.max(0, attempts - 1)
-          console.warn(`[ai-chat-completions] model ${input.model} rejected optional budget params with HTTP 400; retrying with compatible params`)
-          meta = buildCommonBody()
-          response = await request({ ...meta.body, response_format: responseFormat }, meta)
-        }
+        response = await requestWithBudgetFallback(body => ({ ...body, response_format: responseFormat }))
         if (response.status === 400) {
           rememberBounded(this.#rejectedSchemas, schemaKey)
           // Capability rejection (HTTP 400 before inference) does not consume a structured-output attempt.
@@ -635,9 +660,8 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         }
       }
       if (content === undefined) {
-        const meta = buildCommonBody()
-        response = await request({
-          ...meta.body,
+        response = await requestWithBudgetFallback(body => ({
+          ...body,
           tool_choice: { type: 'function', function: { name: input.schemaName } },
           tools: [{
             type: 'function',
@@ -647,7 +671,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
               parameters: input.jsonSchema,
             },
           }],
-        }, meta)
+        }))
         if (response.status === 400) {
           console.warn(`[ai-chat-completions] model ${input.model} rejected the required tool request with HTTP 400; falling back to prompt JSON`)
         } else {
@@ -657,10 +681,8 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         }
       }
       if (content === undefined) {
-        const meta = buildCommonBody()
-        const messages = meta.body.messages
-        response = await request({
-          ...meta.body,
+        response = await requestWithBudgetFallback(({ messages, ...body }) => ({
+          ...body,
           messages: [{
             role: 'system',
             content: [
@@ -669,7 +691,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
               JSON.stringify(input.jsonSchema),
             ].join('\n'),
           }, messages[1]!],
-        }, meta)
+        }))
         parsed = await parseResponse(response)
         contentPath = 'prompt request'
         content = structuredJsonContent(contentPath, parsed)

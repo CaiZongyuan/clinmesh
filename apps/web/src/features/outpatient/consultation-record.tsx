@@ -165,6 +165,23 @@ export function useAmbientRecordControls(caseId: string, options: {
                 {latestAmbient?.coverage?.note ? (
                   <p className="text-warning">{latestAmbient.coverage.note}</p>
                 ) : null}
+                {showRetry && turnProgress?.failedTurnIds?.length ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {turnProgress.failedTurnIds.map((turnId, position) => (
+                      <Button
+                        agentResponsibility
+                        disabled={retryMutation.isPending}
+                        key={turnId}
+                        onClick={() => retryMutation.mutate(turnId)}
+                        size="xs"
+                        type="button"
+                        variant="outline"
+                      >
+                        {zh ? `重试第 ${turnProgress.failedTurnIndices?.[position]} 轮` : `Retry turn ${turnProgress.failedTurnIndices?.[position]}`}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="flex items-center gap-1.5">
                   <Button type="button" variant="ghost" size="xs" onClick={() => useEncounterReviewStore.getState().openReview({ caseId, tab: 'record-changes' })}>
                     {zh ? '查看变化' : 'View changes'}
@@ -173,7 +190,7 @@ export function useAmbientRecordControls(caseId: string, options: {
                     <Button
                       agentResponsibility
                       disabled={retryMutation.isPending}
-                      onClick={() => retryMutation.mutate()}
+                      onClick={() => retryMutation.mutate(undefined)}
                       size="xs"
                       type="button"
                       variant="outline"
@@ -191,7 +208,7 @@ export function useAmbientRecordControls(caseId: string, options: {
               aria-label={zh ? '重试整理' : 'Retry'}
               data-testid="ambient-retry-btn"
               disabled={retryMutation.isPending}
-              onClick={() => retryMutation.mutate()}
+              onClick={() => retryMutation.mutate(undefined)}
               size="xs"
               title={summary}
               type="button"
@@ -227,9 +244,11 @@ export function useAmbientRecordControls(caseId: string, options: {
   function fieldSource(field: DocumentField, label: string, draftId?: string): ReactNode {
     if (!enabled) return null
     const noteField = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
-    const source = (draftId ? recordChanges.find(entry => entry.draftId === draftId) : undefined)
-      ?? recordChanges.find(entry => (entry.field === field || entry.field === noteField) && entry.status === 'pending-review')
-      ?? recordChanges.find(entry => entry.field === field || entry.field === noteField)
+    const fieldChanges = recordChanges.filter(entry => entry.field === field || entry.field === noteField)
+    // 指定了草稿就只认该草稿的来源，找不到时留空，避免把其他草稿的原话当成它的依据。
+    const source = draftId
+      ? recordChanges.find(entry => entry.draftId === draftId)
+      : fieldChanges.find(entry => entry.status === 'pending-review') ?? fieldChanges[0]
     const text = source?.sourceQuote ?? source?.rationale
     return text ? <span data-agent-hidden="" aria-label={label} className="text-xs text-muted-foreground">{text}</span> : null
   }

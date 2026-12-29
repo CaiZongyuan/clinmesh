@@ -6,6 +6,7 @@ import {
   ChatCompletionRequestControlError,
   ChatCompletionsError,
   OpenAIChatCompletionsClient,
+  boundedCompletionBudget,
   createAbortReason,
   resolveSuppressedReasoningEffort,
 } from '../src/infrastructure/ai/openai-chat-completions.ts'
@@ -613,8 +614,10 @@ describe('OpenAI-compatible Chat Completions client', () => {
       maxAttempts: 2,
     })).resolves.toMatchObject({ content: '{"chiefComplaint":"头晕"}' })
     expect(bodies[0]).toMatchObject({ max_completion_tokens: 512, reasoning_effort: 'minimal' })
-    expect(bodies[1]).toMatchObject({ max_tokens: 512 })
-    expect(bodies[1]).not.toHaveProperty('reasoning_effort')
+    // 推理未能抑制时不能再套用小输出上限，也不给 gpt-5 补发它不支持的 max_tokens 与 temperature。
+    for (const field of ['max_completion_tokens', 'max_tokens', 'reasoning_effort', 'temperature']) {
+      expect(bodies[1]).not.toHaveProperty(field)
+    }
 
     const genericBodies: Array<Record<string, unknown>> = []
     const genericClient = new OpenAIChatCompletionsClient({
@@ -697,6 +700,79 @@ describe('OpenAI-compatible Chat Completions client', () => {
     })
     expect(JSON.parse(res.content)).toEqual({ chiefComplaint: '头晕' })
     expect(schemaRejectedCalls).toBe(1)
-    expect(fetchCalls).toBe(3)
+    // 严格格式阶段两种参数组合都被拒，无法判定是哪一项；工具阶段重新试探后才确认预算参数不受支持。
+    expect(fetchCalls).toBe(4)
+  })
+
+  it('仅拒绝抑制推理或输出上限其中一项的端点也能回退，确认后不再重复试探', async () => {
+    for (const rejects of [
+      (body: Record<string, unknown>) => body.reasoning_effort === 'minimal' || 'max_tokens' in body,
+      (body: Record<string, unknown>) => 'max_completion_tokens' in body || 'temperature' in body,
+    ]) {
+      const bodies: Array<Record<string, unknown>> = []
+      const client = new OpenAIChatCompletionsClient({
+        apiKey: secret,
+        baseUrl: 'https://openrouter.example/api/v1',
+        fetch: async (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+          bodies.push(body)
+          return rejects(body)
+            ? new Response('{}', { status: 400 })
+            : Response.json({ choices: [{ message: { content: '{"chiefComplaint":"头晕"}' } }] })
+        },
+      })
+      const call = () => client.completeJson({
+        ...completionInput, model: 'gpt-5.6-luna', maxAttempts: 1, maxOutputTokens: 512, reasoningEffort: 'minimal',
+      })
+      await expect(call()).resolves.toMatchObject({ content: '{"chiefComplaint":"头晕"}' })
+      await expect(call()).resolves.toMatchObject({ content: '{"chiefComplaint":"头晕"}' })
+      expect(bodies).toHaveLength(3)
+      // 抑制失败的记录不影响其他用途明确请求的推理强度。
+      await client.completeJson({ ...completionInput, model: 'gpt-5.6-luna', reasoningEffort: 'medium' })
+      expect(bodies.at(-1)).toMatchObject({ reasoning_effort: 'medium' })
+    }
+  })
+
+  it('回退请求不再受为抑制推理设定的单次时限约束', async () => {
+    let calls = 0
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret,
+      baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => {
+        calls += 1
+        if (calls === 1) return new Response('{}', { status: 400 })
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 120)
+          init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal!.reason) }, { once: true })
+        })
+        return Response.json({ choices: [{ message: { content: '{"chiefComplaint":"头晕"}' } }] })
+      },
+    })
+    await expect(client.completeJson({
+      ...completionInput, model: 'gpt-5.6-luna', reasoningEffort: 'minimal',
+      maxOutputTokens: 512, timeoutMs: 5_000, perAttemptTimeoutMs: 40,
+    })).resolves.toMatchObject({ content: '{"chiefComplaint":"头晕"}' })
+  })
+
+  it('GLM 关闭深度思考；无法确认抑制推理的模型不套用小预算', async () => {
+    let body: Record<string, unknown> = {}
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret,
+      baseUrl: 'https://open.bigmodel.example/api/paas/v4',
+      fetch: async (_url, init) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        return Response.json({ choices: [{ message: { content: '{"chiefComplaint":"头晕"}' } }] })
+      },
+    })
+    const limits = { timeoutMs: 35_000, perAttemptTimeoutMs: 20_000, maxOutputTokens: 1_024 }
+    for (const model of ['glm-4.6', 'zhipu/glm-5', 'z-ai/glm-4.5-air']) {
+      const budget = boundedCompletionBudget(model, 60_000, limits)
+      expect(budget).toEqual({ ...limits, reasoningEffort: 'none' })
+      await client.completeJson({ ...completionInput, model, ...budget })
+      expect(body).toMatchObject({ thinking: { type: 'disabled' }, max_tokens: 1_024, temperature: 0 })
+      expect(body).not.toHaveProperty('reasoning_effort')
+    }
+    expect(boundedCompletionBudget('gpt-5.6-luna', 10_000, limits)).toMatchObject({ timeoutMs: 10_000, perAttemptTimeoutMs: 10_000 })
+    expect(boundedCompletionBudget('custom-local-model', undefined, limits)).toEqual({ timeoutMs: 60_000 })
   })
 })

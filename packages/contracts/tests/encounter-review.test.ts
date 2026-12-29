@@ -1,3 +1,4 @@
+import { getHisOperation } from '../src/his-operations-runtime.ts'
 import { describe, expect, it } from 'vitest'
 import {
   ambientModelOutputSchema,
@@ -101,6 +102,14 @@ describe('encounter-review contracts', () => {
     })
     expect(review.activeTriggerStatus).toBe('deferred')
     expect(review.turnProgress?.failedTurnIndices).toEqual([2])
+  })
+
+  it('CLI 与 Operation Catalog 的重试操作透传可选 turnId', () => {
+    const operation = getHisOperation('doctor.case.ambient-trigger.retry')
+    const encode = (input: unknown) => operation.http.encodeBody!(operation.input.parse(input))
+    expect(encode({ caseId: 'case-1' })).toEqual({})
+    expect(encode({ caseId: 'case-1', turnId: 'turn-2' })).toEqual({ turnId: 'turn-2' })
+    expect(operation.input.safeParse({ caseId: 'case-1', turnId: '' }).success).toBe(false)
   })
 
   it('rejects empty summary or empty toolCall summary', () => {

@@ -55,6 +55,8 @@ export const ambientTurnProgressSchema = z.strictObject({
   pending: z.int().nonnegative(),
   failed: z.int().nonnegative(),
   failedTurnIndices: z.array(z.int().positive()).max(64).optional(),
+  /** 与 `failedTurnIndices` 逐项对应，供单轮重试传入 `turnId`。 */
+  failedTurnIds: z.array(z.string().min(1).max(128)).max(64).optional(),
 })
 export type AmbientTurnProgress = z.infer<typeof ambientTurnProgressSchema>
 

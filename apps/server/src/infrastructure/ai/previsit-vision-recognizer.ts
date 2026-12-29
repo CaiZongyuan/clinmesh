@@ -18,6 +18,7 @@ import {
   mapPiUsageToModelTokenUsage,
   type PrevisitUsageRecorder,
 } from './previsit-multistep-model.ts'
+import { GLM_THINKING_MODEL_PATTERN } from './openai-chat-completions.ts'
 
 export interface CreatePrevisitVisionRecognizerDeps {
   readonly resolveTarget: (workspaceId: string) => PrevisitRuntimeLlmTarget | undefined
@@ -481,7 +482,7 @@ export function createPrevisitVisionRecognizer(
             maxRetries: 0,
             temperature: 0,
             cacheRetention: 'none',
-            ...(target.provider === 'openai-compatible' && /(?:^|\/)(?:zhipu\/)?glm-(?:4\.[5-9]|5)/iu.test(target.modelId)
+            ...(target.provider === 'openai-compatible' && GLM_THINKING_MODEL_PATTERN.test(target.modelId)
               ? {
                   onPayload: (payload: unknown) => (
                     isObjectRecord(payload)

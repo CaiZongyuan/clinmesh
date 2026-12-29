@@ -27,8 +27,8 @@ import {
 import { outpatientReportStatus, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 import type { AmbientView } from '@clinmesh/contracts/voice'
 import {
+  boundedCompletionBudget,
   createAbortReason,
-  resolveSuppressedReasoningEffort,
   type JsonCompletionValidationResult,
 } from '../../../infrastructure/ai/openai-chat-completions.ts'
 import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
@@ -132,27 +132,45 @@ const AMBIENT_SYSTEM_PROMPT = [
   '10) 返回严格符合 JSON Schema 的中文结构化对象（summaryZh 与 proposals）。',
 ].join('\n')
 
-const BACKGROUND_DRAFT_TIMEOUT_MS = 40_000
-const BACKGROUND_DRAFT_PER_ATTEMPT_TIMEOUT_MS = 25_000
-const BACKGROUND_DRAFT_MAX_OUTPUT_TOKENS = 1_536
+const BACKGROUND_DRAFT_LIMITS = { timeoutMs: 40_000, perAttemptTimeoutMs: 25_000, maxOutputTokens: 1_536 }
 const SPEECH_BATCH_SIZE = 20
 const EXTERNAL_FACT_BATCH_SIZE = 12
 const MAX_DRAFT_BATCHES = 3
-const MAX_COALESCE_PASSES = 3
-
 const MAX_PROPOSALS_PER_BATCH = 12
 
-interface PendingTrigger {
+interface TriggerIntent {
   readonly triggerKind: AmbientTriggerKind
+  /** 医生明确要求重试；与临床事件类型分开保存，合并后两者都不丢。 */
+  readonly manual: boolean
+  readonly targetTurnId: string | undefined
+}
+
+interface PendingTrigger extends TriggerIntent {
   readonly doctorActor: ActorContext
   readonly force: boolean
-  readonly targetTurnId?: string | undefined
+}
+
+/** 合并后保留影响面更大的事件：报告、外院资料等独立依据不受单轮问诊提取失败阻塞。 */
+function mergeTriggerKind(earlier: AmbientTriggerKind, later: AmbientTriggerKind): AmbientTriggerKind {
+  const rank = (kind: AmbientTriggerKind) => ['encounter-start', 'manual-retry', 'consultation-answer'].indexOf(kind)
+  if (rank(later) === -1) return later
+  if (rank(earlier) === -1) return earlier
+  return rank(later) >= rank(earlier) ? later : earlier
+}
+
+function mergeIntent(earlier: TriggerIntent, later: TriggerIntent): TriggerIntent {
+  return {
+    triggerKind: mergeTriggerKind(earlier.triggerKind, later.triggerKind),
+    manual: earlier.manual || later.manual,
+    targetTurnId: earlier.targetTurnId === later.targetTurnId ? later.targetTurnId : undefined,
+  }
 }
 
 interface ActiveRunState {
   readonly generation: number
   readonly runId: string
-  readonly triggerKind: AmbientTriggerKind
+  /** 本次运行已覆盖的触发意图；吸收等待中的触发时更新。 */
+  intent: TriggerIntent
   stage: AmbientTriggerRunStage
   readonly draftAbort: AbortController
   readonly hardAbort: AbortController
@@ -422,12 +440,14 @@ function buildCaseTurnProgress(
   let failed = 0
   let pending = 0
   const failedTurnIndices: number[] = []
+  const failedTurnIds: string[] = []
   for (const [offset, turn] of eligible.entries()) {
     const state = byId.get(turn.id)
     if (state?.status === 'completed') completed += 1
     else if (state?.status === 'failed') {
       failed += 1
       failedTurnIndices.push(offset + 1)
+      failedTurnIds.push(turn.id)
     } else {
       pending += 1
     }
@@ -437,7 +457,7 @@ function buildCaseTurnProgress(
     total: eligible.length,
     pending,
     failed,
-    ...(failedTurnIndices.length > 0 ? { failedTurnIndices } : {}),
+    ...(failedTurnIndices.length > 0 ? { failedTurnIndices, failedTurnIds } : {}),
   }
 }
 
@@ -592,12 +612,15 @@ export class AmbientTriggerService {
     const prior = this.#options.runs.readCaseState(scope, caseId)
 
     if (paused) {
+      const coordinator = this.#coordinators.get(key)
+      // 被暂停打断或仍在等待的触发按“暂停期间到达的事件”登记，恢复后补跑。
+      const interrupted = [coordinator?.active?.intent, coordinator?.pending]
+        .flatMap(intent => intent ? [intent.triggerKind, ...(intent.manual ? ['manual-retry' as const] : [])] : [])
       this.#options.runs.writeCaseState(scope, caseId, {
         paused: true,
-        pausedDirty: prior.pausedDirty,
-        pausedTriggerKinds: prior.pausedTriggerKinds,
+        pausedDirty: prior.pausedDirty || interrupted.length > 0,
+        pausedTriggerKinds: [...new Set([...prior.pausedTriggerKinds, ...interrupted])].slice(-16),
       }, this.#nowIso(actor))
-      const coordinator = this.#coordinators.get(key)
       if (coordinator) {
         coordinator.pending = undefined
         const active = coordinator.active
@@ -630,8 +653,8 @@ export class AmbientTriggerService {
     // 仅在暂停期间确实到达过临床事件时才补跑；若仅发生过空病例的 encounter-start，不产生无源模型调用。
     const hasNonStartEvent = prior.pausedTriggerKinds.some(kind => kind !== 'encounter-start')
     if (prior.pausedDirty && (hasNonStartEvent || this.#hasOrganizableSources(actor, caseId))) {
-      const backfillKind = prior.pausedTriggerKinds.findLast(kind => kind !== 'encounter-start') ?? 'encounter-start'
-      const run = this.schedule(actor, caseId, backfillKind)
+      const backfillKind = prior.pausedTriggerKinds.reduce(mergeTriggerKind, 'encounter-start')
+      const run = this.schedule(actor, caseId, backfillKind, { manual: prior.pausedTriggerKinds.includes('manual-retry') })
       return { caseId, paused: false, ...(run ? { run } : {}) }
     }
     return { caseId, paused: false }
@@ -696,7 +719,7 @@ export class AmbientTriggerService {
     actor: ActorContext,
     caseId: string,
     triggerKind: AmbientTriggerKind,
-    options: { readonly force?: boolean; readonly turnId?: string } = {},
+    options: { readonly force?: boolean; readonly manual?: boolean; readonly turnId?: string } = {},
   ): AmbientTriggerRun | undefined {
     const scope = { workspaceId: actor.workspaceId, epoch: actor.epoch }
     const key = caseKey(scope, caseId)
@@ -716,25 +739,35 @@ export class AmbientTriggerService {
       return undefined
     }
 
+    const trigger: PendingTrigger = {
+      triggerKind,
+      manual: options.manual === true || triggerKind === 'manual-retry',
+      targetTurnId: options.turnId,
+      doctorActor,
+      force: Boolean(options.force),
+    }
     const coordinator = this.#getCoordinator(key)
     const active = coordinator.active
     if (active) {
       // 重复点击手动重试且期间无新临床事件时复用当前运行，不触发重复模型请求。
       if (
         triggerKind === 'manual-retry'
-        && active.triggerKind === 'manual-retry'
-        && !options.turnId
+        && active.intent.manual
+        && active.intent.targetTurnId === options.turnId
+        && !active.hardAbort.signal.aborted
+        && !active.draftAbort.signal.aborted
         && !coordinator.pending
       ) {
         return this.#options.runs.list(key).find(item => item.runId === active.runId)
       }
-      coordinator.pending = {
-        triggerKind,
-        doctorActor,
-        force: Boolean(options.force),
-        ...(options.turnId ? { targetTurnId: options.turnId } : {}),
-      }
-      if (active.stage === 'drafting') {
+      const queued = coordinator.pending
+      coordinator.pending = queued
+        ? { ...trigger, ...mergeIntent(queued, trigger), force: queued.force || trigger.force }
+        : trigger
+      if (active.stage === 'drafting' && !active.draftAbort.signal.aborted) {
+        // 被替代的草稿尚未写入，它的触发意图由后继运行继续承担；提取已完成，单轮重试范围只看新触发。
+        const { targetTurnId } = coordinator.pending
+        coordinator.pending = { ...coordinator.pending, ...mergeIntent(active.intent, coordinator.pending), targetTurnId }
         active.supersededByEvent = true
         const updated = this.#options.runs.update(key, active.runId, existing => existing.status === 'running'
           ? {
@@ -753,18 +786,17 @@ export class AmbientTriggerService {
       return undefined
     }
 
-    return this.#startRun(key, scope, coordinator, triggerKind, doctorActor, caseId, options.turnId)
+    return this.#startRun(key, scope, coordinator, trigger, caseId)
   }
 
   #startRun(
     key: string,
     scope: { workspaceId: string; epoch: string },
     coordinator: CaseCoordinator,
-    triggerKind: AmbientTriggerKind,
-    doctorActor: ActorContext,
+    trigger: PendingTrigger,
     caseId: string,
-    targetTurnId?: string,
   ): AmbientTriggerRun {
+    const { triggerKind, doctorActor } = trigger
     this.#stopped = false
     this.#ensureIdlePromise(coordinator)
     const generation = (this.#generationByCase.get(key) ?? 0) + 1
@@ -793,7 +825,7 @@ export class AmbientTriggerService {
     const activeState: ActiveRunState = {
       generation,
       runId,
-      triggerKind,
+      intent: trigger,
       stage: 'initializing',
       draftAbort,
       hardAbort,
@@ -809,10 +841,8 @@ export class AmbientTriggerService {
       activeState,
       generation,
       runId,
-      triggerKind,
       doctorActor,
       caseId,
-      targetTurnId,
     })
       .catch(error => {
         const normalized = normalizeAmbientError(error)
@@ -846,7 +876,7 @@ export class AmbientTriggerService {
         if (pending && !this.#stopped && (pending.force || !this.#options.runs.readCaseState(scope, caseId).paused)) {
           coordinator.pending = undefined
           try {
-            this.#startRun(key, scope, coordinator, pending.triggerKind, pending.doctorActor, caseId, pending.targetTurnId)
+            this.#startRun(key, scope, coordinator, pending, caseId)
             return
           } catch (startError) {
             const normalized = normalizeAmbientError(startError)
@@ -891,13 +921,10 @@ export class AmbientTriggerService {
     readonly activeState: ActiveRunState
     readonly generation: number
     readonly runId: string
-    readonly triggerKind: AmbientTriggerKind
     readonly doctorActor: ActorContext
     readonly caseId: string
-    readonly targetTurnId?: string | undefined
   }): Promise<void> {
-    const { key, scope, coordinator, activeState, generation, runId, triggerKind, doctorActor, caseId } = input
-    let activeTargetTurnId = input.targetTurnId
+    const { key, scope, coordinator, activeState, generation, runId, doctorActor, caseId } = input
     const hardSignal = activeState.hardAbort.signal
     const outpatient = this.#options.resolveOutpatient()
     const clinicalProposal = this.#options.resolveClinicalProposal()
@@ -926,35 +953,36 @@ export class AmbientTriggerService {
     }
     if (!outpatient) return unavailable()
 
+    const isVisitClosed = (current: DoctorCaseDetail) =>
+      current.status === 'completed' || current.encounter.status !== 'in-progress'
+    const finishVisitClosed = () => finishRun(run => ({
+      ...run,
+      status: 'completed',
+      stage: 'done',
+      outcome: 'no-changes',
+      finishedAt: this.#nowIso(doctorActor),
+      summary: '本次门诊已完诊，停止自动病历整理',
+      canRetry: false,
+    }))
+
     const toolCalls: Array<{ name: string; status: 'running' | 'done' | 'error'; summary: string }> = []
     const allTelemetry: AmbientTelemetryEntry[] = []
-    let latestTriggerKind = triggerKind
     let latestTurnProgress: AmbientTurnProgress | undefined
     let lastFactResult: ConsultationFactsCollectionResult | undefined
 
     try {
       let detail = outpatient.doctorCaseDetail(doctorActor, caseId)
-      if (detail.status === 'completed' || detail.encounter.status !== 'in-progress') {
-        finishRun(run => ({
-          ...run,
-          status: 'completed',
-          stage: 'done',
-          outcome: 'no-changes',
-          finishedAt: this.#nowIso(doctorActor),
-          summary: '本次门诊已完诊，停止自动病历整理',
-          canRetry: false,
-        }))
-        return
-      }
+      if (isVisitClosed(detail)) return finishVisitClosed()
 
       this.#updateStage(key, scope, caseId, activeState, 'collecting-facts', {
         summary: '正在提取问诊关键信息…',
       })
 
-      for (let pass = 0; pass < MAX_COALESCE_PASSES; pass += 1) {
+      let passIntent = activeState.intent
+      while (true) {
         const factResult = await this.#options.collectFacts(doctorActor, caseId, detail, hardSignal, {
-          isManualRetry: latestTriggerKind === 'manual-retry',
-          ...(activeTargetTurnId ? { targetTurnId: activeTargetTurnId } : {}),
+          isManualRetry: passIntent.manual,
+          ...(passIntent.targetTurnId ? { targetTurnId: passIntent.targetTurnId } : {}),
           nowIso: () => this.#nowIso(doctorActor),
         })
         if (hardSignal.aborted) return
@@ -970,29 +998,31 @@ export class AmbientTriggerService {
           })
         }
         // 在进入草稿生成前吸收收集期间到达的新事件，保证基于最新事实快照起草而不反复打断已完成的抽取。
-        if (coordinator.pending) {
-          const next = coordinator.pending
-          coordinator.pending = undefined
-          activeTargetTurnId = next.targetTurnId
-          if (next.triggerKind !== 'manual-retry') latestTriggerKind = next.triggerKind
-          else if (latestTriggerKind === 'encounter-start') latestTriggerKind = next.triggerKind
-          detail = outpatient.doctorCaseDetail(doctorActor, caseId)
-          if (detail.status === 'completed' || detail.encounter.status !== 'in-progress') return
-          continue
-        }
-        break
+        // 每次续跑都对应一个真实到达的事件，不设轮数上限，否则最后到达的回答会丢失。
+        if (!coordinator.pending) break
+        passIntent = coordinator.pending
+        coordinator.pending = undefined
+        activeState.intent = mergeIntent(activeState.intent, passIntent)
+        detail = outpatient.doctorCaseDetail(doctorActor, caseId)
+        if (isVisitClosed(detail)) return finishVisitClosed()
       }
+      const { triggerKind: latestTriggerKind, manual: isManualRun } = activeState.intent
 
       if (hardSignal.aborted) return
 
-      // 问诊触发或手动重试若本轮尝试的问答全部失败且无新抽取成功，直接显式失败并保留精确进度；
+      // 问诊触发或手动重试若本轮尝试的问答全部失败且没有待起草的事实，直接显式失败并保留精确进度；
       // 独立报告/外院资料/听写/诊断事件仍继续生成草稿，绝不被单轮失败阻塞。
       const isConsultationFocused = latestTriggerKind === 'consultation-answer' || latestTriggerKind === 'manual-retry'
+      const draftedFactVersion = Math.max(0, ...this.#options.runs.list(key)
+        .filter(run => run.status === 'completed' || run.status === 'needs-review')
+        .map(run => run.inputFactVersion ?? 0))
+      const hasUndraftedFacts = (this.#options.readVisitFacts(doctorActor, caseId)?.version ?? 0) > draftedFactVersion
       if (
         isConsultationFocused
         && lastFactResult
         && lastFactResult.failedInThisRun.length > 0
         && lastFactResult.extractedTurnIds.length === 0
+        && !hasUndraftedFacts
       ) {
         const primaryFailure = lastFactResult.failedInThisRun[0]!
         const outcome: AmbientTriggerRunOutcome = primaryFailure.code === 'AI_TIMEOUT'
@@ -1152,10 +1182,11 @@ export class AmbientTriggerService {
         })
       }
 
-      const timeoutMs = Math.min(modelPort.aiTimeoutMs ?? 60_000, BACKGROUND_DRAFT_TIMEOUT_MS)
-      const perAttemptTimeoutMs = Math.min(timeoutMs, BACKGROUND_DRAFT_PER_ATTEMPT_TIMEOUT_MS)
-      const timeoutSignal = modelPort.createGenerationSignal?.(timeoutMs) ?? AbortSignal.timeout(timeoutMs)
-      const combinedSignal = AbortSignal.any([timeoutSignal, activeState.draftAbort.signal, hardSignal])
+      const boundSignal = (timeoutMs: number) => AbortSignal.any([
+        modelPort.createGenerationSignal?.(timeoutMs) ?? AbortSignal.timeout(timeoutMs),
+        activeState.draftAbort.signal,
+        hardSignal,
+      ])
 
       const mergedEntriesByField = new Map<string, ProposeDraftEntryInput>()
       const acceptedProposalsByField = new Map<string, CandidateProposal>()
@@ -1167,6 +1198,8 @@ export class AmbientTriggerService {
       let truncatedProposals = false
       let lastSummaryZh = ''
       let lastBoundModel: string | undefined
+      let batchesRun = 0
+      let incompleteBatchNote: string | undefined
 
       for (let batchIndex = 0; batchIndex < batchCount; batchIndex += 1) {
         if (this.#isSuperseded(key, generation, activeState)) return
@@ -1176,9 +1209,6 @@ export class AmbientTriggerService {
 
         const extStart = batchIndex * EXTERNAL_FACT_BATCH_SIZE
         const extSlice = allAdoptedExternalFacts.slice(extStart, extStart + EXTERNAL_FACT_BATCH_SIZE)
-
-        for (const seg of speechSlice) includedSpeechKeys.add(`${seg.sessionId}:${seg.seq}`)
-        for (const fact of extSlice) includedExternalIds.add(fact.factId)
 
         const batchSources: DraftSourceEntry[] = [
           ...baseSources,
@@ -1229,11 +1259,12 @@ export class AmbientTriggerService {
           doctorActor.workspaceId,
           taskId,
           requestedModel,
-          combinedSignal,
+          boundSignal(modelPort.aiTimeoutMs ?? 60_000),
         )
         lastBoundModel = boundModel
         if (this.#isSuperseded(key, generation, activeState)) return
-        const reasoningEffort = resolveSuppressedReasoningEffort(boundModel)
+        const budget = boundedCompletionBudget(boundModel, modelPort.aiTimeoutMs, BACKGROUND_DRAFT_LIMITS)
+        const batchSignal = boundSignal(budget.timeoutMs)
 
         const completion = await this.#options.executeAmbientTurn({
           agent: 'ambient',
@@ -1241,15 +1272,12 @@ export class AmbientTriggerService {
           requestId: batchCount > 1 ? `${runId}-b${batchIndex + 1}` : runId,
           instructions: AMBIENT_SYSTEM_PROMPT,
           payload: JSON.stringify(userPayload),
-          signal: combinedSignal,
+          signal: batchSignal,
           invoke: async () => (await provider.completeJson({
             model: boundModel,
-            signal: combinedSignal,
+            signal: batchSignal,
             maxAttempts: 2,
-            maxOutputTokens: BACKGROUND_DRAFT_MAX_OUTPUT_TOKENS,
-            timeoutMs,
-            perAttemptTimeoutMs,
-            ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+            ...budget,
             schemaName: 'background_draft',
             usageContext: {
               workspaceId: doctorActor.workspaceId,
@@ -1257,7 +1285,7 @@ export class AmbientTriggerService {
               actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
               taskId,
               stage: 'consultation',
-              trigger: latestTriggerKind === 'manual-retry' ? 'manual' : 'automatic',
+              trigger: isManualRun ? 'manual' : 'automatic',
               sources: [{ kind: 'case', id: caseId, relationship: 'trigger' }],
             },
             jsonSchema: strictOutputSchema(ambientModelOutputSchema),
@@ -1303,9 +1331,18 @@ export class AmbientTriggerService {
             systemPrompt: AMBIENT_SYSTEM_PROMPT,
             userPayload,
           })).content,
+        }).catch((error: unknown) => {
+          // 前面批次已有可写入的草稿时，本批超时或输出无效只停止分批，不作废已完成结果。
+          const { code } = normalizeAmbientError(error)
+          if (mergedEntriesByField.size === 0 || (code !== 'AI_TIMEOUT' && code !== 'AI_RESPONSE_INVALID')) throw error
+          return undefined
         })
 
         if (this.#isSuperseded(key, generation, activeState)) return
+        if (completion === undefined) {
+          incompleteBatchNote = `第 ${batchIndex + 1}/${batchCount} 批未完成`
+          break
+        }
 
         const parsed = ambientModelOutputSchema.safeParse(JSON.parse(completion))
         if (!parsed.success) {
@@ -1326,6 +1363,9 @@ export class AmbientTriggerService {
           return
         }
 
+        batchesRun += 1
+        for (const seg of speechSlice) includedSpeechKeys.add(`${seg.sessionId}:${seg.seq}`)
+        for (const fact of extSlice) includedExternalIds.add(fact.factId)
         lastSummaryZh = parsed.data.summaryZh
         totalProposalsGenerated += parsed.data.proposals.length
         proposalsProcessed += parsed.data.proposals.length
@@ -1353,7 +1393,7 @@ export class AmbientTriggerService {
       toolCalls.push({
         name: 'submit_ambient_draft',
         status: 'done',
-        summary: batchCount > 1 ? `分 ${batchCount} 批提交本轮病历整理结果` : '提交本轮病历整理结果',
+        summary: batchCount > 1 ? `分 ${batchesRun} 批提交本轮病历整理结果` : '提交本轮病历整理结果',
       })
 
       if (this.#isSuperseded(key, generation, activeState)) return
@@ -1361,9 +1401,10 @@ export class AmbientTriggerService {
       const speechIncluded = includedSpeechKeys.size
       const extIncluded = includedExternalIds.size
       const truncated = truncatedProposals
+        || incompleteBatchNote !== undefined
         || speechIncluded < allAmbientSpeechSegments.length
         || extIncluded < allAdoptedExternalFacts.length
-      const coverageNoteParts: string[] = []
+      const coverageNoteParts: string[] = incompleteBatchNote ? [incompleteBatchNote] : []
       if (truncatedProposals) {
         coverageNoteParts.push(`单批提案触及 ${MAX_PROPOSALS_PER_BATCH} 条上限，可能仍有未纳入字段`)
       }
@@ -1381,7 +1422,7 @@ export class AmbientTriggerService {
         speechSegmentsIncluded: speechIncluded,
         totalExternalFacts: allAdoptedExternalFacts.length,
         externalFactsIncluded: extIncluded,
-        batchesRun: batchCount,
+        batchesRun,
         truncated,
         ...(coverageNoteParts.length > 0 ? { note: `本轮${coverageNoteParts.join('，')}，其余未纳入本批` } : {}),
       }
@@ -1447,7 +1488,7 @@ export class AmbientTriggerService {
         }
         // 只有医生本人在改的诊断或医嘱才算正在编辑；仅含助手建议的草稿组不拦后台病历整理。
         if (
-          latestTriggerKind !== 'manual-retry'
+          !isManualRun
           && changeset.groups.some(group => group.status === 'draft' && group.groupKind !== 'clinical-note'
             && hasDraftClinicianContent(group.groupKind, group.payload))
         ) {

@@ -1309,13 +1309,15 @@ export interface HisOperationRuntimeDefinition {
 }
 
 import { ambientActions, ambientControls, ambientManualSegmentInputSchema, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
-import { ambientTriggerActionResponseSchema, ambientTriggerPauseRequestSchema, encounterReviewResponseSchema } from './encounter-review.ts'
+import { ambientTriggerActionResponseSchema, ambientTriggerPauseRequestSchema, ambientTriggerRetryRequestSchema, encounterReviewResponseSchema } from './encounter-review.ts'
 
 const encounterReviewCaseIdInputSchema = z.object({ caseId: z.string().min(1).max(128) }).strict()
 const ambientTriggerPauseOperationInputSchema = z.object({
   caseId: z.string().min(1).max(128),
   paused: ambientTriggerPauseRequestSchema.shape.paused,
 }).strict()
+
+const ambientTriggerRetryOperationInputSchema = encounterReviewCaseIdInputSchema.extend(ambientTriggerRetryRequestSchema.shape)
 
 const rawOperationRuntimeDefinitions = [
   { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
@@ -1338,8 +1340,11 @@ const rawOperationRuntimeDefinitions = [
   },
   {
     id: 'doctor.case.ambient-trigger.retry',
-    http: { method: 'POST' as const, path: '/api/his/v1/doctor/cases/:caseId/ambient-trigger/retry', encodeBody: () => ({}) },
-    input: encounterReviewCaseIdInputSchema,
+    http: { method: 'POST' as const, path: '/api/his/v1/doctor/cases/:caseId/ambient-trigger/retry', encodeBody: (raw: unknown) => {
+      const { turnId } = ambientTriggerRetryOperationInputSchema.parse(raw)
+      return turnId === undefined ? {} : { turnId }
+    } },
+    input: ambientTriggerRetryOperationInputSchema,
     output: ambientTriggerActionResponseSchema,
   },
   {

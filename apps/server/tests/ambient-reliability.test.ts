@@ -357,6 +357,9 @@ describe('Issue #1148 后台病历整理可靠性（A2–A6、A8 与双轮端到
     const reviewAfterT2 = await getReview()
     expect(reviewAfterT2.activeTriggerStatus).toBe('failed')
     expect(reviewAfterT2.turnProgress).toMatchObject({ completed: 1, total: 2, failed: 1, failedTurnIndices: [2] })
+    const failedTurnId = (await getDetail()).consultation!.turns.at(-1)!.id
+    expect(reviewAfterT2.turnProgress!.failedTurnIds).toEqual([failedTurnId])
+    expect(reviewAfterT2.agentWorkLog[0]!.turnProgress!.failedTurnIds).toEqual([failedTurnId])
     expect(reviewAfterT2.agentWorkLog[0]!.summary).toContain('已提取 1/2 轮问诊信息')
 
     // 第 3 轮为更正句 -> 存在前序缺口时进入 needs-reconciliation，待第 2 轮恢复后按序核对
@@ -373,7 +376,7 @@ describe('Issue #1148 后台病历整理可靠性（A2–A6、A8 与双轮端到
     timeoutTurn2 = false
     failDraftOnly = true
 
-    const retry1 = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/ambient-trigger/retry`, post(doctor, {}))
+    const retry1 = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/ambient-trigger/retry`, post(doctor, { turnId: failedTurnId }))
     expect(retry1.status).toBe(200)
     await waitIdle()
     expect(extractedTexts).toEqual([a2, a3])

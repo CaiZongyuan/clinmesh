@@ -1075,17 +1075,67 @@ function isReadOrReceiptTool(toolName: string): boolean {
   return op !== undefined && op.risk === 'read'
 }
 
-function doesReadToolSatisfyWriteTool(readToolName: string, writeToolName: string): boolean {
-  if (readToolName === 'command_receipt_get') return true
+const jsonRecordSchema = z.record(z.string(), z.unknown())
+
+interface PendingWriteCheck {
+  readonly reason: string
+  readonly subjectId: string | undefined
+  readonly operationId: string | undefined
+  readonly receiptLookup: { readonly operationId: string; readonly idempotencyKey: string } | undefined
+}
+
+const receiptLookupErrorSchema = z.object({
+  receiptLookup: z.object({ operationId: z.string().min(1), idempotencyKey: z.string().min(1) }),
+})
+
+function parseJsonRecord(text: string): Record<string, unknown> {
+  try {
+    return jsonRecordSchema.safeParse(JSON.parse(text)).data ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** 开发态反思提示可能追加在错误信封之后，只解析首行。 */
+function readReceiptLookup(errorText: string): PendingWriteCheck['receiptLookup'] {
+  return receiptLookupErrorSchema.safeParse(parseJsonRecord(errorText.split('\n', 1)[0]!)).data?.receiptLookup
+}
+
+/** 只有真正读到所需状态才解除写工具锁定；工具调用成功但相关子项失败、主体不符或回执未完成都不算。 */
+function doesReadConfirmWrite(
+  readToolName: string,
+  readArgs: Record<string, unknown>,
+  output: Record<string, unknown>,
+  writeToolName: string,
+  pending: PendingWriteCheck,
+  kind: 'conflict' | 'uncertain-write',
+): boolean {
+  if (readToolName === 'command_receipt_get') {
+    const operationId = pending.receiptLookup?.operationId
+      ?? hisOperationCatalog.find(item => hisOpToToolName(item.id) === writeToolName)?.id
+    return kind === 'uncertain-write'
+      && output.status === 'completed'
+      && readArgs.operationId === operationId
+      && (pending.receiptLookup === undefined || readArgs.idempotencyKey === pending.receiptLookup.idempotencyKey)
+  }
+  const isPreflight = readToolName === 'macro_outpatient_write_preflight'
   if (writeToolName === 'clinical_changeset_propose') {
-    return readToolName === 'clinical_changeset_read' || readToolName === 'macro_outpatient_write_preflight'
+    if (!isPreflight && readToolName !== 'clinical_changeset_read') return false
+    return typeof (isPreflight ? output.changesetRev : output.expectedRev) === 'number'
+      && (pending.subjectId === undefined || output.subjectId === pending.subjectId)
   }
   if (writeToolName === 'agent_action_propose') {
-    return readToolName === 'agent_action_list'
-      || readToolName === 'doctor_case_get'
-      || readToolName === 'macro_outpatient_write_preflight'
+    if (readToolName === 'agent_action_list') {
+      // 带状态等筛选的列表可能恰好漏掉已落盘的提议，不能据此判断未写入。
+      return Array.isArray(output.items)
+        && readArgs.status === undefined
+        && readArgs.approvalMode === undefined
+        && (readArgs.operationId === undefined || readArgs.operationId === pending.operationId)
+    }
+    return kind === 'conflict'
+      && (isPreflight ? output.case !== undefined : readToolName === 'doctor_case_get')
   }
-  if (readToolName === 'doctor_case_get' || readToolName === 'macro_outpatient_write_preflight') return true
+  if (readToolName === 'doctor_case_get' || isPreflight) return true
   const writePrefix = writeToolName.split('_').slice(0, 2).join('_')
   return writePrefix.length > 0 && readToolName.startsWith(`${writePrefix}_`)
 }
@@ -1162,11 +1212,18 @@ export function classifyToolError(
     || (status !== undefined && status >= 500)
     || /timeout|timed out|ECONNRESET|socket hang up|network|outcome.*unknown|may have partially run/i.test(errorText)
   if (isWriteLikeTool(toolName) && looksTimeoutOrUncertain) {
+    const receiptLookup = readReceiptLookup(errorText)
+    const receiptStep = receiptLookup === undefined
+      ? '用 command_receipt_get 核对原 operationId 与幂等键'
+      : `用 command_receipt_get(${JSON.stringify(receiptLookup)}) 核对原命令回执`
+    const readStep = toolName === 'clinical_changeset_propose'
+      ? '用 clinical_changeset_read 重读同一主体'
+      : toolName === 'agent_action_propose' ? '用不带状态筛选的 agent_action_list 核对提议' : '用对应读取工具核对'
     return {
       kind: 'uncertain-write',
       code,
       status,
-      recoveryHint: `[RECOVERY:UNCERTAIN_WRITE] 写操作结果不确定（${code}${status === undefined ? '' : ` / HTTP ${status}`}），服务端可能已经提交。禁止更换新幂等键盲目重试！请先调用 command_receipt_get 或对应读取工具（如 clinical_changeset_read / doctor_case_get / agent_action_list）核实实际状态。`,
+      recoveryHint: `[RECOVERY:UNCERTAIN_WRITE] 写操作结果不确定（${code}${status === undefined ? '' : ` / HTTP ${status}`}），服务端可能已经提交。禁止更换新幂等键盲目重试！请先${receiptStep}，或${readStep}。`,
     }
   }
   if (VALIDATION_CODES.has(code) || status === 400 || status === 422 || /ZodError|invalid_arguments/i.test(errorText)) {
@@ -1193,8 +1250,8 @@ interface MessageLoopState {
   lastArgsHashByTool: Map<string, string>
   stoppedTools: Map<string, string>
   stoppedFamilies: Map<string, string>
-  awaitingReadBeforeRetry: Map<string, string>
-  awaitingReceiptCheck: Map<string, string>
+  awaitingReadBeforeRetry: Map<string, PendingWriteCheck>
+  awaitingReceiptCheck: Map<string, PendingWriteCheck>
 }
 
 export class ClinicianToolLoopGuard {
@@ -1265,11 +1322,11 @@ export class ClinicianToolLoopGuard {
     if (stoppedFamilyReason !== undefined) {
       return { allowed: false, code: 'LOOP_GUARD_FAMILY_STOPPED', reason: stoppedFamilyReason }
     }
-    const receiptCheckReason = st.awaitingReceiptCheck.get(toolName)
+    const receiptCheckReason = st.awaitingReceiptCheck.get(toolName)?.reason
     if (receiptCheckReason !== undefined) {
       return { allowed: false, code: 'LOOP_GUARD_RECEIPT_REQUIRED', reason: receiptCheckReason }
     }
-    const conflictReadReason = st.awaitingReadBeforeRetry.get(toolName)
+    const conflictReadReason = st.awaitingReadBeforeRetry.get(toolName)?.reason
     if (conflictReadReason !== undefined) {
       return { allowed: false, code: 'LOOP_GUARD_REREAD_REQUIRED', reason: conflictReadReason }
     }
@@ -1282,6 +1339,8 @@ export class ClinicianToolLoopGuard {
         reason: `[LOOP-GUARD:STOP] 工具 ${toolName} 使用与上次失败完全相同的参数重复调用。请修正参数后再试，或直接向用户说明卡点。`,
       }
     }
+    // 并行调用会在任何一个返回前全部到达这里，放行时即占用名额才能守住上限。
+    st.totalCalls += 1
     return { allowed: true }
   }
 
@@ -1297,8 +1356,8 @@ export class ClinicianToolLoopGuard {
     runKey: string | null = null,
   ): string | null {
     const st = this.#ensureState(conversationId, runKey)
-    st.totalCalls += 1
     const family = classifyToolFamily(toolName)
+    const args = jsonRecordSchema.safeParse(rawArgs).data ?? {}
 
     if (!outcome.isError) {
       st.lastArgsHashByTool.delete(toolName)
@@ -1306,16 +1365,16 @@ export class ClinicianToolLoopGuard {
         if (key.startsWith(`${toolName}:`)) st.errorCountsByToolAndCode.delete(key)
       }
       if (isReadOrReceiptTool(toolName)) {
-        for (const key of st.awaitingReadBeforeRetry.keys()) {
-          if (doesReadToolSatisfyWriteTool(toolName, key)) {
-            st.awaitingReadBeforeRetry.delete(key)
-            st.lastArgsHashByTool.delete(key)
-          }
-        }
-        for (const key of st.awaitingReceiptCheck.keys()) {
-          if (doesReadToolSatisfyWriteTool(toolName, key)) {
-            st.awaitingReceiptCheck.delete(key)
-            st.lastArgsHashByTool.delete(key)
+        const output = parseJsonRecord(outcome.text)
+        for (const [kind, awaiting] of [
+          ['conflict', st.awaitingReadBeforeRetry],
+          ['uncertain-write', st.awaitingReceiptCheck],
+        ] as const) {
+          for (const [key, pending] of awaiting) {
+            if (doesReadConfirmWrite(toolName, args, output, key, pending, kind)) {
+              awaiting.delete(key)
+              st.lastArgsHashByTool.delete(key)
+            }
           }
         }
       }
@@ -1323,7 +1382,7 @@ export class ClinicianToolLoopGuard {
     }
 
     // Do not count calls already blocked by loop guard as new upstream failures.
-    if (outcome.diagnosticCode === 'blocked' && outcome.text.includes('[LOOP-GUARD:STOP]')) {
+    if (outcome.diagnosticCode === 'blocked' && /\[(?:LOOP-GUARD|RECOVERY):/.test(outcome.text)) {
       return null
     }
 
@@ -1343,8 +1402,14 @@ export class ClinicianToolLoopGuard {
       return classified.recoveryHint
     }
 
+    const pendingCheck: PendingWriteCheck = {
+      reason: classified.recoveryHint,
+      subjectId: typeof args.subjectId === 'string' ? args.subjectId : undefined,
+      operationId: typeof args.operationId === 'string' ? args.operationId : undefined,
+      receiptLookup: readReceiptLookup(outcome.text),
+    }
     if (classified.kind === 'conflict') {
-      st.awaitingReadBeforeRetry.set(toolName, classified.recoveryHint)
+      st.awaitingReadBeforeRetry.set(toolName, pendingCheck)
       st.lastArgsHashByTool.set(toolName, argsHash)
       if (identicalCount >= this.#config.maxIdenticalErrorRepeats) {
         const stopMsg = `[LOOP-GUARD:STOP] 工具 ${toolName} 已连续 ${identicalCount} 次触发版本冲突（${classified.code}），请停止自动重试并请医生核对当前内容。`
@@ -1355,7 +1420,7 @@ export class ClinicianToolLoopGuard {
     }
 
     if (classified.kind === 'uncertain-write') {
-      st.awaitingReceiptCheck.set(toolName, classified.recoveryHint)
+      st.awaitingReceiptCheck.set(toolName, pendingCheck)
       st.lastArgsHashByTool.set(toolName, argsHash)
       return classified.recoveryHint
     }
@@ -1379,8 +1444,6 @@ export class ClinicianToolLoopGuard {
     return classified.recoveryHint
   }
 }
-
-const jsonRecordSchema = z.record(z.string(), z.unknown())
 
 export function appendRecoveryHintToToolOutput<
   T extends { readonly type: string; readonly text?: string },
@@ -1563,16 +1626,21 @@ function delegatedSessionToScopeAuth(session: DelegatedHisSessionContext): Assis
   }
 }
 
-function formatHttpError(status: number, bodyText: string): string {
+function formatHttpError(
+  status: number,
+  bodyText: string,
+  receiptLookup?: { readonly operationId: string; readonly idempotencyKey: string },
+): string {
+  const extra = receiptLookup === undefined ? {} : { receiptLookup }
   try {
     const parsed = httpErrorEnvelopeSchema.safeParse(JSON.parse(bodyText))
     if (parsed.success && parsed.data.error) {
-      return JSON.stringify({ status, error: parsed.data.error })
+      return JSON.stringify({ status, error: parsed.data.error, ...extra })
     }
   } catch {
     // plain text fallback
   }
-  return JSON.stringify({ status, error: { code: `HTTP_${status}`, message: bodyText.slice(0, 600) } })
+  return JSON.stringify({ status, error: { code: `HTTP_${status}`, message: bodyText.slice(0, 600) }, ...extra })
 }
 
 function trimScopeId(value: unknown): string | null {
@@ -1766,9 +1834,8 @@ function normalizeAndAssertBoundPatientScope(
     }
     if (next.patientId === undefined) {
       if (boundPatientId !== null) {
-        if (operationId !== 'agent-action.list' || (next.subjectKind === undefined && next.subjectId === undefined)) {
-          next = { ...next, patientId: boundPatientId }
-        }
+        // 此路径无法核验主体归属，即使带了 subject 也必须限定到当前患者。
+        next = { ...next, patientId: boundPatientId }
       } else {
         throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话未解析到权威 patientId，拒绝在无作用域解析器上下文时调用 ${operationId}。`)
       }
@@ -1975,7 +2042,9 @@ export function createProductionHisToolsBundle(
       const rawText = await response.text()
       if (!response.ok) {
         if (collection !== undefined && response.status < 500) await options.failedReferenceOperation?.(conversationId, collection.intentId)
-        const formatted = formatHttpError(response.status, rawText)
+        // 5xx 时写入可能已经提交，附上原幂等键才能查询回执。
+        const formatted = formatHttpError(response.status, rawText,
+          key !== null && response.status >= 500 ? { operationId: op.id, idempotencyKey: key } : undefined)
         const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
         throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
       }

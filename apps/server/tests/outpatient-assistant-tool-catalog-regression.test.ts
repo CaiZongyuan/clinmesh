@@ -12,6 +12,7 @@ import { encounterReviewResponseSchema } from '@clinmesh/contracts/encounter-rev
 import { PRACTITIONER_ROLE_HEADER, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import {
   ClinicianToolLoopGuard,
   appendRecoveryHintToToolOutput,
@@ -311,7 +312,7 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
           visibility: name === 'read_clinical_playbook' || name === 'list_agent_capabilities'
             ? 'all-roles'
             : 'outpatient-doctor+outpatient-module',
-          requiredParams: name === 'macro_search_clinical_catalog' ? 'kind,queries' : name === 'read_clinical_playbook' ? 'name' : 'none',
+          requiredParams: name === 'macro_search_clinical_catalog' ? 'kind' : name === 'read_clinical_playbook' ? 'name' : 'none',
           delegatedEntry: 'macro-bundle',
           scopeBinding: 'bound-case-delegated',
           downstreamRequiredFields: name === 'macro_outpatient_write_preflight'
@@ -335,7 +336,7 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
               ? 'appliedCount,skippedHumanEdited,blockedBoundary,unmatchedRefs'
               : 'ok',
           failureRecovery: name === 'ui_stage_form_draft' || name === 'ui_act_workspace' ? 'single-track-and-pe-stop' : 'truthful-ok-false-on-failure',
-          replay: name === 'ui_read_workspace' ? 'safe' : 'unsafe',
+          replay: 'unsafe',
         })
       }
       registerNonHis('codemode', {
@@ -390,6 +391,29 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
           failureRecovery: 'isError-on-nonzero-exit',
           replay: tool.replay === 'safe' ? 'safe' : 'unsafe',
         })
+      }
+
+      // 手写合同与真实注册的参数 Schema、重放策略逐一比对，避免表格与实现各说各话。
+      const hisBundle = createProductionHisToolsBundle({
+        getDispatcher: () => undefined,
+        getSessionScope: () => undefined,
+        onMutationCommitted: async () => undefined,
+      })
+      const macroAndUiTools = [...(hisBundle.macroExtension.tools ?? []), ...(hisBundle.uiBridgeExtension.tools ?? [])]
+      const namedParamTools = [...macroAndUiTools, ...explorationBundle.mirageTools]
+      const requiredOf = (tool: { readonly parameters: unknown }) =>
+        z.object({ required: z.array(z.string()).default([]) }).parse(tool.parameters).required.join(',') || 'none'
+      for (const name of [...macroTools, ...uiBridgeTools, ...mirageNames]) {
+        const tool = namedParamTools.find(item => item.name === name)
+        expect(tool, `未注册工具 ${name}`).toBeDefined()
+        expect(contracts.get(name)!.requiredParams, name).toBe(requiredOf(tool!))
+        expect(contracts.get(name)!.replay, name).toBe(tool!.replay ?? 'unsafe')
+      }
+      for (const name of hisToolNames) {
+        const tool = hisBundle.allCatalogTools.find(item => item.name === name)
+        expect(tool, `未注册工具 ${name}`).toBeDefined()
+        expect(contracts.get(name)!.requiredParams === 'none', name).toBe(requiredOf(tool!) === 'none')
+        expect(contracts.get(name)!.replay, name).toBe(tool!.replay ?? 'unsafe')
       }
 
       expect(contracts.size).toBe(98)
@@ -536,20 +560,54 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       // 无关读工具（如 read_vital_trends）不能解锁 409 冲突的变更集写工具
       guard.afterCall(convId, 'read_vital_trends', {}, { isError: false, text: '{}' }, 'run-409')
       expect(guard.beforeCall(convId, 'clinical_changeset_propose', { subjectId: 'c1', expectedRev: 1 }, 'run-409').allowed).toBe(false)
-      guard.afterCall(convId, 'clinical_changeset_read', { subjectId: 'c1' }, { isError: false, text: '{}' }, 'run-409')
+      // 读到其他主体、或预检里变更集子项失败，都没有拿到可用版本号，不能解锁
+      guard.afterCall(convId, 'clinical_changeset_read', { subjectId: 'c2' }, { isError: false, text: JSON.stringify({ subjectId: 'c2', expectedRev: 9 }) }, 'run-409')
+      guard.afterCall(convId, 'macro_outpatient_write_preflight', {}, {
+        isError: false,
+        text: JSON.stringify({ subjectId: 'c1', case: { caseId: 'c1' }, changesetRev: null, partialFailure: true, errors: { changeset: '503' } }),
+      }, 'run-409')
+      const stillLocked = guard.beforeCall(convId, 'clinical_changeset_propose', { subjectId: 'c1', expectedRev: 1 }, 'run-409')
+      expect(stillLocked.allowed).toBe(false)
+      // 被守卫拦下的调用不算新的上游失败，重读后仍可提交
+      for (let i = 0; i < 3; i += 1) {
+        guard.afterCall(convId, 'clinical_changeset_propose', { subjectId: 'c1', expectedRev: 1 }, {
+          isError: true, diagnosticCode: 'blocked', text: `Tool call blocked: ${stillLocked.allowed ? '' : stillLocked.reason}`,
+        }, 'run-409')
+      }
+      guard.afterCall(convId, 'clinical_changeset_read', { subjectId: 'c1' }, { isError: false, text: JSON.stringify({ subjectId: 'c1', expectedRev: 1 }) }, 'run-409')
       expect(guard.beforeCall(convId, 'clinical_changeset_propose', { subjectId: 'c1', expectedRev: 1 }, 'run-409').allowed).toBe(true)
 
       // 5xx 写操作不确定：要求先核查回执/读取，无关读工具同样不得解锁
       guard.startMessage(convId, 'run-5xx')
       const uncertainHint = guard.afterCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask' }, {
         isError: true,
-        text: JSON.stringify({ status: 503, error: { code: 'UPSTREAM_TIMEOUT' } }),
+        text: JSON.stringify({
+          status: 503, error: { code: 'UPSTREAM_TIMEOUT' },
+          receiptLookup: { operationId: 'agent-action.propose', idempotencyKey: 'key-0001' },
+        }),
       }, 'run-5xx')
+      expect(uncertainHint).toContain('key-0001')
       expect(uncertainHint).toContain('[RECOVERY:UNCERTAIN_WRITE]')
       guard.afterCall(convId, 'read_vital_trends', {}, { isError: false, text: '{}' }, 'run-5xx')
       expect(guard.beforeCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask', x: 2 }, 'run-5xx').allowed).toBe(false)
-      guard.afterCall(convId, 'command_receipt_get', { operationId: 'agent-action.propose', idempotencyKey: 'k1' }, { isError: false, text: '{}' }, 'run-5xx')
+      // 病例读取、预检、其他命令或其他幂等键的回执、仍在执行的回执、带状态筛选的提议列表，都不能证明原写入的结果
+      for (const [toolName, args, output] of [
+        ['doctor_case_get', { caseId: 'c1' }, { caseId: 'c1' }],
+        ['macro_outpatient_write_preflight', {}, { subjectId: 'c1', case: { caseId: 'c1' }, changesetRev: 1 }],
+        ['command_receipt_get', { operationId: 'clinical-changeset.propose', idempotencyKey: 'key-0001' }, { status: 'completed' }],
+        ['command_receipt_get', { operationId: 'agent-action.propose', idempotencyKey: 'key-other' }, { status: 'completed' }],
+        ['command_receipt_get', { operationId: 'agent-action.propose', idempotencyKey: 'key-0001' }, { status: 'executing' }],
+        ['agent_action_list', { status: 'pending' }, { items: [], total: 0 }],
+      ] as const) {
+        guard.afterCall(convId, toolName, args, { isError: false, text: JSON.stringify(output) }, 'run-5xx')
+        expect(guard.beforeCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask' }, 'run-5xx').allowed, `${toolName} ${JSON.stringify(args)}`).toBe(false)
+      }
+      guard.afterCall(convId, 'command_receipt_get', { operationId: 'agent-action.propose', idempotencyKey: 'key-0001' }, { isError: false, text: JSON.stringify({ status: 'completed' }) }, 'run-5xx')
       expect(guard.beforeCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask' }, 'run-5xx').allowed).toBe(true)
+      guard.startMessage(convId, 'run-5xx-list')
+      guard.afterCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask' }, { isError: true, text: 'socket hang up' }, 'run-5xx-list')
+      guard.afterCall(convId, 'agent_action_list', {}, { isError: false, text: JSON.stringify({ items: [], total: 0 }) }, 'run-5xx-list')
+      expect(guard.beforeCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask' }, 'run-5xx-list').allowed).toBe(true)
 
       // 同类操作上限（3 次）
       guard.startMessage(convId, 'run-family')
@@ -561,10 +619,15 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
 
       // 总调用上限（24 次）
       guard.startMessage(convId, 'run-max')
+      // 并行调用在任何一个返回之前就全部经过 beforeCall，名额须在放行时占用
+      const parallel = Array.from({ length: 42 }, (_, i) => guard.beforeCall(convId, 'doctor_case_get', { i }, 'run-max').allowed)
+      expect(parallel.filter(Boolean)).toHaveLength(24)
       for (let i = 0; i < 24; i += 1) {
         guard.afterCall(convId, 'doctor_case_get', { i }, { isError: false, text: '{}' }, 'run-max')
       }
       expect(guard.beforeCall(convId, 'doctor_case_get', { i: 25 }, 'run-max').allowed).toBe(false)
+      guard.startMessage(convId, 'run-next')
+      expect(guard.beforeCall(convId, 'doctor_case_get', { i: 25 }, 'run-next').allowed).toBe(true)
       expect(classifyToolError('doctor_case_get', 'Tool unavailable', 'tool_unavailable').kind).toBe('permission-refusal')
     })
 
@@ -630,8 +693,15 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
         resourceType: 'Practitioner',
       })
 
+      const fallbackRequests: Request[] = []
+      let fallbackStatus = 200
       const noResolverBundle = createProductionHisToolsBundle({
-        getDispatcher: () => ({ dispatch: async () => new Response('{}', { status: 200 }) }),
+        getDispatcher: () => ({
+          dispatch: async (request: Request) => {
+            fallbackRequests.push(request)
+            return Response.json({ items: [], total: 0, limit: 50, offset: 0 }, { status: fallbackStatus })
+          },
+        }),
         getSessionScope: () => scope,
         getDelegatedSessionContext: () => ({
           actorId: 'actor-clinician-assistant',
@@ -656,6 +726,13 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       await expect(noResolverBundle.executeHisOperation(1, 'agent-action.list', { nonPatientOnly: true })).rejects.toThrow(/AGENT_SCOPE_CONFLICT/)
       await expect(noResolverBundle.executeHisOperation(1, 'agent-action.list', { subjectKind: 'diagnostic-closure', subjectId: 'closure-b' })).rejects.toThrow(/AGENT_SCOPE_CONFLICT/)
       await expect(noResolverBundle.executeHisOperation(1, 'agent-action.list', { patientId: 'pat-b' })).rejects.toThrow(/AGENT_SCOPE_CONFLICT/)
+      await noResolverBundle.executeHisOperation(1, 'agent-action.list', { subjectKind: 'outpatient', subjectId: 'case-b' })
+      expect(new URL(fallbackRequests.at(-1)!.url).searchParams.get('patientId')).toBe('pat-a')
+      // 5xx 写失败须带上原幂等键，否则模型无从查询回执
+      fallbackStatus = 503
+      await expect(noResolverBundle.executeHisOperation(1, 'agent-action.propose', {
+        operationId: 'encounter.consultation.ask', input: {}, expectedVersions: {}, rationale: '合成追问',
+      }, { idempotencyKey: 'key-0001' })).rejects.toThrow('"receiptLookup":{"operationId":"agent-action.propose","idempotencyKey":"key-0001"}')
       for (const blockedOp of BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS) {
         if (hisOperationCatalog.some(op => op.id === blockedOp)) {
           expect(() => resolver.assertBoundPatientScopeForOperation(scope, blockedOp, {}), blockedOp).toThrow(/AGENT_SCOPE_CONFLICT/)
