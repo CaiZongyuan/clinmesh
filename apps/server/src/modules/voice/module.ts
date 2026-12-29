@@ -76,7 +76,7 @@ function bindVoicePort(
       ? {
           readAmbientScribe: (actor, caseId) => {
             try {
-              return ambient.read(actor, caseId)
+              return ambient.readForEncounterReview(actor, caseId)
             } catch {
               return undefined
             }
@@ -132,7 +132,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
             agentRuntime.attachAmbientVoiceReader({
               readAmbientScribe: (actor, caseId) => {
                 try {
-                  return ambient.read(actor, caseId)
+                  return ambient.readForEncounterReview(actor, caseId)
                 } catch {
                   return undefined
                 }

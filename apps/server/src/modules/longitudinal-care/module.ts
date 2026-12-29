@@ -64,6 +64,7 @@ export const longitudinalCareModule: ModuleDefinition = {
       recordPatientReply: workItems.recordPatientReply,
     }, { providerModuleId: 'longitudinal-care' })
     context.ports.register(LONGITUDINAL_SCOPE_LOOKUP_PORT, {
+      findClosurePatientId: store.findPatientId,
       findWorkItemPatientId: workItems.store.findPatientId,
       findWorkItemSubject: workItems.store.findWorkItemSubject,
       findWorkItemIdByOutreachAttempt: workItems.outreach.findWorkItemIdByAttemptId,

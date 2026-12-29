@@ -42,13 +42,13 @@ export const agentActionExpectedVersionsSchema = z.record(
 )
 
 export const agentActionProposeInputSchema = z.object({
-  operationId: z.string().trim().min(1),
-  input: z.unknown(),
-  expectedVersions: agentActionExpectedVersionsSchema.default({}),
-  rationale: z.string().trim().min(1).max(2_000),
-  patientId: z.string().trim().min(1).optional(),
-  subjectKind: agentActionProposalSubjectKindSchema.optional(),
-  subjectId: z.string().trim().min(1).optional(),
+  operationId: z.string().trim().min(1).describe('第 ② 档目标 operationId（如 encounter.consultation.ask、laboratory-request.retry-generation、examination-request.retry、imaging-request.retry、pathology-request.retry、inpatient.investigation.retry、inbound.backfill.trigger）。'),
+  input: z.unknown().describe('目标操作目录定义的输入对象。门诊问诊追问需 { encounterId, expectedConsultationVersion, message }；医技重试需 { requestId, taskId, taskVersion, expectedRequestVersion }（取自 doctor_case_get）。'),
+  expectedVersions: agentActionExpectedVersionsSchema.default({}).describe('乐观锁版本映射，如 { "Encounter/<encounterId>": "<versionId>" } 或 { "Task/<taskId>": "<taskVersion>" }；无版本要求操作传 {}。'),
+  rationale: z.string().trim().min(1).max(2_000).describe('向审批人或审计日志说明的临床／业务理由。'),
+  patientId: z.string().trim().min(1).optional().describe('可选关联患者 ID（绑定会话内须与当前患者一致）。'),
+  subjectKind: agentActionProposalSubjectKindSchema.optional().describe('可选主体类型（outpatient / inpatient / patient / care-plan / diagnostic-closure），须与 subjectId 成对提供。'),
+  subjectId: z.string().trim().min(1).optional().describe('可选主体 ID（须与 subjectKind 成对提供）。'),
 }).strict().superRefine((value, ctx) => {
   if ((value.subjectKind === undefined) !== (value.subjectId === undefined)) {
     ctx.addIssue({

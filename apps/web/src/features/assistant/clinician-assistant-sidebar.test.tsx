@@ -10,7 +10,7 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { commandResponse, completionPreview, doctorPresentation, doctorSession, pagination } from '../../shell/role-workspaces.fixture.ts'
 import { useDoctorCaseModel } from '../outpatient/doctor-case-model.tsx'
 import { agentQueryKeys } from './agent-query-keys.ts'
-import { ClinicianAssistantSidebar } from './clinician-assistant-sidebar.tsx'
+import { ClinicianAssistantSidebar, executeBrowserUiBridgeRequest } from './clinician-assistant-sidebar.tsx'
 import { askAdvice, quoteAmbientSegment } from './ambient-quote.ts'
 
 const clients: QueryClient[] = []
@@ -130,4 +130,95 @@ it.each([false, true])('auto 问诊提议完成后刷新普通就诊的 doctor-c
   }
   await act(async () => { client.setQueryData(agentQueryKeys.sessionDetail(detail.session.sessionId), { ...detail, messages: [...detail.messages] }) })
   expect(caseReads).toBe(isError ? 1 : 2)
+})
+
+it('D1 executeBrowserUiBridgeRequest 对 stage/act/undoAgent 如实回传成功、拦截与部分失败状态', async () => {
+  const prevBridge = window.__clinmeshAgent
+  const draftEl = document.createElement('input')
+  draftEl.setAttribute('data-agent-draft', 'true')
+  document.body.appendChild(draftEl)
+  const stageMock = vi.fn()
+  const actMock = vi.fn()
+  const undoMock = vi.fn()
+  window.__clinmeshAgent = {
+    findTargetElement: () => null,
+    stage: stageMock,
+    act: actMock,
+    setConfirmPolicy: () => undefined,
+    undoAgent: undoMock,
+  } as unknown as NonNullable<Window['__clinmeshAgent']>
+  try {
+    stageMock.mockResolvedValueOnce({
+      applied: [],
+      skippedHumanEdited: [],
+      unmatchedRefs: ['不存在字段'],
+      revert: async () => undefined,
+    })
+    const stageRes = await executeBrowserUiBridgeRequest({
+      requestId: 'req-stage-unmatched',
+      taskId: 1,
+      callId: 'c1',
+      action: 'stage',
+      payloadJson: JSON.stringify({ changes: [{ ref: '不存在字段', value: 'x' }] }),
+      createdAt: '2026-12-29T00:00:00Z',
+      expiresAt: '2026-12-29T00:05:00Z',
+    })
+    expect(stageRes.ok).toBe(false)
+    expect(stageRes.error).toContain('不存在字段')
+    expect(JSON.parse(stageRes.resultJson!)).toMatchObject({ appliedCount: 0, unmatchedRefs: ['不存在字段'] })
+
+    actMock.mockResolvedValueOnce({
+      result: { ok: false, appeared: [], steps: [], values: {}, error: { step: 0, message: '全部被人工保护拦截' } },
+      blockedHumanEdits: [{ ref: '主诉', label: '主诉', attemptedValue: 'x', preservedValue: '手改' }],
+    })
+    const actRes = await executeBrowserUiBridgeRequest({
+      requestId: 'req-act-blocked',
+      taskId: 1,
+      callId: 'c2',
+      action: 'act',
+      payloadJson: JSON.stringify({ steps: [{ ref: '主诉', action: 'setValue', args: ['x'] }] }),
+      createdAt: '2026-12-29T00:00:00Z',
+      expiresAt: '2026-12-29T00:05:00Z',
+    })
+    expect(actRes.ok).toBe(false)
+    expect(actRes.error).toContain('全部被人工保护拦截')
+
+    undoMock.mockResolvedValueOnce({
+      ok: true, undone: false, partial: false, undoneCount: 0, remainingCount: 0, failed: [], reason: 'no-agent-edits', message: '无修改',
+    })
+    const zeroUndoRes = await executeBrowserUiBridgeRequest({
+      requestId: 'req-undo-zero',
+      taskId: 1,
+      callId: 'c3',
+      action: 'undoAgent',
+      payloadJson: '{}',
+      createdAt: '2026-12-29T00:00:00Z',
+      expiresAt: '2026-12-29T00:05:00Z',
+    })
+    expect(zeroUndoRes.ok).toBe(true)
+    expect(JSON.parse(zeroUndoRes.resultJson!)).toMatchObject({ undone: false, reason: 'no-agent-edits' })
+    expect(draftEl.hasAttribute('data-agent-draft')).toBe(false)
+
+    draftEl.setAttribute('data-agent-draft', 'true')
+    undoMock.mockResolvedValueOnce({
+      ok: false, undone: false, partial: true, undoneCount: 1, remainingCount: 1,
+      failed: [{ ref: 'r2', key: 'value', value: 'v' }], reason: 'partial-failure', message: '部分撤销失败',
+    })
+    const partialUndoRes = await executeBrowserUiBridgeRequest({
+      requestId: 'req-undo-partial',
+      taskId: 1,
+      callId: 'c4',
+      action: 'undoAgent',
+      payloadJson: '{}',
+      createdAt: '2026-12-29T00:00:00Z',
+      expiresAt: '2026-12-29T00:05:00Z',
+    })
+    expect(partialUndoRes.ok).toBe(false)
+    expect(partialUndoRes.error).toBe('部分撤销失败')
+    expect(draftEl.hasAttribute('data-agent-draft')).toBe(true)
+  } finally {
+    draftEl.remove()
+    if (prevBridge === undefined) delete window.__clinmeshAgent
+    else window.__clinmeshAgent = prevBridge
+  }
 })

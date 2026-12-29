@@ -433,11 +433,12 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       return fauxAssistantMessage([fauxText('已完成前端表单草稿预填，并保留了医生手改主诉。')])
     })
 
-    const { doctorCookie, outpatientCaseId, encounterId } = await startDoctorVisit(runtime)
+    const { doctorCookie } = await startDoctorVisit(runtime)
     const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
-      body: JSON.stringify({ caseId: outpatientCaseId, encounterId }),
+      // 单轨绑定的门诊医生会话隐藏 ui_stage_form_draft；未绑定会话仍保留 Park+Signal 桥接验证。
+      body: JSON.stringify({}),
     })).json())
     const sessionId = created.session.sessionId
 

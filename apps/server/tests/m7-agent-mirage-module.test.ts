@@ -1284,12 +1284,15 @@ describe('M7a Optional L4 Agent Mirage module', () => {
 
       // Cross-patient reads (`doctor.queue.list`) and non-high-risk writes (`encounter.diagnosis.draft.set`)
       // via `clinmesh ops run` MUST be hard-blocked in `mirage_exec` inspect-only mode and audited.
-      const doctorCrossPatientExec = JSON.parse(doctorToolOutputs[4]!) as { exitCode: number; stdout: string; stderr?: string }
+      // D2 下非零 exitCode 返回 isError=true，ToolTask.afterTool 会在 JSON 后追加 [RECOVERY:*]/[LOOP-GUARD:*] 提示。
+      const parseMirageExecJson = (raw: string) =>
+        JSON.parse(raw.split(/\n\n?\[(?:RECOVERY|LOOP-GUARD):/)[0]!) as { exitCode: number; stdout: string; stderr?: string }
+      const doctorCrossPatientExec = parseMirageExecJson(doctorToolOutputs[4]!)
       expect(doctorCrossPatientExec.exitCode).toBe(1)
       expect(doctorCrossPatientExec.stderr).toContain('READ_ONLY_EXPLORATION_MODE')
       expect(doctorCrossPatientExec.stdout).toBe('')
 
-      const doctorWriteExec = JSON.parse(doctorToolOutputs[5]!) as { exitCode: number; stdout: string; stderr?: string }
+      const doctorWriteExec = parseMirageExecJson(doctorToolOutputs[5]!)
       expect(doctorWriteExec.exitCode).toBe(1)
       expect(doctorWriteExec.stderr).toContain('READ_ONLY_EXPLORATION_MODE')
       expect(doctorWriteExec.stdout).toBe('')

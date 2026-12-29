@@ -587,7 +587,13 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         sourceDisplay: '合成', sourceSystem: 'urn:test', targetConceptCode: 'test' }],
       proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.physicalExamination', operation: 'set', value: '合成' }] }],
     }
-    const hisCalls = names.map(name => {
+    const unboundOnlyNames = new Set([
+      'patient_search',
+      'doctor_queue_list',
+      'inpatient_referral_list',
+      'inpatient_catalog',
+    ])
+    const buildHisCall = (name: string) => {
       const op = hisOperationCatalog.find(item => toAgentHisToolName(item.id) === name)!
       const empty = op.input.safeParse({})
       const args = empty.success ? {} : Object.fromEntries(empty.error.issues.map(issue => {
@@ -596,12 +602,31 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       }))
       expect(op.input.safeParse(args).success, name).toBe(true)
       return fauxToolCall(name, args)
-    })
-    expect(names).toContain('outpatient_previsit_read')
-    for (let i = 0; i < hisCalls.length; i += 8) {
-      const batch = hisCalls.slice(i, i + 8)
-      batches.splice(-1, 0, batch.map(call => fauxToolCall('tool_search', { query: call.name })), batch)
     }
+    const boundNames = names.filter(name => !unboundOnlyNames.has(name))
+    const unboundNames = names.filter(name => unboundOnlyNames.has(name))
+    const boundHisCalls = boundNames.map(buildHisCall)
+    const unboundHisCalls = unboundNames.map(buildHisCall)
+    expect(names).toContain('outpatient_previsit_read')
+
+    const messageQueues: Array<Array<Array<ReturnType<typeof fauxToolCall>>>> = []
+    // 第 1 条消息：全部 12 个基础工具与门诊宏（单消息 < maxTurns=16 且 < maxTotalToolCalls=24）。
+    messageQueues.push(calls.map(call => [call]))
+    // 绑定会话的其余 HIS 工具按每消息 8 个（8 次 tool_search + 8 次调用 = 16 次调用 < maxTotalToolCalls=24）切分。
+    for (let i = 0; i < boundHisCalls.length; i += 8) {
+      const batch = boundHisCalls.slice(i, i + 8)
+      messageQueues.push([
+        batch.map(call => fauxToolCall('tool_search', { query: call.name })),
+        batch,
+      ])
+    }
+    // 未绑定会话单独验证跨患者列表/目录工具（C2 在单患者绑定会话中隐藏这些工具）。
+    const unboundQueue = [
+      unboundHisCalls.map(call => fauxToolCall('tool_search', { query: call.name })),
+      unboundHisCalls,
+    ]
+    let currentQueue: Array<Array<ReturnType<typeof fauxToolCall>>> = messageQueues[0]!
+    batches.length = 0
     const probe = runtime.database.driver.prepare('SELECT 1 AS precompiled_probe')
     statements.length = 0
     probe.get()
@@ -611,25 +636,47 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     })
     const { session: { sessionId } } = agentSessionDetailSchema.parse(await created.json())
     const path = '/api/agents/sessions/' + sessionId
-    const sent = await runtime.app.request(path + '/messages', {
-      method: 'POST', headers, body: JSON.stringify({ content: '核对当前接诊可见信息，并提议显示偏好。' }),
+
+    const runMessage = async (targetPath: string, queue: Array<Array<ReturnType<typeof fauxToolCall>>>, content: string, approveFirst = false) => {
+      currentQueue = queue
+      index = 0
+      batches.splice(0, batches.length, ...queue)
+      const sent = await runtime.app.request(targetPath + '/messages', {
+        method: 'POST', headers, body: JSON.stringify({ content }),
+      })
+      expect(sent.ok).toBe(true)
+      if (approveFirst) {
+        let approvalId: string | undefined
+        await vi.waitFor(async () => {
+          const detail = agentSessionDetailSchema.parse(await (await runtime.app.request(targetPath, { headers })).json())
+          approvalId = detail.pendingApprovals?.[0]?.approvalId
+          expect(approvalId, '已调用 ' + index + ' 个工具').toBeDefined()
+        }, { timeout: 30000 })
+        const decision = await runtime.app.request(targetPath + '/approvals/' + approvalId, {
+          method: 'POST', headers, body: JSON.stringify({ approved: true }),
+        })
+        expect(decision.status).toBe(200)
+      }
+      return waitForSessionIdle(runtime, cookie, targetPath.split('/').at(-1)!)
+    }
+
+    let boundDetail = await runMessage(path, messageQueues[0]!, '核对当前接诊可见信息，并提议显示偏好。', true)
+    for (let q = 1; q < messageQueues.length; q += 1) {
+      boundDetail = await runMessage(path, messageQueues[q]!, `核对绑定会话授权 HIS 工具批次 ${q}`)
+    }
+    expect(currentQueue.length).toBeGreaterThan(0)
+
+    const unboundCreated = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers, body: JSON.stringify({}),
     })
-    expect(sent.ok).toBe(true)
-    let approvalId: string | undefined
-    await vi.waitFor(async () => {
-      const detail = agentSessionDetailSchema.parse(await (await runtime.app.request(path, { headers })).json())
-      approvalId = detail.pendingApprovals?.[0]?.approvalId
-      expect(approvalId, '已调用 ' + index + ' 个工具').toBeDefined()
-    }, { timeout: 30000 })
-    const decision = await runtime.app.request(path + '/approvals/' + approvalId, {
-      method: 'POST', headers, body: JSON.stringify({ approved: true }),
-    })
-    expect(decision.status).toBe(200)
-    const detail = await waitForSessionIdle(runtime, cookie, sessionId)
-    const completed = detail.messages.flatMap(message => message.blocks.flatMap(block =>
-      block.type === 'tool-call' && block.status === 'done' ? [block.name] : []))
-    const his = detail.messages.flatMap(message => message.blocks.flatMap(block =>
-      block.type === 'tool-call' && names.includes(block.name) ? [block] : []))
+    const { session: { sessionId: unboundSessionId } } = agentSessionDetailSchema.parse(await unboundCreated.json())
+    const unboundDetail = await runMessage('/api/agents/sessions/' + unboundSessionId, unboundQueue, '核对未绑定会话跨患者查询工具')
+
+    const allBlocks = [...boundDetail.messages, ...unboundDetail.messages].flatMap(message => message.blocks)
+    const completed = allBlocks.flatMap(block =>
+      block.type === 'tool-call' && block.status === 'done' ? [block.name] : [])
+    const his = allBlocks.flatMap(block =>
+      block.type === 'tool-call' && names.includes(block.name) ? [block] : [])
     expect(his.map(block => block.name).sort()).toEqual([...names].sort())
     // 单患者会话禁止跨人查询，缺少专病、随访对象等也会被业务端拒绝。
     // 不把未加载、参数错误、工具崩溃或未知错误算作执行证据。
@@ -638,14 +685,22 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(block.status).toBe('error')
       expect(block.output, block.name).toMatch(/^(?:AGENT_SCOPE_CONFLICT:|\{"status":(?:40[01349]|422),"error":\{"code":"(?:AUTHENTICATION_REQUIRED|CONCEPT_VOCABULARY_INVALID|ROLE_NOT_ALLOWED|PHYSICAL_EXAM_SOURCE_NOT_ALLOWED|WORKFLOW_CONFLICT|DISEASE_PACK_NOT_FOUND|OPERATION_NOT_PROPOSABLE)")/)
     }
-    expect(completed).toEqual(expect.arrayContaining(['doctor_case_get', 'outpatient_previsit_read', 'doctor_case_pathology_services_list',
-      'doctor_case_clinical_fact_ledger_read', 'fhir_resource_read', 'fhir_resource_history']))
+    expect(completed).toEqual(expect.arrayContaining([
+      'doctor_case_get',
+      'doctor_case_encounter_review_read',
+      'outpatient_previsit_read',
+      'doctor_case_pathology_services_list',
+      'doctor_case_clinical_fact_ledger_read',
+      'fhir_resource_read',
+      'fhir_resource_history',
+      ...unboundNames,
+    ]))
     expect(completed.filter(name => name === 'tool_search')).toHaveLength(names.length)
     expect(completed.filter(name => !names.includes(name) && name !== 'tool_search')).toEqual(calls.map(call => call.name))
     expect(statements.some(sql => /FROM outpatient_case/i.test(sql))).toBe(true)
     expect(statements.some(sql => /FROM fhir_resource/i.test(sql))).toBe(true)
     expect(statements.filter(sql => /synthetic_case_truth|hidden_resources?_.*json|answer_points|hidden_diagnosis/i.test(sql))).toEqual([])
-  })
+  }, 30_000)
 
   it('isolates Patient Agent context from Case Truth and enforces hidden-diagnosis leak guard through pi-durable', async () => {
     const capturedPrompts: string[] = []

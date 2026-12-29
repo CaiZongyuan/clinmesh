@@ -706,10 +706,15 @@ export function createAgentRuntimeModule(
         },
         readAssistantWorkLog: async (actor, encounterId, caseId) => {
           try {
-            const sessions = await agentSessions.listClinicianSessions(actor, { encounterId })
+            const sessionActor = actor.actorKind === 'agent'
+              && actor.delegatedSessionId
+              && actor.delegatingActorId
+              ? { ...actor, actorId: actor.delegatingActorId }
+              : actor
+            const sessions = await agentSessions.listClinicianSessions(sessionActor, { encounterId })
             const runs = []
             for (const summary of sessions.slice(0, 5)) {
-              const sessionDetail = await agentSessions.getClinicianSession(actor, summary.sessionId)
+              const sessionDetail = await agentSessions.getClinicianSession(sessionActor, summary.sessionId)
               const assistantMessages = sessionDetail.messages.filter(m => m.role === 'assistant').slice(-6)
               for (const message of assistantMessages) {
                 const toolCalls = message.blocks

@@ -52,6 +52,13 @@ export class AmbientScribeService {
     return this.repository.read(actor, caseId)
   }
 
+  readForEncounterReview(actor: ActorContext, caseId: string) {
+    if (actor.roleCode !== 'outpatient-doctor' || !this.responsible(actor, caseId)) {
+      throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
+    }
+    return this.repository.read(actor, caseId)
+  }
+
   bind(actor: ActorContext, binding: AmbientBinding, close: () => void, file = false) {
     const { caseId, sessionId, revision } = binding
     this.check(actor, caseId)

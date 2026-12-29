@@ -1117,7 +1117,7 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     router.get('/api/his/v1/doctor/cases/:caseId/encounter-review', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
-        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await identity.resolveActorContext(context.req.raw.headers, 'doctor.case.encounter-review.read')
         const caseId = context.req.param('caseId')
         return context.json(await ambientTrigger.readEncounterReview(actor, caseId))
       } catch (error) {

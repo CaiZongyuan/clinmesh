@@ -117,7 +117,7 @@ function clearAgentDraftMarks(): void {
   }
 }
 
-async function executeBrowserUiBridgeRequest(
+export async function executeBrowserUiBridgeRequest(
   request: AgentUiBridgeRequest,
   isStale?: () => boolean,
 ): Promise<{
@@ -255,11 +255,28 @@ async function executeBrowserUiBridgeRequest(
         presence.finishUiAction(0)
         return { ok: false, error: '当前病例或工作区作用域已切换，已忽略过期表单预填结果。' }
       }
-      if (staged.applied.length === 0 && (staged.blockedBoundary?.length ?? 0) > 0) {
+      const unmatchedRefs = staged.unmatchedRefs ?? []
+      const stagePayload = {
+        appliedCount: staged.applied.length,
+        appliedRefs: staged.applied.map(a => a.ref),
+        skippedHumanEdited: staged.skippedHumanEdited,
+        ...(staged.blockedBoundary && staged.blockedBoundary.length > 0
+          ? { blockedBoundary: staged.blockedBoundary }
+          : {}),
+        ...(unmatchedRefs.length > 0 ? { unmatchedRefs } : {}),
+      }
+      if (staged.applied.length === 0) {
         presence.finishUiAction(900)
+        const error = staged.blockedBoundary?.[0]?.message
+          ?? (staged.skippedHumanEdited.length > 0
+            ? `未应用任何预填：${staged.skippedHumanEdited.map(item => item.label || item.ref).join('、')} 已被医生人工修改并受保护。`
+            : unmatchedRefs.length > 0
+              ? `未找到匹配的表单字段：${unmatchedRefs.join('、')}，未应用任何预填。`
+              : '未提供可应用的表单字段修改。')
         return {
           ok: false,
-          error: staged.blockedBoundary![0]!.message,
+          resultJson: JSON.stringify(stagePayload),
+          error,
         }
       }
       if (typeof bridge.findTargetElement === 'function') {
@@ -271,14 +288,7 @@ async function executeBrowserUiBridgeRequest(
       presence.finishUiAction(1_250)
       return {
         ok: true,
-        resultJson: JSON.stringify({
-          appliedCount: staged.applied.length,
-          appliedRefs: staged.applied.map(a => a.ref),
-          skippedHumanEdited: staged.skippedHumanEdited,
-          ...(staged.blockedBoundary && staged.blockedBoundary.length > 0
-            ? { blockedBoundary: staged.blockedBoundary }
-            : {}),
-        }),
+        resultJson: JSON.stringify(stagePayload),
       }
     }
 
@@ -332,10 +342,16 @@ async function executeBrowserUiBridgeRequest(
         headline: '正在撤销助手填写的表单草稿',
         badge: '撤销助手修改',
       })
-      await bridge.undoAgent()
-      clearAgentDraftMarks()
+      const undoRes = await bridge.undoAgent()
+      if (undoRes.remainingCount === 0) {
+        clearAgentDraftMarks()
+      }
       presence.finishUiAction(900)
-      return { ok: true, resultJson: JSON.stringify({ ok: true, undone: true }) }
+      return {
+        ok: undoRes.ok,
+        resultJson: JSON.stringify(undoRes),
+        ...(undoRes.ok ? {} : { error: undoRes.message ?? '部分或全部助手填写未能撤销。' }),
+      }
     }
 
     return { ok: false, error: `Unsupported UI bridge action: ${String(request.action)}` }
@@ -650,7 +666,19 @@ export function ClinicianAssistantSidebar({
       {pendingApprovals.filter(isNonClinicalApproval).map(approval => <ClinicianApprovalCard approval={approval} key={approval.approvalId}
         onDecision={(approvalId, approved) => resolveApprovalMutation.mutate({ approvalId, approved })} pending={resolveApprovalMutation.isPending} zh={zh} />)}
       {hasAgentUiEdits ? <div data-testid="assistant-ui-undo-bar"><Button data-testid="assistant-ui-undo-btn" onClick={() => {
-        void window.__clinmeshAgent?.undoAgent().then(() => { clearAgentDraftMarks(); setHasAgentUiEdits(false); flashNotice(zh ? '已撤销助手填写。' : 'Reverted.') })
+        void window.__clinmeshAgent?.undoAgent().then(undoRes => {
+          if (undoRes.remainingCount === 0) {
+            clearAgentDraftMarks()
+            setHasAgentUiEdits(false)
+          }
+          if (!undoRes.ok) {
+            flashNotice(undoRes.message ?? (zh ? '部分或全部助手填写未能撤销。' : 'Failed to revert some or all agent edits.'))
+          } else if (!undoRes.undone) {
+            flashNotice(undoRes.message ?? (zh ? '当前没有可撤销的助手填写记录。' : 'No agent edits to revert.'))
+          } else {
+            flashNotice(zh ? `已撤销 ${undoRes.undoneCount} 项助手填写。` : `Reverted ${undoRes.undoneCount} agent edit(s).`)
+          }
+        })
       }}>{zh ? '撤销助手填写' : 'Undo agent edits'}</Button></div> : null}
       {retryState !== null ? <RetryCountdownBanner onRetryNow={() => retryMutation.mutate()} retryPending={retryMutation.isPending} retryState={retryState} zh={zh} /> : null}
       {statusNotice !== null ? <div data-testid="assistant-status-notice" role="status" onClick={() => setStatusNotice(null)}>{statusNotice}</div> : null}

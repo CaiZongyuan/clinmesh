@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CHANGESET_GROUP_STEP_NO,
+  PRESCRIPTION_ITEM_SUBFIELDS,
   acknowledgeClinicalDirectiveInputSchema,
   changesetGroupSlotKey,
   hasDraftClinicianContent,
@@ -12,6 +13,7 @@ import {
   isPhysicalExamMeasurementFieldPath,
   parseChangesetFieldPath,
   recoverClinicalChangesetInputSchema,
+  suggestChangesetFieldPath,
   validateChangesetGroupPayload,
   type ClinicalChangesetGroupKind,
 } from '../src/clinical-proposal.ts'
@@ -382,5 +384,19 @@ describe('clinical-proposal contracts', () => {
     }])
     expect(ipPartialOccupancy.blockingDraft?.groupId).toBe('ip-linked-partial')
     expect(ipPartialOccupancy.autoDiscardableEmptyDrafts).toEqual([])
+  })
+
+  it('B1 PRESCRIPTION_ITEM_SUBFIELDS 包含 instructions 且 suggestChangesetFieldPath 覆盖各组纠错建议', () => {
+    expect(PRESCRIPTION_ITEM_SUBFIELDS).toContain('instructions')
+
+    expect(suggestChangesetFieldPath('clinical-note', 'chiefComplaint').suggestedPath).toBe('clinicalNote.chiefComplaint')
+    expect(suggestChangesetFieldPath('clinical-note', 'hpi').suggestedPath).toBe('clinicalNote.presentIllness')
+    expect(suggestChangesetFieldPath('diagnosis-set', 'diagnosis').validPathsSummary).toContain('diagnosis.')
+    expect(suggestChangesetFieldPath('diagnosis-set', 'clinicalNote.chiefComplaint').hint).toContain('diagnosis.')
+    expect(suggestChangesetFieldPath('prescription-sheet', 'instructions').validPathsSummary).toContain('instructions')
+    expect(suggestChangesetFieldPath('prescription-sheet', 'prescription.items[r1].instructions').validPathsSummary).toContain('instructions')
+    expect(suggestChangesetFieldPath('investigation-batch', 'catalogItemId').hint).toContain('investigationKind')
+    expect(suggestChangesetFieldPath('inpatient-order', 'reason').hint).toContain('inpatientOrder.')
+    expect(suggestChangesetFieldPath('inpatient-discharge', 'summary').hint).toContain('inpatientDischarge.')
   })
 })

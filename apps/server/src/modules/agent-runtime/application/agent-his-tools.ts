@@ -1,6 +1,9 @@
 import {
-  clinicalChangesetGroupKindSchema, laboratoryBatchItemSchema, pathologyBatchItemSchema,
-  proposeClinicalChangesetInputSchema, proposeDraftEntryInputSchema, proposeGroupDraftInputSchema,
+  diagnosisGroupItemSchema,
+  laboratoryBatchItemSchema,
+  pathologyBatchItemSchema,
+  prescriptionGroupItemSchema,
+  proposeClinicalChangesetInputSchema,
   serviceIndicationBatchItemSchema,
 } from '@clinmesh/contracts/clinical-proposal'
 import { diagnosisConfirmationSchema } from '@clinmesh/contracts/his'
@@ -71,6 +74,8 @@ export type StoredPendingApproval = {
   argumentsPreview: string
   createdAt: string
   expiresAt: string
+  memoryId?: string
+  memoryScope?: string
 }
 
 export type StoredPendingApprovalsDoc = {
@@ -137,8 +142,10 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   ].join('\n'),
   'outpatient-e2e-write': [
     '# 门诊草稿与提议',
-    '读取病例与目录后，通过 clinical_changeset_propose 提出临床草稿；医生在中栏采纳并签批。',
-    '问诊追问在提供 ask_patient 时可直接代问，否则通过 agent_action_propose 提出 encounter.consultation.ask；读取最新版本，禁止猜测。',
+    '1. 先调用 `macro_outpatient_write_preflight({ caseId, encounterId })` 或 `clinical_changeset_read({ subjectKind: "outpatient", subjectId: caseId })` 读取最新 `changesetRev`、病例状态与目录 ID。',
+    '2. `clinical_changeset_read` 返回 `changeset: null` 表示当前尚无草稿（正常初始态），直接以 `subjectKind: "outpatient"`, `subjectId: <caseId>`, `expectedRev: 0` 调用 `clinical_changeset_propose`；已有变更时传入 `changeset.rev`。严禁探测其他主体或回退到 `ui_stage_form_draft`。',
+    '3. `fieldPath` 必须带规范前缀（如 `clinicalNote.chiefComplaint`、`clinicalNote.presentIllness`、`diagnosis.items`、`investigation.items`、`prescription.items`、`medicationConclusion.decision`），不可省略前缀。',
+    '4. 问诊追问在提供 `ask_patient` 时可直接代问，否则通过 `agent_action_propose` 提出 `encounter.consultation.ask`；医技重试通过 `agent_action_propose` 提出（字段取自 `doctor_case_get`）。',
   ].join('\n'),
   'inpatient-workflow': [
     '# 住院草稿与提议',
@@ -202,27 +209,80 @@ function classifyDomain(op: HisOperationDefinition): 'clinical_case' | 'diagnost
   return 'clinical_case'
 }
 
-function investigationToolGroup(kind: 'laboratory' | 'examination' | 'imaging' | 'pathology', row: z.ZodType) {
-  return proposeGroupDraftInputSchema.extend({
-    groupKind: z.literal('investigation-batch'),
-    investigationKind: z.literal(kind),
-    entries: z.array(z.union([
-      proposeDraftEntryInputSchema.extend({ operation: z.literal('list-add'), value: row }),
-      proposeDraftEntryInputSchema.extend({ operation: z.literal('list-remove') }).omit({ value: true }),
-      proposeDraftEntryInputSchema.extend({ operation: z.literal('set'), value: z.union([z.string(), row, z.array(row)]) }),
-    ])).min(1).max(64),
-  })
-}
+const changesetEntryValueUnion = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  diagnosisGroupItemSchema,
+  laboratoryBatchItemSchema,
+  serviceIndicationBatchItemSchema,
+  pathologyBatchItemSchema,
+  prescriptionGroupItemSchema,
+  z.array(z.union([
+    diagnosisGroupItemSchema,
+    laboratoryBatchItemSchema,
+    serviceIndicationBatchItemSchema,
+    pathologyBatchItemSchema,
+    prescriptionGroupItemSchema,
+    z.record(z.string(), z.unknown()),
+  ])),
+  z.record(z.string(), z.unknown()),
+])
+
+const proposalToolEntrySchema = z.object({
+  ambientSource: z.object({
+    sessionId: z.string().min(1).max(128),
+    seq: z.int().nonnegative(),
+    streamId: z.string().min(1).max(64),
+    startMs: z.int().nonnegative(),
+    endMs: z.int().nonnegative(),
+  }).strict().optional(),
+  draftId: z.string().trim().min(1).max(128).optional(),
+  fieldPath: z.string().trim().min(1).max(256).describe(
+    '规范字段路径（不可省略前缀）：clinical-note 用 clinicalNote.<chiefComplaint|presentIllness|pastHistory|allergyHistory|familyHistory|menstrualHistory|obstetricHistory|physicalExamination|auxiliaryExamination|assessment|disposition|followUp|physicalExamMeasurements>；diagnosis-set 用 diagnosis.items；investigation-batch 用 investigation.items；prescription-sheet 用 prescription.items；medication-conclusion 用 medicationConclusion.<decision|reason>；inpatient-order 用 inpatientOrder.<field>；inpatient-discharge 用 inpatientDischarge.<reason|followUpPlan|dischargeSummary|medicationsNote>；支持行级 <root>.items[<rowId>] 与 <root>.items[<rowId>].<subField>（prescription 行含 instructions）。',
+  ),
+  operation: z.enum(['set', 'list-add', 'list-remove']).default('set').describe(
+    'set 用于标量/整表/行字段写入；list-add 用于列表新增行对象（必填 rowId）；list-remove 用于移除行（省略 value）。',
+  ),
+  rowId: z.string().trim().min(1).max(64).optional().describe('行级增删改时的稳定 rowId（与路径或 value.rowId 一致）。'),
+  value: changesetEntryValueUnion.optional().describe(
+    '按 groupKind 传入值：clinical-note 为字符串（例 chiefComplaint: "胸闷 2 天"）；diagnosis-set list-add 为 { rowId, catalogItemId, role: "primary"|"secondary", verificationStatus?, note? }（禁传 confirmed）；investigation-batch list-add：laboratory={ rowId, catalogItemId, indicationCode }，examination/imaging={ rowId, serviceId, indication }，pathology={ rowId, serviceId, purpose, sourceProcedureReference }；prescription-sheet list-add={ rowId, catalogItemId, doseText, frequencyCode, routeCode, quantity, courseDays?, instructions? }；medication-conclusion 为 decision="no-medication" 或 reason 字符串。',
+  ),
+  rationale: z.string().trim().max(1_000).optional(),
+  sourceReferences: z.array(z.object({
+    reference: z.string().min(1),
+    versionId: z.string().min(1),
+  }).passthrough()).max(32).default([]),
+  reportedFactReferences: z.array(z.object({
+    factId: z.string().min(1),
+    sourceReference: z.string().min(1),
+    sourceVersion: z.string().min(1),
+  }).strict()).max(32).optional(),
+}).strict()
 
 const proposalToolInput = proposeClinicalChangesetInputSchema.extend({
-  proposals: z.array(z.union([
-    proposeGroupDraftInputSchema.extend({ groupKind: clinicalChangesetGroupKindSchema.exclude(['investigation-batch']) }),
-    investigationToolGroup('laboratory', laboratoryBatchItemSchema),
-    investigationToolGroup('examination', serviceIndicationBatchItemSchema),
-    investigationToolGroup('imaging', serviceIndicationBatchItemSchema),
-    investigationToolGroup('pathology', pathologyBatchItemSchema),
-  ])).min(1).max(16),
-})
+  subjectKind: proposeClinicalChangesetInputSchema.shape.subjectKind.describe(
+    '主体类别：门诊病例用 "outpatient"，住院单用 "inpatient"；禁止探测其他主体类别。',
+  ),
+  subjectId: z.string().trim().min(1).max(128).describe('门诊传当前绑定 caseId；住院传当前绑定 admissionId。'),
+  expectedRev: z.number().int().nonnegative().describe('来自 clinical_changeset_read 或 macro_outpatient_write_preflight；changeset 为 null 时传 0。'),
+  proposals: z.array(z.object({
+    groupId: z.string().trim().min(1).max(128).optional(),
+    groupKind: proposeClinicalChangesetInputSchema.shape.proposals.element.shape.groupKind.describe(
+      '组类型：clinical-note | diagnosis-set | investigation-batch | prescription-sheet | medication-conclusion | inpatient-order | inpatient-discharge | longitudinal-action。',
+    ),
+    investigationKind: proposeClinicalChangesetInputSchema.shape.proposals.element.shape.investigationKind.describe(
+      '仅 investigation-batch 必填：laboratory | examination | imaging | pathology。',
+    ),
+    orderAction: proposeClinicalChangesetInputSchema.shape.proposals.element.shape.orderAction.describe(
+      '仅 inpatient-order 必填：issue | request-stop | investigation-issue。',
+    ),
+    entries: z.array(proposalToolEntrySchema).min(1).max(64),
+  }).strict()).min(1).max(16).describe(
+    '示例：[{ "groupKind": "clinical-note", "entries": [{ "fieldPath": "clinicalNote.chiefComplaint", "operation": "set", "value": "阵发性胸闷 2 天" }] }]；pathology 须用目录返回的 sourceProcedures[].sourceReference 作为 sourceProcedureReference。',
+  ),
+}).strict()
 
 function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(zodSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
@@ -405,12 +465,38 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
   if (raw === null || raw === undefined || typeof raw !== 'object') return raw
   const obj = raw as Record<string, unknown>
 
+  if (opId === 'clinical-changeset.read') {
+    if (obj.changeset === null || obj.changeset === undefined) {
+      return {
+        subjectKind: obj.subjectKind,
+        subjectId: obj.subjectId,
+        changeset: null,
+        expectedRev: 0,
+        nextStep: '当前主体尚未建立待签批变更（正常初始状态）。请直接使用相同的 subjectKind、subjectId 与 expectedRev: 0 调用 clinical_changeset_propose 提出草稿；禁止探测其他 subjectKind/subjectId，也禁止在单轨临床工作面回退到 ui_stage_form_draft。',
+      }
+    }
+    const changesetRec = obj.changeset as Record<string, unknown>
+    const rev = typeof changesetRec.rev === 'number' ? changesetRec.rev : undefined
+    const serialized = JSON.stringify(raw)
+    if (serialized.length <= 6_500) {
+      return rev === undefined ? raw : { ...obj, expectedRev: rev }
+    }
+    return {
+      subjectKind: obj.subjectKind,
+      subjectId: obj.subjectId,
+      ...(rev === undefined ? {} : { expectedRev: rev }),
+      _truncated: true,
+      preview: serialized.slice(0, 6_000),
+    }
+  }
+
   if (opId === 'doctor.case.get') {
     const encounter = obj.encounter as Record<string, unknown> | undefined
     const patient = obj.patient as Record<string, unknown> | undefined
     const triage = obj.triage as Record<string, unknown> | undefined
     const consultation = obj.consultation as {
       version?: number
+      awaitingHuman?: boolean
       turns?: Array<Record<string, unknown>>
       replyAttempt?: Record<string, unknown>
     } | undefined
@@ -433,6 +519,15 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
       encounter: encounter ? { id: encounter.id, status: encounter.status, versionId: encounter.versionId } : undefined,
       consultation: consultation ? {
         version: consultation.version,
+        ...(consultation.awaitingHuman === undefined ? {} : { awaitingHuman: consultation.awaitingHuman }),
+        ...(consultation.replyAttempt === undefined
+          ? {}
+          : {
+              replyAttempt: {
+                status: consultation.replyAttempt.status,
+                ...(consultation.replyAttempt.errorCode === undefined ? {} : { errorCode: consultation.replyAttempt.errorCode }),
+              },
+            }),
         turnCount: consultationTurns.length,
         hasPendingDoctorTurn: lastTextTurn?.speaker === 'doctor',
         latestTurns: consultationTurns.slice(-6).map(t => ({
@@ -487,20 +582,38 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
       examinationDraftVersion: examState?.draftVersion ?? 0,
       examinationRequests: (examState?.requests ?? []).map(r => ({
         id: r.id,
+        version: r.version,
+        taskId: r.taskId,
+        taskVersion: r.taskVersion,
+        executionTaskId: r.executionTaskId ?? r.taskId,
+        executionTaskVersion: r.executionTaskVersion ?? r.taskVersion,
         serviceName: (r.service as Record<string, unknown> | undefined)?.name,
         status: r.status,
+        ...(r.generationError === undefined ? {} : { generationError: r.generationError }),
       })),
       imagingDraftVersion: imgState?.draftVersion ?? 0,
       imagingRequests: (imgState?.requests ?? []).map(r => ({
         id: r.id,
+        version: r.version,
+        taskId: r.taskId,
+        taskVersion: r.taskVersion,
+        executionTaskId: r.executionTaskId ?? r.taskId,
+        executionTaskVersion: r.executionTaskVersion ?? r.taskVersion,
         serviceName: (r.service as Record<string, unknown> | undefined)?.name,
         status: r.status,
+        ...(r.generationError === undefined ? {} : { generationError: r.generationError }),
       })),
       pathologyDraftVersion: pathState?.draftVersion ?? 0,
       pathologyRequests: (pathState?.requests ?? []).map(r => ({
         id: r.id,
+        version: r.version,
+        taskId: r.taskId,
+        taskVersion: r.taskVersion,
+        executionTaskId: r.executionTaskId ?? r.taskId,
+        executionTaskVersion: r.executionTaskVersion ?? r.taskVersion,
         serviceName: (r.service as Record<string, unknown> | undefined)?.name,
         status: r.status,
+        ...(r.generationError === undefined ? {} : { generationError: r.generationError }),
       })),
       laboratoryReports: labReqs.map(r => {
         const rep = r.report as Record<string, unknown> | undefined
@@ -515,9 +628,15 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
         }))
         return {
           requestId: r.id,
+          version: r.version,
+          taskId: r.taskId,
+          taskVersion: r.taskVersion,
+          executionTaskId: r.executionTaskId ?? r.taskId,
+          executionTaskVersion: r.executionTaskVersion ?? r.taskVersion,
           serviceId: r.serviceId ?? r.catalogItemId,
           serviceName: r.serviceNameZh ?? r.serviceName ?? r.display,
           status: r.status,
+          ...(r.generationError === undefined ? {} : { generationError: r.generationError }),
           reportId: rep?.diagnosticReportId ?? null,
           conclusion: rep?.conclusion ?? null,
           acknowledged: rep?.acknowledgement != null,
@@ -545,19 +664,29 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
     || opId === 'doctor.case.imaging-services.list'
     || opId === 'doctor.case.pathology-services.list'
   ) {
+    const isPathology = opId === 'doctor.case.pathology-services.list'
     const items = Array.isArray(obj.items)
       ? (obj.items as Array<Record<string, unknown>>).map(it => {
           const svc = (it.service as Record<string, unknown> | undefined) ?? it
+          const sourceProcedures = isPathology && Array.isArray(it.sourceProcedures)
+            ? (it.sourceProcedures as Array<Record<string, unknown>>).map(proc => ({
+                code: proc.code,
+                ...(proc.display === undefined ? {} : { display: proc.display }),
+                sourceReference: proc.sourceReference,
+                performedAt: proc.performedAt,
+              }))
+            : undefined
           return {
             available: it.available ?? true,
             id: svc.id,
             code: svc.code,
             name: svc.name ?? svc.nameZh,
             department: svc.department,
+            ...(sourceProcedures === undefined ? {} : { sourceProcedures }),
           }
         })
       : []
-    return { items }
+    return { total: obj.total ?? items.length, items }
   }
 
   if (opId === 'reference.diagnoses.search') {
@@ -673,6 +802,433 @@ const LAB_SHORT_QUERY_EXPANSIONS: Readonly<Record<string, string>> = {
 
 function toJsonValue(value: unknown): JsonValue {
   return z.json().parse(JSON.parse(JSON.stringify(value)))
+}
+
+// ── Production Tool Loop Guard (B3) ──────────────────────────────────────────
+
+export interface ToolLoopGuardConfig {
+  readonly maxIdenticalErrorRepeats: number
+  readonly maxSimilarOpErrorRepeats: number
+  readonly maxTotalToolCallsPerMessage: number
+}
+
+export const DEFAULT_TOOL_LOOP_GUARD_CONFIG: ToolLoopGuardConfig = Object.freeze({
+  maxIdenticalErrorRepeats: 2,
+  maxSimilarOpErrorRepeats: 3,
+  maxTotalToolCallsPerMessage: 24,
+})
+
+export type ToolErrorKind =
+  | 'permission-refusal'
+  | 'scope-refusal'
+  | 'single-track-refusal'
+  | 'conflict'
+  | 'uncertain-write'
+  | 'validation'
+  | 'other'
+
+export interface ClassifiedToolError {
+  readonly kind: ToolErrorKind
+  readonly code: string
+  readonly status?: number | undefined
+  readonly recoveryHint: string
+}
+
+const SINGLE_TRACK_REFUSAL_CODES = new Set([
+  'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE',
+  'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+  'FORM_AUTOFILL_SUBMIT_CONTROL_FORBIDDEN',
+  'CHANGESET_OWNS_DRAFT',
+])
+
+const SCOPE_REFUSAL_CODES = new Set([
+  'AGENT_SCOPE_CONFLICT',
+])
+
+const PERMISSION_REFUSAL_CODES = new Set([
+  'ROLE_NOT_ALLOWED',
+  'OPERATION_NOT_ALLOWED',
+  'OPERATION_IDENTITY_NOT_ALLOWED',
+  'OPERATION_WORLD_NOT_ALLOWED',
+  'OPERATION_NOT_PROPOSABLE',
+  'AGENT_SESSION_FORBIDDEN',
+  'AGENT_TOKEN_INVALID',
+  'AGENT_AUTH_CONTEXT_EXPIRED',
+  'AUTHENTICATION_REQUIRED',
+  'AMBIENT_SCRIBE_FORBIDDEN',
+  'MODULE_DISABLED',
+  'OPEN_ARTIFACT_FORBIDDEN',
+  'OPEN_ARTIFACT_PATH_FORBIDDEN',
+  'FORBIDDEN',
+  'tool_unavailable',
+])
+
+const CONFLICT_CODES = new Set([
+  'CHANGESET_REV_CONFLICT',
+  'EXPECTED_VERSION_CONFLICT',
+  'VERSION_CONFLICT',
+  'WORKFLOW_CONFLICT',
+  'CHANGESET_PREVIEW_STALE',
+  'PACK_BINDING_REV_CONFLICT',
+  'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED',
+  'CHANGESET_EXECUTING',
+])
+
+const VALIDATION_CODES = new Set([
+  'invalid_arguments',
+  'INVALID_INPUT',
+  'CHANGESET_INVALID_FIELD_PATH',
+  'VALIDATION_FAILED',
+])
+
+export function classifyToolFamily(toolName: string): string {
+  if (toolName === 'ui_stage_form_draft' || toolName === 'ui_act_workspace') return 'ui-autofill'
+  if (toolName === 'clinical_changeset_propose') return 'changeset-propose'
+  if (toolName === 'agent_action_propose') return 'action-propose'
+  if (toolName === 'ask_patient') return 'ask-patient'
+  if (
+    toolName === 'macro_search_clinical_catalog'
+    || toolName === 'doctor_case_laboratory_catalog_search'
+    || toolName === 'doctor_case_examination_services_list'
+    || toolName === 'doctor_case_imaging_services_list'
+    || toolName === 'doctor_case_pathology_services_list'
+    || toolName === 'reference_diagnoses_search'
+    || toolName === 'reference_medications_search'
+    || toolName === 'reference_laboratory_search'
+    || toolName === 'catalog_services_search'
+  ) {
+    return 'catalog-search'
+  }
+  if (toolName.startsWith('fhir_resource_')) return 'fhir-read'
+  if (toolName.startsWith('longitudinal_')) return 'longitudinal-read'
+  if (toolName === 'Artifact' || toolName === 'ArtifactData' || toolName === 'ArtifactComments') return 'open-artifact-write'
+  if (toolName.startsWith('read_') || toolName === 'doctor_case_get' || toolName === 'clinical_changeset_read') return 'clinical-read'
+  return toolName
+}
+
+function isWriteLikeTool(toolName: string): boolean {
+  if (
+    toolName === 'clinical_changeset_propose'
+    || toolName === 'agent_action_propose'
+    || toolName === 'catalog_concept_mappings_propose'
+    || toolName === 'ask_patient'
+    || toolName === 'propose_clinician_preference'
+    || toolName === 'ui_stage_form_draft'
+    || toolName === 'ui_act_workspace'
+    || toolName === 'Artifact'
+    || toolName === 'ArtifactData'
+    || toolName === 'ArtifactComments'
+    || toolName === 'oa_write_file'
+    || toolName === 'create_artifact'
+    || toolName === 'update_artifact'
+  ) {
+    return true
+  }
+  const op = hisOperationCatalog.find(item => hisOpToToolName(item.id) === toolName)
+  return op !== undefined && op.risk !== 'read'
+}
+
+function isReadOrReceiptTool(toolName: string): boolean {
+  if (
+    toolName === 'command_receipt_get'
+    || toolName === 'clinical_changeset_read'
+    || toolName === 'doctor_case_get'
+    || toolName === 'macro_outpatient_write_preflight'
+    || toolName === 'macro_clinical_briefing'
+    || toolName === 'agent_action_list'
+    || toolName.startsWith('read_')
+    || toolName.startsWith('longitudinal_')
+    || toolName.startsWith('fhir_resource_')
+    || toolName === 'doctor_case_encounter_review_read'
+  ) {
+    return true
+  }
+  const op = hisOperationCatalog.find(item => hisOpToToolName(item.id) === toolName)
+  return op !== undefined && op.risk === 'read'
+}
+
+export function classifyToolError(
+  toolName: string,
+  errorText: string,
+  diagnosticCode?: string,
+): ClassifiedToolError {
+  let code = diagnosticCode?.trim() || ''
+  let status: number | undefined
+  try {
+    const parsed = JSON.parse(errorText) as {
+      status?: unknown
+      code?: unknown
+      error?: { code?: unknown } | string
+    }
+    if (typeof parsed.status === 'number') status = parsed.status
+    if (!code && typeof parsed.code === 'string') code = parsed.code
+    if (!code && parsed.error && typeof parsed.error === 'object' && typeof parsed.error.code === 'string') {
+      code = parsed.error.code
+    }
+  } catch {
+    // plain text fallback
+  }
+  if (!code) {
+    const match = /\b([A-Z][A-Z0-9_]{3,})\b/.exec(errorText)
+    code = match?.[1] ?? (/ZodError/i.test(errorText) ? 'VALIDATION_FAILED' : 'TOOL_ERROR')
+  }
+  if (status === undefined) {
+    const httpMatch = /HTTP_(\d{3})/.exec(errorText)
+    if (httpMatch?.[1]) status = Number(httpMatch[1])
+  }
+
+  if (SINGLE_TRACK_REFUSAL_CODES.has(code)) {
+    if (toolName === 'clinical_changeset_propose') {
+      return {
+        kind: 'validation',
+        code,
+        status,
+        recoveryHint: `[RECOVERY:VALIDATION] 查体草稿未满足来源约束（${code}）。请仅引用已记录客观测量来源（如 Observation/<id>）或同诊次医生口述查体专道定稿（ambientSource），或改提非查体合法字段；禁止原样重试。`,
+      }
+    }
+    return {
+      kind: 'single-track-refusal',
+      code,
+      status,
+      recoveryHint: `[LOOP-GUARD:STOP] 触发单轨／查体边界拒绝（${code}），已停止本轮对 ${toolName} 的重试。请改用 clinical_changeset_propose 向待签批变更草稿层提出结构化建议（禁止表单代填查体或单轨临床字段）。`,
+    }
+  }
+  if (SCOPE_REFUSAL_CODES.has(code)) {
+    return {
+      kind: 'scope-refusal',
+      code,
+      status,
+      recoveryHint: `[LOOP-GUARD:STOP] 触发会话作用域拒绝（${code}），已停止本轮对 ${toolName} 的重试。请核对当前绑定患者/就诊标识，禁止跨患者探测。`,
+    }
+  }
+  if (PERMISSION_REFUSAL_CODES.has(code) || status === 401 || status === 403) {
+    return {
+      kind: 'permission-refusal',
+      code,
+      status,
+      recoveryHint: `[LOOP-GUARD:STOP] 触发权限／不可用拒绝（${code}），已停止本轮对 ${toolName} 的重试。请直接向用户说明权限或模块限制，不要重试或更换同类工具试探。`,
+    }
+  }
+  if (CONFLICT_CODES.has(code) || status === 409) {
+    return {
+      kind: 'conflict',
+      code,
+      status,
+      recoveryHint: `[RECOVERY:CONFLICT] 检测到版本或状态冲突（${code}）。请先重新读取最新状态（如 clinical_changeset_read 或 doctor_case_get）核对最新版本号，再决定是否重新提交；禁止直接原样重试。`,
+    }
+  }
+  const looksTimeoutOrUncertain = code === 'interrupted'
+    || (status !== undefined && status >= 500)
+    || /timeout|timed out|ECONNRESET|socket hang up|network|outcome.*unknown|may have partially run/i.test(errorText)
+  if (isWriteLikeTool(toolName) && looksTimeoutOrUncertain) {
+    return {
+      kind: 'uncertain-write',
+      code,
+      status,
+      recoveryHint: `[RECOVERY:UNCERTAIN_WRITE] 写操作结果不确定（${code}${status === undefined ? '' : ` / HTTP ${status}`}），服务端可能已经提交。禁止更换新幂等键盲目重试！请先调用 command_receipt_get 或对应读取工具（如 clinical_changeset_read / doctor_case_get / agent_action_list）核实实际状态。`,
+    }
+  }
+  if (VALIDATION_CODES.has(code) || status === 400 || status === 422 || /ZodError|invalid_arguments/i.test(errorText)) {
+    return {
+      kind: 'validation',
+      code,
+      status,
+      recoveryHint: `[RECOVERY:VALIDATION] 参数校验失败（${code}）。请依据错误信息中的合法字段路径与取值约束修正参数后再调用一次（同类参数错误重复将被拦截）。`,
+    }
+  }
+  return {
+    kind: 'other',
+    code,
+    status,
+    recoveryHint: `[RECOVERY:ERROR] 工具 ${toolName} 执行失败（${code}）。请检查原因后再决定是否调整调用。`,
+  }
+}
+
+interface MessageLoopState {
+  runKey: string | null
+  totalCalls: number
+  errorCountsByToolAndCode: Map<string, number>
+  errorCountsByFamily: Map<string, number>
+  lastArgsHashByTool: Map<string, string>
+  stoppedTools: Map<string, string>
+  stoppedFamilies: Map<string, string>
+  awaitingReadBeforeRetry: Map<string, string>
+  awaitingReceiptCheck: Map<string, string>
+}
+
+export class ClinicianToolLoopGuard {
+  readonly #config: ToolLoopGuardConfig
+  readonly #stateByConversation = new Map<number, MessageLoopState>()
+
+  constructor(config: Partial<ToolLoopGuardConfig> = {}) {
+    this.#config = {
+      maxIdenticalErrorRepeats: config.maxIdenticalErrorRepeats ?? DEFAULT_TOOL_LOOP_GUARD_CONFIG.maxIdenticalErrorRepeats,
+      maxSimilarOpErrorRepeats: config.maxSimilarOpErrorRepeats ?? DEFAULT_TOOL_LOOP_GUARD_CONFIG.maxSimilarOpErrorRepeats,
+      maxTotalToolCallsPerMessage: config.maxTotalToolCallsPerMessage ?? DEFAULT_TOOL_LOOP_GUARD_CONFIG.maxTotalToolCallsPerMessage,
+    }
+  }
+
+  #createEmptyState(runKey: string | null): MessageLoopState {
+    return {
+      runKey,
+      totalCalls: 0,
+      errorCountsByToolAndCode: new Map(),
+      errorCountsByFamily: new Map(),
+      lastArgsHashByTool: new Map(),
+      stoppedTools: new Map(),
+      stoppedFamilies: new Map(),
+      awaitingReadBeforeRetry: new Map(),
+      awaitingReceiptCheck: new Map(),
+    }
+  }
+
+  #ensureState(conversationId: number, runKey: string | null): MessageLoopState {
+    let st = this.#stateByConversation.get(conversationId)
+    if (st === undefined || (runKey !== null && st.runKey !== null && st.runKey !== runKey)) {
+      st = this.#createEmptyState(runKey)
+      this.#stateByConversation.set(conversationId, st)
+    } else if (st.runKey === null && runKey !== null) {
+      st.runKey = runKey
+    }
+    return st
+  }
+
+  startMessage(conversationId: number, runKey: string | null = null): void {
+    this.#stateByConversation.set(conversationId, this.#createEmptyState(runKey))
+  }
+
+  clearConversation(conversationId: number): void {
+    this.#stateByConversation.delete(conversationId)
+  }
+
+  beforeCall(
+    conversationId: number,
+    toolName: string,
+    rawArgs: unknown,
+    runKey: string | null = null,
+  ): { readonly allowed: true } | { readonly allowed: false; readonly reason: string; readonly code: string } {
+    const st = this.#ensureState(conversationId, runKey)
+    if (st.totalCalls >= this.#config.maxTotalToolCallsPerMessage) {
+      return {
+        allowed: false,
+        code: 'LOOP_GUARD_MAX_CALLS',
+        reason: `[LOOP-GUARD:STOP] 本轮消息工具调用已达上限（${this.#config.maxTotalToolCallsPerMessage} 次）。请立即停止继续调用工具，基于已有结果向用户总结并说明未完成项。`,
+      }
+    }
+    const stoppedToolReason = st.stoppedTools.get(toolName)
+    if (stoppedToolReason !== undefined) {
+      return { allowed: false, code: 'LOOP_GUARD_TOOL_STOPPED', reason: stoppedToolReason }
+    }
+    const family = classifyToolFamily(toolName)
+    const stoppedFamilyReason = st.stoppedFamilies.get(family)
+    if (stoppedFamilyReason !== undefined) {
+      return { allowed: false, code: 'LOOP_GUARD_FAMILY_STOPPED', reason: stoppedFamilyReason }
+    }
+    const receiptCheckReason = st.awaitingReceiptCheck.get(toolName)
+    if (receiptCheckReason !== undefined) {
+      return { allowed: false, code: 'LOOP_GUARD_RECEIPT_REQUIRED', reason: receiptCheckReason }
+    }
+    const conflictReadReason = st.awaitingReadBeforeRetry.get(toolName)
+    if (conflictReadReason !== undefined) {
+      return { allowed: false, code: 'LOOP_GUARD_REREAD_REQUIRED', reason: conflictReadReason }
+    }
+    const argsHash = sha256Short(canonicalJson(rawArgs ?? {}))
+    const lastFailedArgs = st.lastArgsHashByTool.get(toolName)
+    if (lastFailedArgs !== undefined && lastFailedArgs === argsHash) {
+      return {
+        allowed: false,
+        code: 'LOOP_GUARD_IDENTICAL_ARGS',
+        reason: `[LOOP-GUARD:STOP] 工具 ${toolName} 使用与上次失败完全相同的参数重复调用。请修正参数后再试，或直接向用户说明卡点。`,
+      }
+    }
+    return { allowed: true }
+  }
+
+  afterCall(
+    conversationId: number,
+    toolName: string,
+    rawArgs: unknown,
+    outcome: {
+      readonly isError: boolean
+      readonly text: string
+      readonly diagnosticCode?: string | undefined
+    },
+    runKey: string | null = null,
+  ): string | null {
+    const st = this.#ensureState(conversationId, runKey)
+    st.totalCalls += 1
+    const family = classifyToolFamily(toolName)
+
+    if (!outcome.isError) {
+      st.lastArgsHashByTool.delete(toolName)
+      for (const key of st.errorCountsByToolAndCode.keys()) {
+        if (key.startsWith(`${toolName}:`)) st.errorCountsByToolAndCode.delete(key)
+      }
+      if (isReadOrReceiptTool(toolName)) {
+        for (const key of st.awaitingReadBeforeRetry.keys()) st.lastArgsHashByTool.delete(key)
+        for (const key of st.awaitingReceiptCheck.keys()) st.lastArgsHashByTool.delete(key)
+        st.awaitingReadBeforeRetry.clear()
+        st.awaitingReceiptCheck.clear()
+      }
+      return null
+    }
+
+    // Do not count calls already blocked by loop guard as new upstream failures.
+    if (outcome.diagnosticCode === 'blocked' && outcome.text.includes('[LOOP-GUARD:STOP]')) {
+      return null
+    }
+
+    const classified = classifyToolError(toolName, outcome.text, outcome.diagnosticCode)
+    const argsHash = sha256Short(canonicalJson(rawArgs ?? {}))
+    const errorKey = `${toolName}:${classified.code}`
+    const identicalCount = (st.errorCountsByToolAndCode.get(errorKey) ?? 0) + 1
+    st.errorCountsByToolAndCode.set(errorKey, identicalCount)
+    const familyCount = (st.errorCountsByFamily.get(family) ?? 0) + 1
+    st.errorCountsByFamily.set(family, familyCount)
+
+    if (classified.kind === 'permission-refusal' || classified.kind === 'scope-refusal' || classified.kind === 'single-track-refusal') {
+      st.stoppedTools.set(toolName, classified.recoveryHint)
+      if (classified.kind === 'single-track-refusal') {
+        st.stoppedFamilies.set('ui-autofill', classified.recoveryHint)
+      }
+      return classified.recoveryHint
+    }
+
+    if (classified.kind === 'conflict') {
+      st.awaitingReadBeforeRetry.set(toolName, classified.recoveryHint)
+      st.lastArgsHashByTool.set(toolName, argsHash)
+      if (identicalCount >= this.#config.maxIdenticalErrorRepeats) {
+        const stopMsg = `[LOOP-GUARD:STOP] 工具 ${toolName} 已连续 ${identicalCount} 次触发版本冲突（${classified.code}），请停止自动重试并请医生核对当前内容。`
+        st.stoppedTools.set(toolName, stopMsg)
+        return stopMsg
+      }
+      return classified.recoveryHint
+    }
+
+    if (classified.kind === 'uncertain-write') {
+      st.awaitingReceiptCheck.set(toolName, classified.recoveryHint)
+      st.lastArgsHashByTool.set(toolName, argsHash)
+      return classified.recoveryHint
+    }
+
+    if (classified.kind === 'validation') {
+      st.lastArgsHashByTool.set(toolName, argsHash)
+    }
+
+    if (identicalCount >= this.#config.maxIdenticalErrorRepeats) {
+      const stopMsg = `[LOOP-GUARD:STOP] 工具 ${toolName} 已连续 ${identicalCount} 次触发 ${classified.code}，已停止本轮重复重试。请基于已知信息向用户说明卡点。`
+      st.stoppedTools.set(toolName, stopMsg)
+      return stopMsg
+    }
+
+    if (familyCount >= this.#config.maxSimilarOpErrorRepeats) {
+      const stopMsg = `[LOOP-GUARD:STOP] 同类操作（${family}）已累计失败 ${familyCount} 次，已停止继续更换工具或参数重试。请向用户说明当前阻断原因。`
+      st.stoppedFamilies.set(family, stopMsg)
+      return stopMsg
+    }
+
+    return classified.recoveryHint
+  }
 }
 
 export interface HisToolsBundleOptions {
@@ -882,22 +1438,205 @@ function assertBoundPatientScopeInMemoryFallback(
   }
 }
 
-function assertBoundPatientScope(
+const BOUND_PATIENT_AUTOFILL_LIST_OPS = new Set([
+  'doctor.completed-cases.list',
+  'evidence.external-report.list',
+  'longitudinal.work-item.list',
+  'longitudinal.closure.list',
+  'longitudinal.care-plan.list',
+  'agent-action.list',
+])
+
+const FALLBACK_DB_REQUIRED_OPS = new Set([
+  'longitudinal.care-plan.read',
+  'longitudinal.work-item.read',
+  'longitudinal.work-item.outreach.list',
+  'longitudinal.closure.read',
+  'command.receipt.get',
+  'prescription.withdraw',
+  'service.complete',
+])
+
+const FALLBACK_GLOBAL_FHIR_TYPES = new Set([
+  'Organization',
+  'Location',
+  'Practitioner',
+  'PractitionerRole',
+  'Medication',
+  'InventoryItem',
+])
+
+const FALLBACK_PATIENT_SCOPED_FHIR_TYPES = new Set([
+  'AllergyIntolerance',
+  'Condition',
+  'Encounter',
+  'Task',
+  'Account',
+  'ChargeItem',
+  'Observation',
+  'ServiceRequest',
+  'Specimen',
+  'DiagnosticReport',
+  'DocumentReference',
+  'MedicationRequest',
+  'MedicationDispense',
+  'MedicationAdministration',
+  'Composition',
+  'Procedure',
+  'ImagingStudy',
+])
+
+const FALLBACK_ENCOUNTER_SEARCHABLE_FHIR_TYPES = new Set([
+  'Condition',
+  'ChargeItem',
+  'Observation',
+  'ServiceRequest',
+  'DiagnosticReport',
+  'DocumentReference',
+  'MedicationRequest',
+  'MedicationDispense',
+  'MedicationAdministration',
+  'Composition',
+  'Procedure',
+  'ImagingStudy',
+])
+
+const FALLBACK_BLOCKED_CROSS_PATIENT_OPS = new Set([
+  'inpatient.admission.swap-bed',
+  'patient.search',
+  'patient.create',
+  'doctor.queue.list',
+  'inpatient.admission.list',
+  'registration.list',
+  'registration.synthetic-case.list',
+  'registration.synthetic-case.start',
+  'registration.synthetic-case.start-inpatient',
+  'triage.queue.list',
+  'billing.queue.list',
+  'pharmacy.queue.list',
+  'inpatient.transfer.incoming',
+  'inpatient.pharmacy.list',
+  'inpatient.referral.list',
+])
+
+function normalizeAndAssertBoundPatientScope(
   scopeResolver: AgentScopeResolverPort | undefined,
   auth: AssistantSessionScope,
-  operationId: string | undefined,
-  rawArgs: unknown,
-): void {
+  operationId: string,
+  rawArgs: Record<string, unknown>,
+): Record<string, unknown> {
   if (scopeResolver !== undefined) {
+    if (scopeResolver.normalizeAndAssertBoundPatientScopeForOperation !== undefined) {
+      return scopeResolver.normalizeAndAssertBoundPatientScopeForOperation(auth, operationId, rawArgs)
+    }
     scopeResolver.assertBoundPatientScopeForOperation(auth, operationId, rawArgs)
-    return
+    return rawArgs
   }
-  if ((operationId === 'longitudinal.care-plan.read' || operationId === 'longitudinal.work-item.read'
-    || operationId === 'longitudinal.work-item.list' || operationId === 'longitudinal.work-item.outreach.list')
-    && (auth.patientId || auth.caseId || auth.encounterId)) {
-    throw new Error('AGENT_SCOPE_CONFLICT: 无法核验计划或随访工作项归属。')
+
+  const boundPatientId = trimScopeId(auth.patientId ?? null)
+  const boundEncounterId = trimScopeId(auth.encounterId)
+  const boundCaseId = trimScopeId(auth.caseId)
+  if (boundPatientId === null && boundEncounterId === null && boundCaseId === null) {
+    return rawArgs
   }
+
+  if (FALLBACK_BLOCKED_CROSS_PATIENT_OPS.has(operationId)) {
+    throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定单一患者作用域，禁止调用跨患者操作 ${operationId}。`)
+  }
+  if (FALLBACK_DB_REQUIRED_OPS.has(operationId)) {
+    throw new Error(`AGENT_SCOPE_CONFLICT: 无法在无作用域解析器上下文时核验 ${operationId} 的患者归属。`)
+  }
+
   assertBoundPatientScopeInMemoryFallback(auth, rawArgs)
+
+  const checkFallbackSubjectKind = (rec: Record<string, unknown>, depth: number): void => {
+    if (depth > 3) return
+    const sk = trimScopeId(rec.subjectKind)
+    if (sk === 'diagnostic-closure' || sk === 'care-plan') {
+      throw new Error(`AGENT_SCOPE_CONFLICT: 无法在无作用域解析器上下文时核验 ${sk} 归属。`)
+    }
+    if (rec.input && typeof rec.input === 'object' && !Array.isArray(rec.input)) {
+      checkFallbackSubjectKind(rec.input as Record<string, unknown>, depth + 1)
+    }
+  }
+  checkFallbackSubjectKind(rawArgs, 0)
+
+  if (
+    operationId === 'fhir.resource.read'
+    || operationId === 'fhir.resource.vread'
+    || operationId === 'fhir.resource.history'
+  ) {
+    const rt = trimScopeId(rawArgs.resourceType)
+    if (rt === null || !FALLBACK_GLOBAL_FHIR_TYPES.has(rt)) {
+      throw new Error(`AGENT_SCOPE_CONFLICT: 无法在无作用域解析器上下文时核验 ${operationId}(${rt ?? 'unknown'}) 的患者归属。`)
+    }
+    return rawArgs
+  }
+
+  let next: Record<string, unknown> = { ...rawArgs }
+  if (BOUND_PATIENT_AUTOFILL_LIST_OPS.has(operationId)) {
+    if (operationId === 'agent-action.list' && next.nonPatientOnly === true) {
+      throw new Error('AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域，禁止查询非患者级全局提议。')
+    }
+    if (next.patientId === undefined) {
+      if (boundPatientId !== null) {
+        if (operationId !== 'agent-action.list' || (next.subjectKind === undefined && next.subjectId === undefined)) {
+          next = { ...next, patientId: boundPatientId }
+        }
+      } else {
+        throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话未解析到权威 patientId，拒绝在无作用域解析器上下文时调用 ${operationId}。`)
+      }
+    }
+    return next
+  }
+
+  if (operationId === 'fhir.resource.search') {
+    const rt = trimScopeId(next.resourceType)
+    if (rt === null) {
+      throw new Error('AGENT_SCOPE_CONFLICT: fhir.resource.search 缺少 resourceType。')
+    }
+    if (FALLBACK_GLOBAL_FHIR_TYPES.has(rt)) {
+      return next
+    }
+    if (!FALLBACK_PATIENT_SCOPED_FHIR_TYPES.has(rt)) {
+      throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话已绑定患者作用域，禁止检索无患者范围约束的资源类型 ${rt}。`)
+    }
+    const rawParams = next.parameters
+    if (rawParams !== undefined && (rawParams === null || typeof rawParams !== 'object' || Array.isArray(rawParams))) {
+      throw new Error('AGENT_SCOPE_CONFLICT: fhir.resource.search parameters 格式无效。')
+    }
+    const params = rawParams === undefined ? {} : { ...(rawParams as Record<string, unknown>) }
+    const pVal = params.patient
+    const eVal = params.encounter
+    if (pVal !== undefined && pVal !== null) {
+      const s = typeof pVal === 'string' ? pVal.trim() : ''
+      const expected = boundPatientId ? `Patient/${boundPatientId}` : null
+      if (!expected || (s !== expected && s !== boundPatientId)) {
+        throw new Error(`AGENT_SCOPE_CONFLICT: 禁止跨患者检索 fhir.resource.search(${rt}) patient=${String(pVal)}。`)
+      }
+    }
+    if (eVal !== undefined && eVal !== null) {
+      const s = typeof eVal === 'string' ? eVal.trim() : ''
+      const expected = boundEncounterId ? `Encounter/${boundEncounterId}` : null
+      if (!FALLBACK_ENCOUNTER_SEARCHABLE_FHIR_TYPES.has(rt) || !expected || (s !== expected && s !== boundEncounterId)) {
+        throw new Error(`AGENT_SCOPE_CONFLICT: 禁止跨就诊检索 fhir.resource.search(${rt}) encounter=${String(eVal)}。`)
+      }
+    }
+    if (pVal === undefined && eVal === undefined) {
+      if (boundPatientId !== null) {
+        params.patient = `Patient/${boundPatientId}`
+        next = { ...next, parameters: params }
+      } else if (boundEncounterId !== null && FALLBACK_ENCOUNTER_SEARCHABLE_FHIR_TYPES.has(rt)) {
+        params.encounter = `Encounter/${boundEncounterId}`
+        next = { ...next, parameters: params }
+      } else {
+        throw new Error(`AGENT_SCOPE_CONFLICT: 当前会话缺少可用于限定 fhir.resource.search(${rt}) 的患者或就诊标识。`)
+      }
+    }
+    return next
+  }
+
+  return next
 }
 
 export function createProductionHisToolsBundle(
@@ -956,9 +1695,11 @@ export function createProductionHisToolsBundle(
         throw new Error(formatAuthContextExpiredError())
       }
       const scopeAuth = delegatedSessionToScopeAuth(delegatedSession)
-      const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
+      const parsedRawInput = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
+      let input: Record<string, unknown>
       try {
-        assertBoundPatientScope(options.scopeResolver, scopeAuth, operationId, input)
+        const normalizedInput = normalizeAndAssertBoundPatientScope(options.scopeResolver, scopeAuth, operationId, parsedRawInput)
+        input = op.input.parse(normalizedInput) as Record<string, unknown>
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : String(error)
         const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
@@ -1031,7 +1772,7 @@ export function createProductionHisToolsBundle(
       if (collection?.recoverFromReceipt === true) {
         if (key === null) throw new Error('Original reference receipt key missing')
         const receiptInput = { operationId: op.id, idempotencyKey: key }
-        assertBoundPatientScope(options.scopeResolver, scopeAuth, 'command.receipt.get', receiptInput)
+        normalizeAndAssertBoundPatientScope(options.scopeResolver, scopeAuth, 'command.receipt.get', receiptInput)
         const receiptUrl = new URL(getHisOperation('command.receipt.get').http.path, scopeAuth.origin)
         receiptUrl.search = encodeQuery(receiptInput).toString()
         const receiptRequest = new Request(receiptUrl, { headers })
@@ -1175,7 +1916,7 @@ export function createProductionHisToolsBundle(
   const macroTools: ToolRegistration[] = [
     defineTool({
       name: 'macro_clinical_briefing',
-      description: '【临床工作流宏】一次性并行读取门诊可见病例、分诊生命体征、已发布检验报告、专病临床评分与完诊预览（紧凑投影）。',
+      description: '【临床工作流宏】一次性并行读取门诊可见病例、分诊生命体征、已发布检验报告、专病临床评分与完诊预览（紧凑投影，按子项汇报部分失败）。',
       parameters: {
         type: 'object',
         properties: {
@@ -1196,32 +1937,46 @@ export function createProductionHisToolsBundle(
         if (!caseId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId，请打开一个门诊病例或在参数中传入 caseId。' }] }
         }
-        try {
-          const [caseDetail, scores, completion] = await Promise.all([
-            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
-            executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }),
-            encounterId
-              ? executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId })
-              : Promise.resolve(null),
-          ])
-          return {
-            output: [{
-              type: 'text',
-              text: JSON.stringify({
-                case: compactHisOperationOutput('doctor.case.get', caseDetail),
-                clinicalScores: compactHisOperationOutput('doctor.case.clinical-scores.read', scores),
-                completionPreview: completion,
-              }),
-            }],
+        const tasks: Array<{ key: string; opId: string; promise: Promise<unknown> }> = [
+          { key: 'case', opId: 'doctor.case.get', promise: executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) },
+          { key: 'clinicalScores', opId: 'doctor.case.clinical-scores.read', promise: executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }) },
+        ]
+        if (encounterId) {
+          tasks.push({ key: 'completionPreview', opId: 'encounter.completion.preview', promise: executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }) })
+        }
+        const settled = await Promise.allSettled(tasks.map(t => t.promise))
+        const payload: Record<string, unknown> = {}
+        const errors: Record<string, string> = {}
+        let succeededCount = 0
+        settled.forEach((res, idx) => {
+          const task = tasks[idx]!
+          if (res.status === 'fulfilled') {
+            succeededCount += 1
+            payload[task.key] = task.opId === 'encounter.completion.preview'
+              ? res.value
+              : compactHisOperationOutput(task.opId, res.value)
+          } else {
+            errors[task.key] = res.reason instanceof Error ? res.reason.message : String(res.reason)
           }
-        } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+        })
+        if (!encounterId) payload.completionPreview = null
+        const hasErrors = Object.keys(errors).length > 0
+        return {
+          ...(succeededCount === 0 ? { isError: true } : {}),
+          output: [{
+            type: 'text',
+            text: JSON.stringify({
+              ...payload,
+              partialFailure: hasErrors && succeededCount > 0,
+              ...(hasErrors ? { errors } : {}),
+            }),
+          }],
         }
       },
     }),
     defineTool({
       name: 'macro_safety_completion_audit',
-      description: '【临床工作流宏】只读并行核查门诊完诊门禁、临床质控、专病评分、指南主题与医嘱组草稿适用性。',
+      description: '【临床工作流宏】只读并行核查门诊完诊门禁、临床质控、专病评分、指南主题与医嘱组草稿适用性（按子项汇报部分失败）。',
       parameters: {
         type: 'object',
         properties: {
@@ -1242,36 +1997,46 @@ export function createProductionHisToolsBundle(
         if (!caseId || !encounterId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或 encounterId。' }] }
         }
-        try {
-          const [caseDetail, completion, quality, scores, guidelines, orderSets] = await Promise.all([
-            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
-            executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }),
-            executeHisOperation(api.conversationId, 'encounter.clinical-quality.read', { encounterId, gate: 'outpatient-completion' }),
-            executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }),
-            executeHisOperation(api.conversationId, 'doctor.case.guideline-topics.read', { caseId }),
-            executeHisOperation(api.conversationId, 'doctor.case.order-set-drafts.read', { caseId }),
-          ])
-          return {
-            output: [{
-              type: 'text',
-              text: JSON.stringify({
-                caseSummary: compactHisOperationOutput('doctor.case.get', caseDetail),
-                completionPreview: completion,
-                clinicalQuality: quality,
-                clinicalScores: compactHisOperationOutput('doctor.case.clinical-scores.read', scores),
-                guidelineTopics: compactHisOperationOutput('doctor.case.guideline-topics.read', guidelines),
-                orderSetDrafts: compactHisOperationOutput('doctor.case.order-set-drafts.read', orderSets),
-              }),
-            }],
+        const tasks: Array<{ key: string; opId: string; promise: Promise<unknown> }> = [
+          { key: 'caseSummary', opId: 'doctor.case.get', promise: executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) },
+          { key: 'completionPreview', opId: 'encounter.completion.preview', promise: executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }) },
+          { key: 'clinicalQuality', opId: 'encounter.clinical-quality.read', promise: executeHisOperation(api.conversationId, 'encounter.clinical-quality.read', { encounterId, gate: 'outpatient-completion' }) },
+          { key: 'clinicalScores', opId: 'doctor.case.clinical-scores.read', promise: executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }) },
+          { key: 'guidelineTopics', opId: 'doctor.case.guideline-topics.read', promise: executeHisOperation(api.conversationId, 'doctor.case.guideline-topics.read', { caseId }) },
+          { key: 'orderSetDrafts', opId: 'doctor.case.order-set-drafts.read', promise: executeHisOperation(api.conversationId, 'doctor.case.order-set-drafts.read', { caseId }) },
+        ]
+        const settled = await Promise.allSettled(tasks.map(t => t.promise))
+        const payload: Record<string, unknown> = {}
+        const errors: Record<string, string> = {}
+        let succeededCount = 0
+        settled.forEach((res, idx) => {
+          const task = tasks[idx]!
+          if (res.status === 'fulfilled') {
+            succeededCount += 1
+            payload[task.key] = (task.opId === 'encounter.completion.preview' || task.opId === 'encounter.clinical-quality.read')
+              ? res.value
+              : compactHisOperationOutput(task.opId, res.value)
+          } else {
+            errors[task.key] = res.reason instanceof Error ? res.reason.message : String(res.reason)
           }
-        } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+        })
+        const hasErrors = Object.keys(errors).length > 0
+        return {
+          ...(succeededCount === 0 ? { isError: true } : {}),
+          output: [{
+            type: 'text',
+            text: JSON.stringify({
+              ...payload,
+              partialFailure: hasErrors && succeededCount > 0,
+              ...(hasErrors ? { errors } : {}),
+            }),
+          }],
         }
       },
     }),
     defineTool({
       name: 'macro_outpatient_write_preflight',
-      description: '【临床工作流宏】一次性读取最新 encounterVersion、病历/诊断/处方草稿版本、完诊阻断项及有效诊断/药品目录 ID，为自动写病历/诊断/处方做好准备。',
+      description: '【临床工作流宏】一次性读取最新 encounterVersion、待签批变更 changesetRev（为空时为 0）、病历/诊断/处方草稿版本、完诊阻断项及有效诊断/药品/检验目录 ID，为 clinical_changeset_propose 做好准备。',
       parameters: {
         type: 'object',
         properties: {
@@ -1292,24 +2057,51 @@ export function createProductionHisToolsBundle(
         if (!caseId || !encounterId) {
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或 encounterId。' }] }
         }
-        try {
-          const [caseDetail, catalog, completion] = await Promise.all([
-            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
-            executeHisOperation(api.conversationId, 'catalog.clinical.read', {}),
-            executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }),
-          ])
-          return {
-            output: [{
-              type: 'text',
-              text: JSON.stringify({
-                case: compactHisOperationOutput('doctor.case.get', caseDetail),
-                catalog: compactHisOperationOutput('catalog.clinical.read', catalog),
-                completionPreview: completion,
-              }),
-            }],
+        const tasks: Array<{ key: string; opId: string; promise: Promise<unknown> }> = [
+          { key: 'case', opId: 'doctor.case.get', promise: executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) },
+          { key: 'catalog', opId: 'catalog.clinical.read', promise: executeHisOperation(api.conversationId, 'catalog.clinical.read', {}) },
+          { key: 'completionPreview', opId: 'encounter.completion.preview', promise: executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }) },
+          { key: 'changeset', opId: 'clinical-changeset.read', promise: executeHisOperation(api.conversationId, 'clinical-changeset.read', { subjectKind: 'outpatient', subjectId: caseId }) },
+        ]
+        const settled = await Promise.allSettled(tasks.map(t => t.promise))
+        const payload: Record<string, unknown> = {
+          subjectKind: 'outpatient',
+          subjectId: caseId,
+        }
+        const errors: Record<string, string> = {}
+        let succeededCount = 0
+        let changesetRev: number | null = null
+        settled.forEach((res, idx) => {
+          const task = tasks[idx]!
+          if (res.status === 'fulfilled') {
+            succeededCount += 1
+            if (task.opId === 'clinical-changeset.read') {
+              const rawChangesetResp = res.value as { changeset?: { rev?: number } | null }
+              changesetRev = rawChangesetResp?.changeset === null || rawChangesetResp?.changeset === undefined
+                ? 0
+                : (typeof rawChangesetResp.changeset.rev === 'number' ? rawChangesetResp.changeset.rev : null)
+              payload.changeset = compactHisOperationOutput('clinical-changeset.read', res.value)
+            } else if (task.opId === 'encounter.completion.preview') {
+              payload.completionPreview = res.value
+            } else {
+              payload[task.key] = compactHisOperationOutput(task.opId, res.value)
+            }
+          } else {
+            errors[task.key] = res.reason instanceof Error ? res.reason.message : String(res.reason)
           }
-        } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+        })
+        payload.changesetRev = changesetRev
+        const hasErrors = Object.keys(errors).length > 0
+        return {
+          ...(succeededCount === 0 ? { isError: true } : {}),
+          output: [{
+            type: 'text',
+            text: JSON.stringify({
+              ...payload,
+              partialFailure: hasErrors && succeededCount > 0,
+              ...(hasErrors ? { errors } : {}),
+            }),
+          }],
         }
       },
     }),
@@ -1368,7 +2160,7 @@ export function createProductionHisToolsBundle(
     }),
     defineTool({
       name: 'macro_search_clinical_catalog',
-      description: '【临床目录批量检索宏】一次按多个关键词（支持 2 字简写如“血脂/肝功/肾功/血糖”）并行查询有效的检验/功能检查/影像/病理/诊断/药品目录 ID，返回极简结果永不截断。',
+      description: '【临床目录批量检索宏】一次按多个关键词（支持 2 字简写如“血脂/肝功/肾功/血糖”）并行查询有效的检验/功能检查/影像/病理/诊断/药品目录 ID。关键词零命中返回空列表（绝不回退为全量），明确区分 unfiltered / zero-match / unavailable / truncated（含 total）与 subquery-failed（全部子查询失败时返回 isError: true）。',
       parameters: {
         type: 'object',
         properties: {
@@ -1379,7 +2171,7 @@ export function createProductionHisToolsBundle(
           queries: {
             type: 'array',
             items: { type: 'string' },
-            description: '可选关键词列表（功能检查/影像/病理留空可一次返回本院全部可用项目）',
+            description: '关键词列表：功能检查/影像/病理留空返回本院全部可用与不可用项目（mode: unfiltered）；检验/诊断/药品需显式提供关键词（无隐式默认词）。',
           },
           caseId: { type: 'string' },
         },
@@ -1404,54 +2196,153 @@ export function createProductionHisToolsBundle(
                 ? 'doctor.case.imaging-services.list'
                 : 'doctor.case.pathology-services.list'
             const data = compactHisOperationOutput(opId, await executeHisOperation(api.conversationId, opId, { caseId })) as {
-              items?: Array<{ available?: boolean; id?: string; code?: string; name?: string; department?: string }>
+              total?: number
+              items?: Array<{
+                available?: boolean
+                id?: string
+                code?: string
+                name?: string
+                department?: string
+                sourceProcedures?: Array<{ code?: unknown; display?: unknown; sourceReference?: unknown; performedAt?: unknown }>
+              }>
             }
             const allItems = data.items ?? []
-            const filtered = queries.length === 0
+            const catalogTotal = typeof data.total === 'number' ? data.total : allItems.length
+            const truncated = catalogTotal > allItems.length
+            const isUnfiltered = queries.length === 0
+            const matchedItems = isUnfiltered
               ? allItems
               : allItems.filter(it => queries.some(q => (it.name ?? '').toLowerCase().includes(q.toLowerCase()) || (it.code ?? '').toLowerCase().includes(q.toLowerCase())))
-            return { output: [{ type: 'text', text: JSON.stringify({ kind: args.kind, items: filtered.length > 0 ? filtered : allItems }) }] }
+            const availableCount = matchedItems.filter(it => it.available !== false).length
+            const unavailableCount = matchedItems.length - availableCount
+            const status = matchedItems.length === 0
+              ? 'zero-match'
+              : availableCount === 0
+                ? 'unavailable'
+                : (isUnfiltered ? 'unfiltered' : 'matched')
+            return {
+              output: [{
+                type: 'text',
+                text: JSON.stringify({
+                  kind: args.kind,
+                  mode: isUnfiltered ? 'unfiltered' : 'filtered',
+                  status,
+                  ...(isUnfiltered ? {} : { queries }),
+                  total: matchedItems.length,
+                  catalogTotal,
+                  truncated,
+                  availableCount,
+                  unavailableCount,
+                  items: matchedItems,
+                  ...(status === 'zero-match' ? { message: `关键词 ${queries.join('、')} 在${args.kind}目录中未命中任何项目，未回退为全量目录。` } : {}),
+                }),
+              }],
+            }
           }
 
-          if (args.kind === 'laboratory') {
-            if (!caseId) return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
-            const keywords = queries.length > 0 ? queries : ['血常规', '肌钙蛋白', '肝功', '肾功']
-            const results: Record<string, unknown> = {}
-            await Promise.all(keywords.map(async (kw) => {
-              const expanded = LAB_SHORT_QUERY_EXPANSIONS[kw] ?? (kw.length < 3 ? `${kw}测定` : kw)
-              try {
-                const rawRes = await executeHisOperation(api.conversationId, 'doctor.case.laboratory-catalog.search', {
-                  caseId,
-                  query: expanded,
-                  page: 1,
-                  pageSize: 8,
-                })
-                results[kw] = (compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawRes) as { items?: unknown[] }).items ?? []
-              } catch (err) {
-                results[kw] = { error: err instanceof Error ? err.message : String(err) }
+          if (args.kind === 'laboratory' || args.kind === 'diagnosis' || args.kind === 'medication') {
+            if (args.kind === 'laboratory' && !caseId) {
+              return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
+            }
+            if (queries.length === 0) {
+              return {
+                isError: true,
+                output: [{
+                  type: 'text',
+                  text: JSON.stringify({
+                    kind: args.kind,
+                    status: 'missing-queries',
+                    message: `检索 ${args.kind} 目录必须提供非空 queries 关键词（已移除隐式默认关键词）；如需查看概览请直接调用 catalog_clinical_read。`,
+                  }),
+                }],
               }
-            }))
-            return { output: [{ type: 'text', text: JSON.stringify({ kind: 'laboratory', results }) }] }
-          }
-
-          if (args.kind === 'diagnosis' || args.kind === 'medication') {
-            const opId = args.kind === 'diagnosis' ? 'reference.diagnoses.search' : 'reference.medications.search'
-            const keywords = queries.length > 0 ? queries : ['高血压']
+            }
+            const opId = args.kind === 'laboratory'
+              ? 'doctor.case.laboratory-catalog.search'
+              : args.kind === 'diagnosis'
+                ? 'reference.diagnoses.search'
+                : 'reference.medications.search'
             const results: Record<string, unknown> = {}
-            await Promise.all(keywords.map(async (kw) => {
-              const effectiveQuery = kw.length < 2 ? `${kw} ` : kw
-              try {
-                const rawRes = await executeHisOperation(api.conversationId, opId, {
-                  query: effectiveQuery.trim(),
-                  page: 1,
-                  pageSize: 8,
-                })
-                results[kw] = (compactHisOperationOutput(opId, rawRes) as { items?: unknown[] }).items ?? []
-              } catch (err) {
-                results[kw] = { error: err instanceof Error ? err.message : String(err) }
+            let failedCount = 0
+            const settled = await Promise.allSettled(queries.map(async (kw) => {
+              const trimmedKw = kw.trim()
+              if (args.kind === 'diagnosis' && trimmedKw.length < 3) {
+                const rawClinical = await executeHisOperation(api.conversationId, 'catalog.clinical.read', {})
+                const compactedClinical = compactHisOperationOutput('catalog.clinical.read', rawClinical) as {
+                  diagnoses?: Array<{ id?: string; code?: string; nameZh?: string }>
+                }
+                const lower = trimmedKw.toLowerCase()
+                const matched = (compactedClinical.diagnoses ?? []).filter(item =>
+                  (item.nameZh ?? '').toLowerCase().includes(lower)
+                  || (item.code ?? '').toLowerCase().includes(lower)
+                  || (item.id ?? '').toLowerCase().includes(lower),
+                )
+                return {
+                  kw,
+                  effectiveQuery: trimmedKw,
+                  items: matched as Array<Record<string, unknown>>,
+                  total: matched.length,
+                  truncated: false,
+                  unavailableCount: 0,
+                  status: matched.length === 0 ? 'zero-match' : 'matched',
+                }
               }
+              const effectiveQuery = args.kind === 'laboratory'
+                ? (LAB_SHORT_QUERY_EXPANSIONS[kw] ?? (trimmedKw.length < 3 ? `${trimmedKw}测定` : trimmedKw))
+                : trimmedKw
+              const rawRes = await executeHisOperation(api.conversationId, opId, {
+                ...(args.kind === 'laboratory' ? { caseId } : {}),
+                query: effectiveQuery,
+                page: 1,
+                pageSize: 8,
+              })
+              const compacted = compactHisOperationOutput(opId, rawRes) as { total?: number; items?: Array<Record<string, unknown>> }
+              const items = compacted.items ?? []
+              const total = typeof compacted.total === 'number' ? compacted.total : items.length
+              const truncated = total > items.length
+              const unavailableCount = items.filter(it => it.orderable === false || it.available === false).length
+              const status = items.length === 0
+                ? 'zero-match'
+                : (unavailableCount === items.length ? 'unavailable' : 'matched')
+              return { kw, effectiveQuery, items, total, truncated, unavailableCount, status }
             }))
-            return { output: [{ type: 'text', text: JSON.stringify({ kind: args.kind, results }) }] }
+            settled.forEach((res, idx) => {
+              const kw = queries[idx]!
+              if (res.status === 'fulfilled') {
+                const { effectiveQuery, items, total, truncated, unavailableCount, status } = res.value
+                results[kw] = {
+                  status,
+                  effectiveQuery,
+                  total,
+                  truncated,
+                  ...(unavailableCount > 0 ? { unavailableCount } : {}),
+                  items,
+                }
+              } else {
+                failedCount += 1
+                results[kw] = {
+                  status: 'subquery-failed',
+                  error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+                }
+              }
+            })
+            const allFailed = failedCount === queries.length
+            const partialFailure = failedCount > 0 && failedCount < queries.length
+            return {
+              ...(allFailed ? { isError: true } : {}),
+              output: [{
+                type: 'text',
+                text: JSON.stringify({
+                  kind: args.kind,
+                  mode: 'filtered',
+                  status: allFailed ? 'subquery-failed' : (partialFailure ? 'partial-failure' : 'completed'),
+                  totalQueries: queries.length,
+                  failedCount,
+                  partialFailure,
+                  results,
+                }),
+              }],
+            }
           }
 
           return { isError: true, output: [{ type: 'text', text: `Unsupported catalog kind: ${args.kind}` }] }
@@ -1569,6 +2460,14 @@ export function createProductionHisToolsBundle(
       }
 
       if (!signalState.value.ok) {
+        let details: unknown
+        if (signalState.value.resultJson) {
+          try {
+            details = JSON.parse(signalState.value.resultJson) as unknown
+          } catch {
+            details = signalState.value.resultJson
+          }
+        }
         return {
           isError: true,
           output: [{
@@ -1576,6 +2475,7 @@ export function createProductionHisToolsBundle(
             text: JSON.stringify({
               ok: false,
               error: signalState.value.error ?? 'UI action failed',
+              ...(details === undefined ? {} : { details }),
             }),
           }],
         }
@@ -1630,7 +2530,7 @@ export function createProductionHisToolsBundle(
     ),
     makeUiBridgeTool(
       'ui_stage_form_draft',
-      '【前端 UI-SDK 表单代填（仅限未切入单轨的工作面）】将起草内容仅暂存于医生浏览器当前表单（如主诉、现病史、既往史、初步评估或非单轨辅助表单），自动跳过医生手改字段、严禁点击任何提交控件，且支持一键撤销。已切入待签批变更单轨的临床表单请改用 clinical_changeset_propose；严禁起草或填写体格检查发现。',
+      '【前端 UI-SDK 表单代填（仅限未切入单轨的工作面）】将起草内容仅暂存于医生浏览器当前非单轨辅助表单（如分诊补充备注、工作备注等），自动跳过医生手改字段、严禁点击任何提交控件，且支持一键撤销。已切入待签批变更单轨的门诊／住院核心临床表单请改用 clinical_changeset_propose；严禁起草或填写体格检查发现。',
       'stage',
       {
         type: 'object',
@@ -1640,7 +2540,7 @@ export function createProductionHisToolsBundle(
             items: {
               type: 'object',
               properties: {
-                ref: { type: 'string', description: '目标控件 label（如 现病史、既往史、初步评估，禁止填写体格检查）或 ref' },
+                ref: { type: 'string', description: '目标非单轨辅助控件 label（如 分诊补充备注、工作备注，禁止填写体格检查及单轨临床字段）或 ref' },
                 value: {},
               },
               required: ['ref', 'value'],

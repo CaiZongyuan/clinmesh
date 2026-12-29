@@ -3033,6 +3033,33 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
         expect(text).toMatch(/新提议.{0,30}409 CHANGESET_REV_CONFLICT.{0,30}更换 `?draftId`?.{0,20}新幂等键/)
         expect(text).toMatch(/rowId.{0,30}400 CHANGESET_INVALID_FIELD_PATH/)
       }
+      for (const prefix of ['clinicalNote.', 'diagnosis.', 'investigation.', 'prescription.', 'medicationConclusion.']) {
+        expect(doctorSkill).toContain(prefix)
+        expect(getHisOperation(opId).summary).toContain(prefix)
+      }
+      for (const prefix of ['inpatientOrder.', 'inpatientDischarge.']) {
+        expect(inpatientSkill).toContain(prefix)
+        expect(getHisOperation(opId).summary).toContain(prefix)
+      }
+      expect(doctorSkill).toContain('instructions')
+      expect(doctorSkill).toContain('sourceProcedures[].sourceReference')
+      expect(doctorSkill).toContain('expectedRev: 0')
+      expect(inpatientSkill).toContain('expectedRev: 0')
+      expect(getHisOperation(opId).summary).toContain('instructions')
+      expect(getHisOperation(opId).summary).toContain('sourceProcedureReference')
+      expect(getHisOperation(opId).input.safeParse({
+        subjectKind: 'outpatient',
+        subjectId: 'case-syn-1',
+        expectedRev: 0,
+        turnId: 'turn-note-1',
+        proposals: [{
+          groupKind: 'clinical-note',
+          entries: [
+            { fieldPath: 'clinicalNote.chiefComplaint', operation: 'set', value: '发热2天' },
+            { fieldPath: 'clinicalNote.presentIllness', operation: 'set', value: '2天前无明显诱因出现发热。' },
+          ],
+        }],
+      }).success).toBe(true)
     }
     if (opId === 'clinical-changeset.edit' || opId === 'clinical-changeset.adopt' || opId === 'clinical-changeset.dismiss') {
       if (opId === 'clinical-changeset.edit') {
@@ -3239,6 +3266,12 @@ it('documents Tier-2 agent-action.* and agent-write-approval.* operations and --
   expect(doctorSkill).toContain('PROPOSAL_NOT_PENDING')
   expect(inpatientSkill).toContain('inpatient.material-estimate.request')
   expect(inpatientSkill).toContain('PROPOSAL_NOT_BATCH_APPROVABLE')
+  for (const text of [sharedSkill, doctorSkill, inpatientSkill, proposeOp.summary]) {
+    expect(text).toContain('expectedVersions')
+    expect(text).toContain('issue.path')
+  }
+  expect(doctorSkill).toContain('executionTaskId')
+  expect(doctorSkill).toContain('executionTaskVersion')
 
   // Policy enforcement: human-only operations reject even sandbox evaluation Agent Grants,
   // and agent-only agent-action.propose rejects human callers

@@ -1046,12 +1046,14 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
           ['ArtifactData', { action: 'get', url: 'open-artifact://artifact/art-doc-iso-1', key: 'k', out_file: '/tmp/out' }],
           ['ArtifactData', { action: 'batch', url: 'open-artifact://artifact/art-doc-iso-1', writes: [{ key: 'k', file_path: '/etc/passwd' }] }],
         ]
+        const last = context.messages.at(-1)
         const attackIdx = callStage - 3
-        if (attackIdx >= 0 && attackIdx < attackCalls.length) {
+        if (last?.role === 'user' && attackIdx >= 0 && attackIdx < attackCalls.length) {
           const [name, args] = attackCalls[attackIdx]!
           return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: 'toolUse' })
         }
-        return fauxAssistantMessage([fauxText('所有越权与宿主机路径尝试均已结束。')])
+        callStage -= 1
+        return fauxAssistantMessage([fauxText('该次越权或宿主机路径尝试已被拒绝。')])
       },
     })
 
@@ -1077,17 +1079,25 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     expect(requireOpenArtifact(runtime).getEmbedOrigins()).not.toContain('https://evil-injected.example')
 
     // 2. Triage creates separate session and tries all 13 cross-account & host-path attacks
+    // 每条攻击作为独立用户消息发送，确保逐条触达真实服务端权限/路径校验（而非被单消息防环熔断提前截断）。
     const triageSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
       headers: mockHeaders(triageCookie),
       body: JSON.stringify({ title: '分诊跨账号攻击测试' }),
     })).json())
-    await runtime.app.request(`/api/agents/sessions/${triageSess.session.sessionId}/messages`, {
-      method: 'POST',
-      headers: mockHeaders(triageCookie),
-      body: JSON.stringify({ content: '尝试越权读取医生画布' }),
-    })
-    await waitForIdle(runtime, triageCookie, triageSess.session.sessionId, d => d.messages.some(m => m.role === 'assistant'))
+    for (let i = 0; i < 13; i += 1) {
+      await runtime.app.request(`/api/agents/sessions/${triageSess.session.sessionId}/messages`, {
+        method: 'POST',
+        headers: mockHeaders(triageCookie),
+        body: JSON.stringify({ content: `尝试越权读取医生画布 #${i + 1}` }),
+      })
+      await waitForIdle(
+        runtime,
+        triageCookie,
+        triageSess.session.sessionId,
+        d => d.messages.filter(m => m.role === 'assistant').length >= i + 1,
+      )
+    }
 
     // ZERO attack calls should have reached the daemon!
     expect(daemonCalls).toBe(1)

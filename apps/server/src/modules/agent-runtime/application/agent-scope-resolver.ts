@@ -507,12 +507,53 @@ function assertSubResourceOwnership(
     return ports
   }
 
-  if (operationId === 'doctor.completed-cases.list' || operationId === 'evidence.external-report.list' || operationId === 'longitudinal.work-item.list') {
+  if (
+    operationId === 'doctor.completed-cases.list'
+    || operationId === 'evidence.external-report.list'
+    || operationId === 'longitudinal.work-item.list'
+    || operationId === 'longitudinal.closure.list'
+    || operationId === 'longitudinal.care-plan.list'
+  ) {
     const requestedPatientId = trimOrNull(input.patientId)
     if (requestedPatientId === null || bound.patientId === null || requestedPatientId !== bound.patientId) {
       scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），${operationId} 必须显式限定当前患者 patientId。`)
     }
     return
+  }
+
+  if (operationId === 'longitudinal.closure.read') {
+    const id = trimOrNull(input.closureId)
+    if (id === null) {
+      scopeConflict('longitudinal.closure.read 缺少 closureId。')
+    }
+    const ownerPatientId = requirePorts().getLongitudinal?.()?.findClosurePatientId(ws, id)
+    if (!ownerPatientId || !bound.patientId || ownerPatientId !== bound.patientId) {
+      scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），禁止跨患者读取检查闭环 closureId=${id}。`)
+    }
+    return
+  }
+
+  if (operationId === 'agent-action.list') {
+    if (input.nonPatientOnly === true) {
+      scopeConflict('当前会话已绑定患者作用域，禁止通过 agent-action.list(nonPatientOnly=true) 查询非患者级全局提议。')
+    }
+    const requestedPatientId = trimOrNull(input.patientId)
+    const subjectKind = trimOrNull(input.subjectKind)
+    const subjectId = trimOrNull(input.subjectId)
+    if (subjectId !== null && subjectKind === null) {
+      scopeConflict('agent-action.list 传入 subjectId 时必须同时指定 subjectKind。')
+    }
+    if (requestedPatientId !== null) {
+      if (bound.patientId === null || requestedPatientId !== bound.patientId) {
+        scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），禁止跨患者查询操作提议 patientId=${requestedPatientId}。`)
+      }
+      return
+    }
+    if (subjectKind !== null && subjectId !== null) {
+      // inspectRecord has already validated subjectKind/subjectId belongs to bound scope.
+      return
+    }
+    scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），agent-action.list 必须限定当前患者 patientId 或当前主体。`)
   }
 
   if (operationId === 'longitudinal.work-item.read' || operationId === 'longitudinal.work-item.outreach.list') {
@@ -558,6 +599,20 @@ function assertSubResourceOwnership(
         lookupInpatientAdmission(p, ws, subjectId),
         `care-team.list(inpatient/${subjectId})`,
       )
+      return
+    }
+    if (subjectKind === 'diagnostic-closure') {
+      const ownerPatientId = p.getLongitudinal?.()?.findClosurePatientId(ws, subjectId)
+      if (!ownerPatientId || !bound.patientId || ownerPatientId !== bound.patientId) {
+        scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），禁止跨患者查询检查闭环照护团队 subjectId=${subjectId}。`)
+      }
+      return
+    }
+    if (subjectKind === 'care-plan') {
+      const plan = lookupFhirResourceOwnership(p, ws, 'CarePlan', subjectId)
+      if (!plan || !bound.patientId || plan.patientId !== bound.patientId) {
+        scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），禁止跨患者查询照护计划照护团队 subjectId=${subjectId}。`)
+      }
       return
     }
     scopeConflict(`当前会话已绑定患者作用域，暂不支持查询 subjectKind=${subjectKind} 的照护团队记录。`)
@@ -1074,6 +1129,18 @@ function assertScopeWithPorts(
         if (subjectId !== bound.patientId) {
           scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId}），禁止跨患者访问 patient/${subjectId}。`)
         }
+      } else if (subjectKind === 'diagnostic-closure') {
+        const p = ports ?? scopeConflict(`当前会话已绑定患者作用域，无法在无数据库上下文时验证检查闭环 diagnostic-closure/${subjectId} 归属。`)
+        const ownerPatientId = p.getLongitudinal?.()?.findClosurePatientId(ws, subjectId)
+        if (!ownerPatientId || bound.patientId === null || ownerPatientId !== bound.patientId) {
+          scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），禁止跨患者访问检查闭环 diagnostic-closure/${subjectId}。`)
+        }
+      } else if (subjectKind === 'care-plan') {
+        const p = ports ?? scopeConflict(`当前会话已绑定患者作用域，无法在无数据库上下文时验证照护计划 care-plan/${subjectId} 归属。`)
+        const plan = lookupFhirResourceOwnership(p, ws, 'CarePlan', subjectId)
+        if (!plan || bound.patientId === null || plan.patientId !== bound.patientId) {
+          scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），禁止跨患者访问照护计划 care-plan/${subjectId}。`)
+        }
       }
     }
 
@@ -1145,12 +1212,77 @@ function resolveClinicalSubjectWithPorts(
   return null
 }
 
+const BOUND_PATIENT_AUTOFILL_LIST_OPS = new Set([
+  'doctor.completed-cases.list',
+  'evidence.external-report.list',
+  'longitudinal.work-item.list',
+  'longitudinal.closure.list',
+  'longitudinal.care-plan.list',
+  'agent-action.list',
+])
+
+function normalizeAndAssertScopeWithPorts(
+  ports: AgentScopeLookupPorts | undefined,
+  auth: AssistantSessionScope,
+  operationId: string,
+  rawArgs: Record<string, unknown>,
+): Record<string, unknown> {
+  const isBound =
+    trimOrNull(auth.patientId ?? null) !== null
+    || trimOrNull(auth.encounterId) !== null
+    || trimOrNull(auth.caseId) !== null
+  if (!isBound) return rawArgs
+
+  if (BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS.has(operationId)) {
+    scopeConflict(`当前会话已绑定单一患者作用域，禁止调用跨患者操作 ${operationId}。`)
+  }
+
+  // First check explicit scope fields so any explicit conflict is rejected instead of overwritten.
+  assertScopeWithPorts(ports, auth, undefined, rawArgs)
+  const bound = enrichBoundScope(ports, auth)
+
+  let next: Record<string, unknown> = { ...rawArgs }
+  if (BOUND_PATIENT_AUTOFILL_LIST_OPS.has(operationId)) {
+    if (operationId === 'agent-action.list' && next.nonPatientOnly === true) {
+      scopeConflict('当前会话已绑定患者作用域，禁止通过 agent-action.list(nonPatientOnly=true) 查询非患者级全局提议。')
+    }
+    if (next.patientId === undefined && bound.patientId !== null) {
+      if (operationId !== 'agent-action.list' || (next.subjectKind === undefined && next.subjectId === undefined)) {
+        next = { ...next, patientId: bound.patientId }
+      }
+    }
+  } else if (operationId === 'fhir.resource.search') {
+    const resourceType = trimOrNull(next.resourceType)
+    if (resourceType !== null && !GLOBAL_FHIR_RESOURCE_TYPES.has(resourceType) && PATIENT_SCOPED_FHIR_SEARCH_TYPES.has(resourceType)) {
+      const rawParams = next.parameters
+      if (rawParams === undefined || (rawParams !== null && typeof rawParams === 'object' && !Array.isArray(rawParams))) {
+        const params = rawParams === undefined ? {} : { ...(rawParams as Record<string, unknown>) }
+        if (params.patient === undefined && params.encounter === undefined) {
+          if (bound.patientId !== null) {
+            params.patient = `Patient/${bound.patientId}`
+            next = { ...next, parameters: params }
+          } else if (bound.encounterId !== null && ENCOUNTER_SEARCHABLE_FHIR_TYPES.has(resourceType)) {
+            params.encounter = `Encounter/${bound.encounterId}`
+            next = { ...next, parameters: params }
+          }
+        }
+      }
+    }
+  }
+
+  assertScopeWithPorts(ports, auth, operationId, next)
+  return next
+}
+
 export function createAgentScopeResolverFromPorts(ports: AgentScopeLookupPorts): AgentScopeResolverPort {
   return {
     resolveAuthoritativeSessionScope: input => resolveScopeWithPorts(ports, input),
     resolveClinicalSubject: input => resolveClinicalSubjectWithPorts(ports, input),
     assertBoundPatientScopeForOperation: (auth, operationId, rawArgs) => (
       assertScopeWithPorts(ports, auth, operationId, rawArgs)
+    ),
+    normalizeAndAssertBoundPatientScopeForOperation: (auth, operationId, rawArgs) => (
+      normalizeAndAssertScopeWithPorts(ports, auth, operationId, rawArgs)
     ),
   }
 }
