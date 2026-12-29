@@ -11,6 +11,7 @@ afterEach(() => {
   cleanup()
   clients.splice(0).forEach(client => client.clear())
   sessionStorage.clear()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -93,14 +94,17 @@ describe('GoldenCaseEntry', () => {
     expect(screen.getByRole('group', { name: '岗位办理' })).toBeTruthy()
   })
 
-  it('previsitMode 为 human 且后端返回患者入口链接时，使用顶层页面导航跳转进入 /p/previsit（无 iframe）', async () => {
+  it('previsitMode 为 human 且后端返回患者入口链接时，通过同步预开新标签页打开 /p/previsit（零 iframe、切断 opener），同时保留原页并进入医生站', async () => {
     const entryPath = `/p/previsit#${'a'.repeat(43)}`
+    let releasePrepare!: () => void
+    const prepareGate = new Promise<void>(resolve => { releasePrepare = resolve })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
       if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { input: { selection: { previsitMode: string } } }
         expect(body.input.selection.previsitMode).toBe('human')
+        await prepareGate
         return Response.json({
           auditId: 'audit-1',
           requestId: 'req-1',
@@ -152,15 +156,384 @@ describe('GoldenCaseEntry', () => {
       })
     }))
 
+    const placeholderTab = {
+      closed: false,
+      opener: window as Window | null,
+      location: { replace: vi.fn() },
+      focus: vi.fn(),
+      close: vi.fn(function (this: { closed: boolean }) { this.closed = true }),
+    }
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(placeholderTab as unknown as Window)
+    const onContinue = vi.fn()
+    const { container } = renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: '开始体验' }))
+
+    // 在 prepare 返回前即已同步预开空白标签页并切断 opener，规避浏览器异步弹窗拦截
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy).toHaveBeenCalledWith('about:blank', '_blank')
+    expect(placeholderTab.opener).toBeNull()
+    expect(placeholderTab.location.replace).not.toHaveBeenCalled()
+
+    releasePrepare()
+
+    const expectedUrl = new URL(entryPath, window.location.origin).href
+    await waitFor(() => expect(placeholderTab.location.replace).toHaveBeenCalledWith(expectedUrl))
+    expect(placeholderTab.focus).toHaveBeenCalledTimes(1)
+    expect(placeholderTab.close).not.toHaveBeenCalled()
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith('case-1'))
+    expect(container.querySelector('iframe')).toBeNull()
+    openSpy.mockRestore()
+  })
+
+  it('prepare 返回失败或缺少 patientEntryPath 时关闭预开空白标签页；manual 与 ai 模式不预开新标签页', async () => {
+    let mode: 'error-409' | 'no-link' | 'manual' = 'error-409'
+    let manualPrepared = false
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        if (mode === 'manual') manualPrepared = true
+        if (mode === 'error-409') {
+          return Response.json({
+            error: {
+              code: 'GOLDEN_CASE_ALREADY_ACTIVE',
+              message: '已有进行中的体验',
+              details: { activeRun: exampleRun() },
+            },
+          }, { status: 409 })
+        }
+        return Response.json({
+          auditId: 'audit-no-link',
+          requestId: 'req-no-link',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-manual',
+            packageVersion: '2026-12-15.r1',
+            name: '冠心病门诊评估',
+            nameEn: 'Coronary outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-a',
+              title: '劳力性胸闷三周伴外院资料',
+              titleEn: 'Exertional chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-1',
+              sourceHash: 'a'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: mode === 'manual' ? 'registration' : 'doctor',
+              outpatientCaseId: 'case-no-link',
+              registrationId: mode === 'manual' ? undefined : 'reg-no-link',
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const createTab = () => ({
+      closed: false,
+      opener: window as Window | null,
+      location: { replace: vi.fn() },
+      focus: vi.fn(),
+      close: vi.fn(function (this: { closed: boolean }) { this.closed = true }),
+    })
+    const tabFor409 = createTab()
+    const tabForNoLink = createTab()
+    const openSpy = vi.spyOn(window, 'open')
+      .mockReturnValueOnce(tabFor409 as unknown as Window)
+      .mockReturnValueOnce(tabForNoLink as unknown as Window)
+
+    const user = userEvent.setup()
+    const { unmount } = renderEntry()
+
+    // 1) 409 冲突时立即关闭预开空白页并弹出恢复对话
+    await user.click(await screen.findByRole('button', { name: '开始体验' }))
+    await waitFor(() => expect(tabFor409.close).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    unmount()
+    sessionStorage.clear()
+
+    // 2) 响应未返回 patientEntryPath 时关闭预开空白页
+    mode = 'no-link'
+    const second = renderEntry()
+    await user.click(await screen.findByRole('button', { name: '开始体验' }))
+    await waitFor(() => expect(tabForNoLink.close).toHaveBeenCalledTimes(1))
+    expect(tabForNoLink.location.replace).not.toHaveBeenCalled()
+    second.unmount()
+    sessionStorage.clear()
+
+    // 3) 逐岗核对（manual）不调用 window.open
+    openSpy.mockClear()
+    mode = 'manual'
+    renderEntry()
+    await user.click(await screen.findByRole('button', { name: '逐岗核对' }))
+    await user.click(screen.getByRole('button', { name: '开始体验' }))
+    await waitFor(() => expect(manualPrepared).toBe(true))
+    expect(openSpy).not.toHaveBeenCalled()
+    openSpy.mockRestore()
+  })
+
+  it('浏览器拦截 window.open 时不覆盖当前页，展示带 noopener noreferrer 的新标签页兜底链接并在点击后继续进入医生站', async () => {
+    const entryPath = `/p/previsit#${'b'.repeat(43)}`
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        return Response.json({
+          auditId: 'audit-blocked',
+          requestId: 'req-blocked',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-ai-previsit-human',
+            packageVersion: '2026-12-15.r1',
+            name: '冠心病门诊评估',
+            nameEn: 'Coronary outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-a',
+              title: '劳力性胸闷三周伴外院资料',
+              titleEn: 'Exertional chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-1',
+              sourceHash: 'a'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'case-blocked',
+              registrationId: 'reg-blocked',
+              encounterId: 'enc-blocked',
+              patientEntryPath: entryPath,
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+    const onContinue = vi.fn()
+    renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: '开始体验' }))
+
+    const fallbackLink = await screen.findByRole('link', { name: '在新标签页打开预问诊' })
+    expect(fallbackLink.getAttribute('href')).toBe(entryPath)
+    expect(fallbackLink.getAttribute('target')).toBe('_blank')
+    expect(fallbackLink.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(fallbackLink.hasAttribute('data-agent-secret')).toBe(true)
+    expect(onContinue).not.toHaveBeenCalled()
+
+    // 阻止 jsdom 尝试真实跳转并验证点击后清理提示并进入医生站
+    fallbackLink.addEventListener('click', event => event.preventDefault())
+    await user.click(fallbackLink)
+    expect(onContinue).toHaveBeenCalledWith('case-blocked')
+    expect(screen.queryByRole('link', { name: '在新标签页打开预问诊' })).toBeNull()
+    openSpy.mockRestore()
+  })
+
+  it('注入 onNavigate 时委托调用方打开预问诊并继续保留原页', async () => {
+    const entryPath = `/p/previsit#${'c'.repeat(43)}`
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        return Response.json({
+          auditId: 'audit-nav',
+          requestId: 'req-nav',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-ai-previsit-human',
+            packageVersion: '2026-12-15.r1',
+            name: '冠心病门诊评估',
+            nameEn: 'Coronary outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-a',
+              title: '劳力性胸闷三周伴外院资料',
+              titleEn: 'Exertional chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-1',
+              sourceHash: 'a'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'case-nav',
+              registrationId: 'reg-nav',
+              encounterId: 'enc-nav',
+              patientEntryPath: entryPath,
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const openSpy = vi.spyOn(window, 'open')
     const onNavigate = vi.fn()
     const onContinue = vi.fn()
-    const { container } = renderEntry({ onNavigate, onContinue })
+    renderEntry({ onNavigate, onContinue })
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: '开始体验' }))
 
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(entryPath))
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith('case-nav'))
+    expect(openSpy).not.toHaveBeenCalled()
+    openSpy.mockRestore()
+  })
+
+  it('DR-11 重新开始且选择亲自体验预问诊时，同样通过同步预开新标签页打开 /p/previsit 并保留原页', async () => {
+    const activeRun = exampleRun()
+    const entryPath = `/p/previsit#${'d'.repeat(43)}`
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active')) return Response.json([activeRun])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        return Response.json({
+          auditId: 'audit-restart-human',
+          requestId: 'req-restart-human',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-ai-previsit-human',
+            packageVersion: '2026-12-15.r1',
+            name: '心血管内科门诊评估',
+            nameEn: 'Cardiology outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-b',
+              title: '间断活动后胸闷两周伴外院资料',
+              titleEn: 'Intermittent chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-b3',
+              sourceHash: 'd'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'outpatient-case-b4',
+              registrationId: 'reg-b4',
+              encounterId: 'enc-b4',
+              patientEntryPath: entryPath,
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const placeholderTab = {
+      closed: false,
+      opener: window as Window | null,
+      location: { replace: vi.fn() },
+      focus: vi.fn(),
+      close: vi.fn(function (this: { closed: boolean }) { this.closed = true }),
+    }
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(placeholderTab as unknown as Window)
+    const onContinue = vi.fn()
+    renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    const caseBButton = await screen.findByRole('button', { name: /病例二/ })
+    await waitFor(() => expect(caseBButton.textContent).toContain('进行中'))
+    await user.click(caseBButton)
+    await user.click(await screen.findByRole('button', { name: '重新开始' }))
+    await user.click(await screen.findByRole('button', { name: '结束并重新开始' }))
+
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy).toHaveBeenCalledWith('about:blank', '_blank')
+    expect(placeholderTab.opener).toBeNull()
+    const expectedUrl = new URL(entryPath, window.location.origin).href
+    await waitFor(() => expect(placeholderTab.location.replace).toHaveBeenCalledWith(expectedUrl))
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith('outpatient-case-b4'))
+    openSpy.mockRestore()
+  })
+
+  it('prepare 尚未返回前组件已卸载时，关闭预开空白页且请求返回后不再重新弹窗或触发 onContinue', async () => {
+    const entryPath = `/p/previsit#${'e'.repeat(43)}`
+    let releasePrepare!: () => void
+    const prepareGate = new Promise<void>(resolve => { releasePrepare = resolve })
+    let prepareResolved = false
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        await prepareGate
+        prepareResolved = true
+        return Response.json({
+          auditId: 'audit-unmount',
+          requestId: 'req-unmount',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-ai-previsit-human',
+            packageVersion: '2026-12-15.r1',
+            name: '冠心病门诊评估',
+            nameEn: 'Coronary outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-a',
+              title: '劳力性胸闷三周伴外院资料',
+              titleEn: 'Exertional chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-1',
+              sourceHash: 'a'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'case-unmount',
+              registrationId: 'reg-unmount',
+              encounterId: 'enc-unmount',
+              patientEntryPath: entryPath,
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const placeholderTab = {
+      closed: false,
+      opener: window as Window | null,
+      location: { replace: vi.fn() },
+      focus: vi.fn(),
+      close: vi.fn(function (this: { closed: boolean }) { this.closed = true }),
+    }
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(placeholderTab as unknown as Window)
+    const onContinue = vi.fn()
+    const { unmount } = renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: '开始体验' }))
+    expect(openSpy).toHaveBeenCalledTimes(1)
+
+    // 请求尚在进行时卸载组件：关闭占位页
+    unmount()
+    expect(placeholderTab.close).toHaveBeenCalledTimes(1)
+
+    // 后端随后返回：不得再次 window.open、不得跳转旧页、不得触发 onContinue
+    releasePrepare()
+    await waitFor(() => expect(prepareResolved).toBe(true))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(placeholderTab.location.replace).not.toHaveBeenCalled()
     expect(onContinue).not.toHaveBeenCalled()
-    expect(container.querySelector('iframe')).toBeNull()
+    openSpy.mockRestore()
   })
 
   it('previsitMode 为 ai 时进入医生站并展示后台预问诊状态', async () => {

@@ -102,50 +102,58 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       await captureParityScreenshot(adminPage, 'parity-role-switcher-1440px.png')
       await adminPage.keyboard.press('Escape')
 
-      // ── Step B: 390px 患者端亲自体验预问诊（React 19 + @clinmesh/ui） ──
+      // ── Step B: 390px 患者端亲自体验预问诊（React 19 + @clinmesh/ui，新标签页打开且不覆盖原工作台） ──
       await entry.getByRole('button', { name: /病例一/ }).click()
       await expect(entry.getByRole('button', { name: /亲自体验预问诊/ })).toHaveAttribute('aria-pressed', 'true')
 
-      // 切换为 390×844 移动端视口并点击开始体验 -> 验证真实顶层导航直达 /p/previsit（零 iframe）
-      await adminPage.setViewportSize({ width: 390, height: 844 })
-      await entry.getByRole('button', { name: '开始体验', exact: true }).click()
-      await expect(adminPage).toHaveURL(/\/p\/previsit/)
-      await expect(adminPage.locator('iframe')).toHaveCount(0)
+      // 点击开始体验 -> 验证预问诊在新标签页直达 /p/previsit（零 iframe、切断 opener），原页保留在 /scenario-data
+      const [previsitPage] = await Promise.all([
+        adminContext.waitForEvent('page'),
+        entry.getByRole('button', { name: '开始体验', exact: true }).click(),
+      ])
+      const previsitGuards = attachRuntimeErrorGuards(previsitPage)
+      await previsitGuards.installCspListener()
+      await previsitPage.setViewportSize({ width: 390, height: 844 })
+      await expect(previsitPage).toHaveURL(/\/p\/previsit/)
+      await expect(previsitPage.locator('iframe')).toHaveCount(0)
+      expect(await previsitPage.evaluate(() => window.opener)).toBeNull()
+      await expect(adminPage).toHaveURL(/\/scenario-data/)
 
-      await expect(adminPage.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
-      await expect(adminPage.getByLabel('回复')).toBeEnabled()
+      await expect(previsitPage.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
+      await expect(previsitPage.getByLabel('回复')).toBeEnabled()
 
       // 确认真实心内科挂号/候诊提示与无横向溢出
-      await expect(adminPage.getByText(/心血管内科/).first()).toBeVisible()
-      expect(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await expect(previsitPage.getByText(/心血管内科/).first()).toBeVisible()
+      expect(await previsitPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
       // 填写主诉并进入多轮预问诊（检查持久输入框与原话）
-      await adminPage.getByLabel('回复').fill('最近三周快走和爬两层楼时胸骨后发紧，休息五分钟能缓解。')
-      await adminPage.getByRole('button', { name: '发送', exact: true }).click()
-      await expect(adminPage.getByText('还有什么想补充给医生的？')).toBeVisible()
-      await captureParityScreenshot(adminPage, 'parity-patient-390px.png')
-      await adminPage.getByLabel('回复').fill('现在没有不舒服')
-      await adminPage.getByRole('button', { name: '发送', exact: true }).click()
-      await expect(adminPage.getByText('现在没有不舒服', { exact: true })).toBeVisible()
+      await previsitPage.getByLabel('回复').fill('最近三周快走和爬两层楼时胸骨后发紧，休息五分钟能缓解。')
+      await previsitPage.getByRole('button', { name: '发送', exact: true }).click()
+      await expect(previsitPage.getByText('还有什么想补充给医生的？')).toBeVisible()
+      await captureParityScreenshot(previsitPage, 'parity-patient-390px.png')
+      await previsitPage.getByLabel('回复').fill('现在没有不舒服')
+      await previsitPage.getByRole('button', { name: '发送', exact: true }).click()
+      await expect(previsitPage.getByText('现在没有不舒服', { exact: true })).toBeVisible()
 
       // 诊前交付随身外院冠脉报告（角色卡快捷交付）并返回对话
-      await adminPage.getByRole('button', { name: '添加资料', exact: true }).click()
-      const carriedBtn = adminPage.getByRole('button', { name: /提交随身报告/ })
+      await previsitPage.getByRole('button', { name: '添加资料', exact: true }).click()
+      const carriedBtn = previsitPage.getByRole('button', { name: /提交随身报告/ })
       await expect(carriedBtn).toBeVisible()
       await carriedBtn.click()
-      await expect(adminPage.getByText(/已上传|等待医生核对/).first()).toBeVisible()
-      await adminPage.getByRole('button', { name: '关闭' }).click()
+      await expect(previsitPage.getByText(/已上传|等待医生核对/).first()).toBeVisible()
+      await previsitPage.getByRole('button', { name: '关闭' }).click()
 
       // 走完并确认提交给医生
-      await adminPage.getByText('查看', {exact:true}).click()
-      await expect(adminPage.getByRole('button', { name: '交给医生' })).toBeVisible()
-      await adminPage.getByRole('button', { name: '交给医生' }).click()
-      await expect(adminPage.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
+      await previsitPage.getByText('查看', { exact: true }).click()
+      await expect(previsitPage.getByRole('button', { name: '交给医生' })).toBeVisible()
+      await previsitPage.getByRole('button', { name: '交给医生' }).click()
+      await expect(previsitPage.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
+      await previsitGuards.assertClean()
+      await previsitPage.close()
       await adminGuards.assertClean()
 
-      // ── Step C: 恢复 1440×900 桌面端，卡片角色切换器切回门诊医生站并完成核心交互 ──
-      await adminPage.setViewportSize({ width: 1440, height: 900 })
-      await adminPage.goto(`${server.origin}/scenario-data`)
+      // ── Step C: 原页保持在 1440×900 桌面端，卡片角色切换器切回门诊医生站并完成核心交互 ──
+      await expect(adminPage).toHaveURL(/\/scenario-data/)
       await adminPage.getByRole('button', { name: '用户菜单' }).click()
       await adminPage.locator('[data-role-card-switcher]').getByRole('menuitemradio', { name: /门诊医生/ }).click()
       await expect(adminPage).toHaveURL(/\/consultation/)
