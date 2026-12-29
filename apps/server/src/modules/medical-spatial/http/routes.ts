@@ -1,4 +1,5 @@
 import {
+  isAllowedMedicalSpatialCoreProxyPath,
   isMedicalSpatialParentOrigin,
   medicalSpatialCreateSessionRequestSchema,
   medicalSpatialCreateStudySessionRequestSchema,
@@ -211,6 +212,45 @@ export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono
       return context.json(session, 201)
     } catch (error) {
       return medicalSpatialErrorResponse(context, error, 'The clinical imaging study identifier is invalid')
+    }
+  })
+
+  router.on(['GET', 'POST'], '/api/medical-spatial/v1/leases/:leaseId/core/*', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const method = context.req.raw.method.toUpperCase()
+      if (method !== 'GET' && method !== 'POST') {
+        return context.json(apiErrorBody(context, 'METHOD_NOT_ALLOWED', '不支持的 HTTP 方法。'), 405)
+      }
+      if (method === 'POST') {
+        identity.assertTrustedMutation(context.req.raw.headers)
+      }
+      const actor = await resolveHumanActor(context)
+      const leaseId = medicalSpatialSafeIdSchema.parse(context.req.param('leaseId'))
+      const parsedUrl = new URL(context.req.raw.url)
+      const marker = `/api/medical-spatial/v1/leases/${encodeURIComponent(leaseId)}/core`
+      const rawPrefix = `/api/medical-spatial/v1/leases/${context.req.param('leaseId')}/core`
+      const corePath = parsedUrl.pathname.startsWith(rawPrefix)
+        ? parsedUrl.pathname.slice(rawPrefix.length)
+        : parsedUrl.pathname.startsWith(marker)
+          ? parsedUrl.pathname.slice(marker.length)
+          : ''
+      if (!isAllowedMedicalSpatialCoreProxyPath(method, corePath)) {
+        throw new MedicalSpatialError('MEDICAL_SPATIAL_PROXY_PATH_FORBIDDEN', '不允许访问该三维影像核心接口路径。', 403)
+      }
+      const body = method === 'POST' ? await context.req.raw.arrayBuffer() : null
+      return await medicalSpatial.proxyCoreRequest({
+        actor,
+        leaseId,
+        method,
+        corePath,
+        search: parsedUrl.search,
+        headers: context.req.raw.headers,
+        body,
+        signal: context.req.raw.signal,
+      })
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The Medical Spatial proxy request is invalid')
     }
   })
 

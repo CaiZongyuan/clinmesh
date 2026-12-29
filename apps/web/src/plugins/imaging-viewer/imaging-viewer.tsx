@@ -163,7 +163,7 @@ export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }:
         </Button>
       </div>
       {activeViewMode === '3d' && clinicalContext !== undefined ? (
-        <div className="min-h-0 flex-1 overflow-auto p-2">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <MedicalSpatialClinicalViewerSlot
             key={`${clinicalContext.scopeKey}:${study.studyId}`}
             locale={locale}

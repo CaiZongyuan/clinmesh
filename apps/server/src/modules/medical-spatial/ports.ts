@@ -55,6 +55,7 @@ export interface MedicalSpatialStudioOpenOptions {
   readonly parentOrigin: string
   readonly readOnly?: boolean | undefined
   readonly headless?: boolean | undefined
+  readonly allowAllProjects?: boolean | undefined
   readonly seedFixture?: 'none' | 'synthetic-phantom' | undefined
 }
 
@@ -121,6 +122,16 @@ export interface MedicalSpatialPort {
     readonly actor: ActorContext
     readonly leaseId: string
   }): MedicalSpatialReleaseLeaseResponse
+  proxyCoreRequest(input: {
+    readonly actor: ActorContext
+    readonly leaseId: string
+    readonly method: 'GET' | 'POST'
+    readonly corePath: string
+    readonly search: string
+    readonly headers: Headers
+    readonly body?: ArrayBuffer | null | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<Response>
   getHealthStatus(): ModuleHealthStatus
   shutdown(): Promise<void>
 }

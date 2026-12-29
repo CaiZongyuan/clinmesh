@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   MEDICAL_SPATIAL_EMBED_PROTOCOL,
   MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
+  buildMedicalSpatialCoreProxyBasePath,
   containsLocalFilesystemPath,
   containsMedicalSpatialSecret,
+  isAllowedMedicalSpatialCoreProxyPath,
+  isMedicalSpatialCoreExportPath,
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
   medicalSpatialCreateSessionRequestSchema,
@@ -14,6 +17,7 @@ import {
   medicalSpatialRuntimeConfigSchema,
   medicalSpatialSessionResponseSchema,
   medicalSpatialStatusResponseSchema,
+  medicalSpatialViewerPreferencesSchema,
   sanitizeMedicalSpatialPublicMessage,
 } from '../src/medical-spatial.ts'
 import { ASSEMBLY_PRESET_DEFINITIONS, CONTRACT_MODULE_IDS } from '../src/module-ids.ts'
@@ -105,10 +109,9 @@ describe('medical-spatial contracts', () => {
       leaseId: 'lease-001',
       leaseExpiresAt: '2026-12-29T12:00:00.000Z',
       renewIntervalMs: 60_000,
-      origin: 'http://127.0.0.1:45123',
+      coreProxyBasePath: buildMedicalSpatialCoreProxyBasePath('lease-001'),
       workspaceId: 'ws-ms-1',
       projectId: 'clinical-study',
-      sessionToken: 'ms_browser_test_token',
       readOnly: true,
       volumeRef: 'vol-ct-1@1',
       assistantEnabled: false,
@@ -118,6 +121,24 @@ describe('medical-spatial contracts', () => {
       degradedMessage: null,
     })
     expect(session.readOnly).toBe(true)
+    expect(session.coreProxyBasePath).toBe('/api/medical-spatial/v1/leases/lease-001/core')
+
+    expect(isAllowedMedicalSpatialCoreProxyPath('GET', '/v1/health')).toBe(true)
+    expect(isAllowedMedicalSpatialCoreProxyPath('GET', '/v1/assets/asset-01')).toBe(true)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/project.list')).toBe(true)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/admin/shutdown')).toBe(false)
+    expect(isAllowedMedicalSpatialCoreProxyPath('DELETE', '/v1/assets/asset-01')).toBe(false)
+    expect(isAllowedMedicalSpatialCoreProxyPath('GET', '/v1/assets/../../etc/passwd')).toBe(false)
+    expect(isMedicalSpatialCoreExportPath('/v1/projects/p1/export')).toBe(true)
+    expect(isMedicalSpatialCoreExportPath('/v1/operations/project.export')).toBe(true)
+    expect(isMedicalSpatialCoreExportPath('/v1/operations/project.list')).toBe(false)
+
+    expect(medicalSpatialViewerPreferencesSchema.parse({})).toEqual({
+      hangingLayout: '2x2',
+      defaultCtWindowPreset: 'lung',
+      maskOpacityPct: 45,
+      contourOnly: false,
+    })
 
     expect(medicalSpatialRenewLeaseResponseSchema.parse({
       leaseId: 'lease-001',

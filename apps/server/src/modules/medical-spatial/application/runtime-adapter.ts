@@ -1,8 +1,7 @@
-import { fork } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   MEDICAL_SPATIAL_DEFAULT_CLINICAL_PROJECT_ID,
@@ -82,10 +81,6 @@ function resolveDefaultServerEntryFromRoot(rootDir: string): string {
   return monorepoEntry
 }
 
-function resolveDefaultWebDirFromRoot(rootDir: string): string {
-  return join(rootDir, 'apps', 'studio', 'dist')
-}
-
 function resolveAutoWorkerFromRoot(rootDir: string): { command: string; args: readonly string[] } | undefined {
   const candidates = process.platform === 'win32'
     ? [
@@ -106,28 +101,6 @@ function resolveAutoWorkerFromRoot(rootDir: string): { command: string; args: re
     }
   }
   return undefined
-}
-
-function resolveHostWorkerFromRoot(rootDir: string | undefined): string | undefined {
-  if (rootDir === undefined) return undefined
-  const candidates = [
-    join(rootDir, 'packages', 'host', 'dist', 'runtime-worker.js'),
-    join(rootDir, 'node_modules', '@medical-spatial', 'host', 'dist', 'runtime-worker.js'),
-  ]
-  for (const candidate of candidates) {
-    if (isRegularFile(candidate)) return candidate
-  }
-  return undefined
-}
-
-function isHostPackageResolvable(): boolean {
-  try {
-    const req = createRequire(import.meta.url)
-    req.resolve('@medical-spatial/host/runtime')
-    return true
-  } catch {
-    return false
-  }
 }
 
 function isExecutableResolvable(command: string, env: Readonly<Record<string, string | undefined>>): boolean {
@@ -174,11 +147,7 @@ export function resolveMedicalSpatialRuntimeConfig(input: {
       ? resolveDefaultServerEntryFromRoot(resolvedRoot)
       : undefined
   const rawWebDir = explicit.webDir ?? envWebDir
-  const webDir = rawWebDir !== undefined
-    ? resolve(rawWebDir)
-    : resolvedRoot !== undefined
-      ? resolveDefaultWebDirFromRoot(resolvedRoot)
-      : undefined
+  const webDir = rawWebDir !== undefined ? resolve(rawWebDir) : undefined
 
   let workerCommand = explicit.workerCommand ?? envWorkerCommand
   let workerArgs: readonly string[] | undefined = explicit.workerArgs ?? envWorkerArgs
@@ -271,31 +240,7 @@ export function diagnoseMedicalSpatialRuntime(
       pythonWorkerAvailable: false,
       pythonWorkerStatus: config.workerCommand === undefined ? 'unconfigured' : 'missing',
       degradedReasonCode: 'SERVER_ENTRY_MISSING',
-      degradedMessage: '未检测到 Medical Spatial Core 服务端入口产物，请先构建外部运行时或检查服务端配置。',
-    }
-  }
-
-  if (config.webDir === undefined || !isRegularFile(join(config.webDir, 'index.html'))) {
-    return {
-      state: 'unavailable',
-      available: false,
-      clinicalBridgeAvailable: false,
-      pythonWorkerAvailable: false,
-      pythonWorkerStatus: config.workerCommand === undefined ? 'unconfigured' : 'missing',
-      degradedReasonCode: 'WEB_BUNDLE_MISSING',
-      degradedMessage: '未检测到 Medical Spatial Studio 静态资源包（index.html），请检查前端静态构建目录配置。',
-    }
-  }
-
-  if (!isHostPackageResolvable() && resolveHostWorkerFromRoot(config.root) === undefined) {
-    return {
-      state: 'unavailable',
-      available: false,
-      clinicalBridgeAvailable: false,
-      pythonWorkerAvailable: false,
-      pythonWorkerStatus: config.workerCommand === undefined ? 'unconfigured' : 'missing',
-      degradedReasonCode: 'HOST_PACKAGE_MISSING',
-      degradedMessage: '未安装可选宿主适配器 @medical-spatial/host 且未检测到外部宿主 worker 产物，已安全降级。',
+      degradedMessage: '未检测到 Medical Spatial Core 服务端入口产物，请先构建外部 Core 运行时或检查服务端配置。',
     }
   }
 
@@ -332,6 +277,7 @@ interface ManagedWorkerInstance {
   readonly parentOrigin: string
   readonly readOnly: boolean
   readonly headless: boolean
+  readonly allowAllProjects: boolean
   readonly ready: Promise<MedicalSpatialStudioSession>
   readonly closed: Promise<void>
   readonly leases: Map<string, NodeJS.Timeout>
@@ -350,13 +296,217 @@ const rawStudioSessionSchema = z.object({
   segmentationRef: z.string().min(1).optional(),
 })
 
+const HEADLESS_CORE_WORKER_SCRIPT = `
+import { subscribe } from "node:diagnostics_channel";
+import { existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const READ_ONLY_PERMISSIONS = [
+  "workspace.read",
+  "project.read",
+  "artifact.read",
+  "asset.read",
+  "events.read",
+  "comment.read",
+];
+const RESEARCH_WRITE_PERMISSIONS = [
+  ...READ_ONLY_PERMISSIONS,
+  "workspace.write",
+  "project.write",
+  "artifact.write",
+  "artifact.export",
+  "review.approve",
+  "review.reject",
+  "comment.write",
+];
+
+function sendIpc(payload) {
+  if (typeof process.send === "function" && process.connected) {
+    process.send(payload);
+  }
+}
+
+function sendIpcAsync(payload) {
+  return new Promise((done) => {
+    if (typeof process.send !== "function" || !process.connected) { done(); return; }
+    try { process.send(payload, () => done()); } catch { done(); }
+  });
+}
+
+async function inspectExistingStudy(origin, workspaceId, projectId, sessionToken) {
+  const headers = {
+    Origin: origin,
+    "X-MS-Session": sessionToken,
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  const listResp = await fetch(origin + "/v1/operations/project.list", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ workspaceId, input: { limit: 100 } }),
+  });
+  const listJson = await listResp.json().catch(() => null);
+  const items = listJson?.data?.items ?? [];
+  if (!items.some((p) => p && p.projectId === projectId)) return {};
+  const inspectResp = await fetch(origin + "/v1/operations/project.inspect", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ workspaceId, projectId, input: {} }),
+  });
+  const inspectJson = await inspectResp.json().catch(() => null);
+  const artifacts = inspectJson?.data?.artifacts ?? [];
+  const volume = artifacts.find((e) => e?.artifact?.kind === "volume")?.pinnedRef;
+  const segmentation = artifacts.find((e) => e?.artifact?.kind === "segmentation")?.pinnedRef;
+  return {
+    ...(volume ? { volumeRef: volume.id + "@" + volume.revision } : {}),
+    ...(segmentation ? { segmentationRef: segmentation.id + "@" + segmentation.revision } : {}),
+  };
+}
+
+async function launch(config) {
+  let timer;
+  let service;
+  let httpServer;
+  let sessionToken;
+  try {
+    const resolvedWorkspaceDir = resolve(String(config.workspaceDir || "").trim());
+    if (config.readOnly && !config.allowAllProjects && !existsSync(join(resolvedWorkspaceDir, "core.sqlite"))) {
+      throw new Error("Read-only clinical workspace has no existing study");
+    }
+    const resolvedServerEntry = resolve(String(config.serverEntry || "").trim());
+    if (!statSync(resolvedServerEntry).isFile()) {
+      throw new Error("Configured Core server entry file was not found");
+    }
+    const lifetimeMs = typeof config.maxLifetimeMs === "number" && Number.isSafeInteger(config.maxLifetimeMs) && config.maxLifetimeMs >= 100
+      ? config.maxLifetimeMs
+      : 3600000;
+    let shuttingDown = false;
+    let resolveShutdown;
+    const shutdownPromise = new Promise((r) => { resolveShutdown = r; });
+    const triggerShutdown = () => { if (!shuttingDown) { shuttingDown = true; resolveShutdown(); } };
+    const armLifetime = (ms) => { clearTimeout(timer); timer = setTimeout(triggerShutdown, ms); };
+
+    process.once("disconnect", triggerShutdown);
+    process.once("SIGINT", triggerShutdown);
+    process.once("SIGTERM", triggerShutdown);
+    process.on("message", (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "stop") triggerShutdown();
+      else if (msg.type === "renew" && !shuttingDown) {
+        const nextMs = typeof msg.extendMs === "number" && msg.extendMs >= 100 ? msg.extendMs : lifetimeMs;
+        armLifetime(nextMs);
+      }
+    });
+
+    subscribe("http.server.request.start", (rawEvent) => {
+      if (service && rawEvent?.socket?.localPort === service.port && rawEvent?.server) {
+        httpServer = rawEvent.server;
+      }
+    });
+
+    process.env.MS_RESEARCH_EXECUTOR_MODE = "unavailable";
+    const serverMod = await import(pathToFileURL(resolvedServerEntry).href);
+    if (typeof serverMod.ensureWorkspaceService !== "function") {
+      throw new Error("Core server entry does not export ensureWorkspaceService");
+    }
+    const workerCmd = typeof config.workerCommand === "string" ? config.workerCommand.trim() : "";
+    const workerOptions = workerCmd
+      ? { commandSpec: { command: workerCmd, args: Array.isArray(config.workerArgs) ? [...config.workerArgs] : [] } }
+      : undefined;
+
+    service = await serverMod.ensureWorkspaceService({
+      workspaceDir: resolvedWorkspaceDir,
+      hostName: "clinmesh-medical-spatial-core",
+      host: "127.0.0.1",
+      port: 0,
+      mode: "host-managed",
+      persistentWorker: true,
+      ...(workerOptions ? { workerOptions } : {}),
+      allowedEmbedOrigins: [],
+      allowedImportRoots: [],
+      allowedRestoreRoots: [],
+    });
+    if (!service.isOwner) {
+      throw new Error("Workspace busy");
+    }
+
+    const origin = service.baseUrl;
+    const { workspaceId } = service.discovery;
+    armLifetime(lifetimeMs);
+    const tokenLifetimeMs = Math.max(lifetimeMs * 24, 24 * 60 * 60 * 1000);
+    const issued = service.authManager.issueCredential({
+      principal: {
+        actorId: config.readOnly ? "clinmesh-readonly-operator" : "clinmesh-research-operator",
+        actorType: "human",
+        principalKind: "browser",
+        origin,
+        allowedWorkspaces: [workspaceId],
+        allowedProjects: config.allowAllProjects ? ["*"] : [config.projectId],
+        expiresAt: new Date(Date.now() + tokenLifetimeMs).toISOString(),
+        permissions: config.readOnly ? READ_ONLY_PERMISSIONS : RESEARCH_WRITE_PERMISSIONS,
+      },
+    });
+    sessionToken = issued.token;
+
+    const study = await inspectExistingStudy(origin, workspaceId, config.projectId, sessionToken).catch(() => ({}));
+    if (config.readOnly && !config.allowAllProjects && !study.volumeRef) {
+      throw new Error("Read-only clinical study has no volume reference");
+    }
+    if (!shuttingDown) {
+      sendIpc({
+        type: "ready",
+        session: {
+          origin,
+          workspaceId,
+          projectId: config.projectId,
+          sessionToken,
+          ...study,
+        },
+      });
+      await shutdownPromise;
+    }
+  } catch (err) {
+    await sendIpcAsync({ type: "error", message: err instanceof Error ? err.message : String(err) });
+    process.exitCode = 1;
+  } finally {
+    clearTimeout(timer);
+    if (sessionToken) service?.authManager?.revokeToken(sessionToken);
+    const stopped = service?.stop?.();
+    httpServer?.closeAllConnections?.();
+    await stopped;
+    if (process.connected) process.disconnect();
+  }
+}
+
+const startupConfig = await new Promise((resolveMsg) => {
+  const t = setTimeout(() => resolveMsg(null), 15000);
+  const onDisconnect = () => { clearTimeout(t); resolveMsg(null); };
+  const onMessage = (msg) => {
+    if (msg && typeof msg === "object" && msg.type === "start" && msg.config) {
+      clearTimeout(t);
+      process.off("disconnect", onDisconnect);
+      process.off("message", onMessage);
+      resolveMsg(msg.config);
+    }
+  };
+  process.once("disconnect", onDisconnect);
+  process.on("message", onMessage);
+});
+
+if (startupConfig) {
+  await launch(startupConfig);
+} else {
+  process.exitCode = 1;
+}
+`
+
 /**
- * Fallback managed worker launcher compatible with `@medical-spatial/host`'s
- * `runtime-worker.js` IPC protocol when running against a local built checkout
- * without installing `@medical-spatial/host` into `node_modules`.
+ * Self-contained headless Core process manager.
+ * Directly boots Medical Spatial Core (`ensureWorkspaceService`) + Python 3.12 Worker
+ * in an isolated Node IPC child process with zero dependency on `@medical-spatial/host` or `apps/studio`.
  */
-function createWorkerIpcStudioRuntime(
-  workerModulePath: string,
+function createHeadlessCoreRuntime(
   options: MedicalSpatialStudioRuntimeFactoryOptions,
 ): MedicalSpatialStudioRuntime {
   const resolvedRoot = options.root ? resolve(options.root) : undefined
@@ -364,11 +514,6 @@ function createWorkerIpcStudioRuntime(
     ? resolve(options.serverEntry)
     : resolvedRoot
       ? resolveDefaultServerEntryFromRoot(resolvedRoot)
-      : undefined
-  const resolvedWebDir = options.webDir
-    ? resolve(options.webDir)
-    : resolvedRoot
-      ? resolveDefaultWebDirFromRoot(resolvedRoot)
       : undefined
   if (resolvedServerEntry === undefined) {
     throw new MedicalSpatialError(
@@ -408,16 +553,10 @@ function createWorkerIpcStudioRuntime(
     readonly session: MedicalSpatialStudioSession
   }> {
     const readOnly = openOpts.readOnly ?? false
-    const headless = openOpts.headless ?? false
-    const seedFixture = openOpts.seedFixture ?? 'none'
+    const headless = true
+    const allowAllProjects = openOpts.allowAllProjects ?? false
     if (disposed || !isMedicalSpatialParentOrigin(openOpts.parentOrigin)) {
       throw new MedicalSpatialError('MEDICAL_SPATIAL_UNAVAILABLE', '无效的 Medical Spatial 启动参数。', 503, 'SIDECAR_UNAVAILABLE')
-    }
-    if (readOnly && seedFixture !== 'none') {
-      throw new MedicalSpatialError('MEDICAL_SPATIAL_INVALID_STATE', '只读模式禁止写入示例体模。', 400)
-    }
-    if (!headless && resolvedWebDir === undefined) {
-      throw new MedicalSpatialError('MEDICAL_SPATIAL_UNAVAILABLE', '缺少 Studio 静态目录配置。', 503, 'WEB_BUNDLE_MISSING')
     }
 
     const key = resolve(openOpts.workspaceDir.trim())
@@ -430,7 +569,7 @@ function createWorkerIpcStudioRuntime(
       if (
         existing.parentOrigin !== openOpts.parentOrigin
         || existing.readOnly !== readOnly
-        || existing.headless !== headless
+        || existing.allowAllProjects !== allowAllProjects
       ) {
         throw new MedicalSpatialError('MEDICAL_SPATIAL_WORKSPACE_BUSY', '目标影像工作空间正以其他模式运行，请稍后重试。', 409)
       }
@@ -447,9 +586,8 @@ function createWorkerIpcStudioRuntime(
       ),
     )
 
-    const child = fork(workerModulePath, [], {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', HEADLESS_CORE_WORKER_SCRIPT], {
       cwd: workerCwd,
-      execArgv: [],
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: childEnv,
     })
@@ -479,6 +617,7 @@ function createWorkerIpcStudioRuntime(
       parentOrigin: openOpts.parentOrigin,
       readOnly,
       headless,
+      allowAllProjects,
       closed,
       stopping: false,
       leases: new Map(),
@@ -495,14 +634,14 @@ function createWorkerIpcStudioRuntime(
         rejectStartup = rej
         child.on('message', (value: unknown) => {
           if (value === null || typeof value !== 'object') {
-            failStartupAfterStop(new Error('Invalid Studio worker message'))
+            failStartupAfterStop(new Error('Invalid Core worker message'))
             return
           }
           const msg = value as { type?: unknown; session?: unknown; message?: unknown }
           if (msg.type === 'error') {
             clearTimeout(timeout)
             failStartupAfterStop(
-              new Error(sanitizeMedicalSpatialPublicMessage(msg.message, 'Studio sidecar unavailable')),
+              new Error(sanitizeMedicalSpatialPublicMessage(msg.message, 'Medical Spatial Core unavailable')),
             )
             return
           }
@@ -511,7 +650,7 @@ function createWorkerIpcStudioRuntime(
             try {
               const session = rawStudioSessionSchema.parse(msg.session)
               if (session.projectId !== options.projectId) {
-                throw new Error('Unexpected Studio project')
+                throw new Error('Unexpected Core project')
               }
               if (!startupSettled) {
                 startupSettled = true
@@ -519,7 +658,7 @@ function createWorkerIpcStudioRuntime(
               }
             } catch (err) {
               failStartupAfterStop(
-                new Error(sanitizeMedicalSpatialPublicMessage(err, 'Invalid Studio session')),
+                new Error(sanitizeMedicalSpatialPublicMessage(err, 'Invalid Core session')),
               )
             }
           }
@@ -559,7 +698,7 @@ function createWorkerIpcStudioRuntime(
     }
 
     const timeout = setTimeout(() => {
-      failStartupAfterStop(new Error('Studio startup timed out'))
+      failStartupAfterStop(new Error('Medical Spatial Core startup timed out'))
     }, STARTUP_TIMEOUT_MS)
     instances.set(key, instance)
 
@@ -571,7 +710,7 @@ function createWorkerIpcStudioRuntime(
       for (const timer of instance.leases.values()) clearTimeout(timer)
       instance.leases.clear()
       instances.delete(key)
-      settleStartupError(pendingStartupError ?? new Error('Studio sidecar closed'))
+      settleStartupError(pendingStartupError ?? new Error('Medical Spatial Core sidecar closed'))
       finish()
     }
     child.once('error', () => (child.pid ? void instance.stop() : cleanup()))
@@ -582,13 +721,10 @@ function createWorkerIpcStudioRuntime(
         type: 'start',
         config: {
           workspaceDir: key,
-          parentOrigin: openOpts.parentOrigin,
           projectId: options.projectId,
           readOnly,
-          headless,
-          seedFixture,
+          allowAllProjects,
           serverEntry: resolvedServerEntry,
-          ...(resolvedWebDir === undefined ? {} : { webDir: resolvedWebDir }),
           ...(options.workerCommand === undefined ? {} : { workerCommand: options.workerCommand }),
           ...(options.workerArgs === undefined ? {} : { workerArgs: [...options.workerArgs] }),
           maxLifetimeMs: options.maxLifetimeMs,
@@ -602,7 +738,7 @@ function createWorkerIpcStudioRuntime(
   return {
     async acquire(openOpts: MedicalSpatialStudioOpenOptions): Promise<MedicalSpatialStudioLease> {
       const readOnly = openOpts.readOnly ?? false
-      const headless = openOpts.headless ?? false
+      const allowAllProjects = openOpts.allowAllProjects ?? false
       const { instance, session } = await openInstance(openOpts)
       const key = resolve(openOpts.workspaceDir.trim())
       if (
@@ -610,7 +746,7 @@ function createWorkerIpcStudioRuntime(
         || instance.stopping
         || instance.parentOrigin !== openOpts.parentOrigin
         || instance.readOnly !== readOnly
-        || instance.headless !== headless
+        || instance.allowAllProjects !== allowAllProjects
         || instance.leases.size >= MAX_LEASES_PER_WORKSPACE
       ) {
         throw new MedicalSpatialError('MEDICAL_SPATIAL_UNAVAILABLE', '三维影像工作空间暂时不可用。', 503, 'SIDECAR_UNAVAILABLE')
@@ -655,37 +791,7 @@ function createWorkerIpcStudioRuntime(
 
 export function createDefaultMedicalSpatialRuntimeFactory(): MedicalSpatialRuntimeFactory {
   return async (options: MedicalSpatialStudioRuntimeFactoryOptions): Promise<MedicalSpatialStudioRuntime> => {
-    try {
-      const hostMod = await import('@medical-spatial/host/runtime')
-      if (typeof hostMod.createStudioRuntime === 'function') {
-        return hostMod.createStudioRuntime({
-          ...(options.root === undefined ? {} : { root: options.root }),
-          ...(options.serverEntry === undefined ? {} : { serverEntry: options.serverEntry }),
-          ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
-          ...(options.workerCommand === undefined ? {} : { workerCommand: options.workerCommand }),
-          ...(options.workerArgs === undefined ? {} : { workerArgs: options.workerArgs }),
-          projectId: options.projectId,
-          leaseTtlMs: options.leaseTtlMs,
-          idleGraceMs: options.idleGraceMs,
-          maxLifetimeMs: options.maxLifetimeMs,
-          maxSessions: options.maxSessions,
-        })
-      }
-    } catch {
-      // Optional package not installed in node_modules; fall back to local built runtime-worker.js if present.
-    }
-
-    const fallbackWorker = resolveHostWorkerFromRoot(options.root)
-    if (fallbackWorker !== undefined) {
-      return createWorkerIpcStudioRuntime(fallbackWorker, options)
-    }
-
-    throw new MedicalSpatialError(
-      'MEDICAL_SPATIAL_UNAVAILABLE',
-      '未安装 @medical-spatial/host 宿主运行时包，三维影像服务已降级。',
-      503,
-      'HOST_PACKAGE_MISSING',
-    )
+    return createHeadlessCoreRuntime(options)
   }
 }
 

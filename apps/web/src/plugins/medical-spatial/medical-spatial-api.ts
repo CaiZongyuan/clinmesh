@@ -1,6 +1,4 @@
 import {
-  isMedicalSpatialLoopbackOrigin,
-  isMedicalSpatialParentOrigin,
   medicalSpatialReleaseLeaseResponseSchema,
   medicalSpatialRenewLeaseResponseSchema,
   medicalSpatialSessionResponseSchema,
@@ -11,6 +9,7 @@ import {
   type MedicalSpatialSessionResponse,
   type MedicalSpatialStatusResponse,
 } from '@clinmesh/contracts/medical-spatial'
+import { useEffect, useRef, useState } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { markModuleDisabledFromError } from '../../shell/module-availability.ts'
 import { buildPractitionerRoleHeader } from '../../shell/page-practitioner-role.ts'
@@ -214,22 +213,78 @@ export async function releaseMedicalSpatialLease(
 }
 
 /**
- * 构造 Medical Spatial Studio 嵌入 iframe URL。
- * 安全不变量：`sessionToken` 绝不拼入 URL 查询参数或 hash，仅在 `ready` 握手后通过 `postMessage` 传递。
+ * 托管原生三维影像租约生命周期：
+ * - 周期性调用 `POST /api/medical-spatial/v1/leases/:leaseId/renew` 保活；
+ * - 注册 `sign-out` 清理钩子（退登立即销毁客户端状态并释放租约）；
+ * - 监听 `pagehide` 与组件卸载，单次幂等释放服务端租约。
  */
-export function buildMedicalSpatialIframeUrl(
-  session: Pick<MedicalSpatialSessionResponse, 'origin' | 'workspaceId' | 'readOnly'>,
-  parentOrigin: string,
-): string | null {
-  if (!isMedicalSpatialLoopbackOrigin(session.origin) || !isMedicalSpatialParentOrigin(parentOrigin)) {
-    return null
-  }
-  const url = new URL(session.origin)
-  url.searchParams.set('embed', '1')
-  url.searchParams.set('parentOrigin', parentOrigin)
-  url.searchParams.set('workspaceId', session.workspaceId)
-  if (session.readOnly) {
-    url.searchParams.set('readOnly', '1')
-  }
-  return url.href
+export function useMedicalSpatialLeaseLifecycle(options: {
+  readonly session: MedicalSpatialSessionResponse | null
+  readonly practitionerRoleId?: string | null | undefined
+  readonly onRenewError?: ((message: string) => void) | undefined
+  readonly onInvalidated?: (() => void) | undefined
+}): { readonly invalidated: boolean; readonly renewError: string | null } {
+  const { session, practitionerRoleId, onRenewError, onInvalidated } = options
+  const [invalidated, setInvalidated] = useState(false)
+  const [renewError, setRenewError] = useState<string | null>(null)
+  const callbacksRef = useRef({ onRenewError, onInvalidated })
+  callbacksRef.current = { onRenewError, onInvalidated }
+
+  useEffect(() => {
+    setInvalidated(false)
+    setRenewError(null)
+    if (session === null) return
+
+    let disposed = false
+    let leaseReleased = false
+
+    const releaseOnce = () => {
+      if (leaseReleased) return
+      leaseReleased = true
+      void releaseMedicalSpatialLease(session.leaseId, {
+        keepalive: true,
+        practitionerRoleId,
+      }).catch(() => undefined)
+    }
+
+    const unregisterSignOut = registerActiveMedicalSpatialLease({
+      leaseId: session.leaseId,
+      practitionerRoleId: practitionerRoleId ?? undefined,
+      onInvalidate: () => {
+        disposed = true
+        leaseReleased = true
+        setInvalidated(true)
+        callbacksRef.current.onInvalidated?.()
+      },
+    })
+
+    const handlePageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) {
+        disposed = true
+        releaseOnce()
+      }
+    }
+
+    window.addEventListener('pagehide', handlePageHide)
+
+    const heartbeatTimer = window.setInterval(() => {
+      if (disposed) return
+      void renewMedicalSpatialLease(session.leaseId, { practitionerRoleId }).catch(() => {
+        if (disposed) return
+        const msg = '三维影像租约续期失败，请重新连接会话。'
+        setRenewError(msg)
+        callbacksRef.current.onRenewError?.(msg)
+      })
+    }, session.renewIntervalMs)
+
+    return () => {
+      disposed = true
+      window.clearInterval(heartbeatTimer)
+      window.removeEventListener('pagehide', handlePageHide)
+      unregisterSignOut()
+      releaseOnce()
+    }
+  }, [practitionerRoleId, session?.leaseId, session?.renewIntervalMs])
+
+  return { invalidated, renewError }
 }

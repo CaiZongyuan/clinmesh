@@ -3,6 +3,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   MEDICAL_SPATIAL_DEFAULT_RENEW_INTERVAL_MS,
+  buildMedicalSpatialCoreProxyBasePath,
+  isAllowedMedicalSpatialCoreProxyPath,
+  isMedicalSpatialCoreExportPath,
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
   medicalSpatialCreateSessionRequestSchema,
@@ -35,6 +38,7 @@ import {
   type MedicalSpatialStudyImporter,
 } from '../ports.ts'
 import {
+  assertMedicalSpatialExportAllowed,
   assertMedicalSpatialWriteOutAllowed,
   isMedicalSpatialExportAllowed,
   isMedicalSpatialWriteOutAllowed,
@@ -68,6 +72,9 @@ interface TrackedLease {
   readonly leaseId: string
   readonly runtimeKey: string
   readonly workspaceDir: string
+  readonly coreOrigin: string
+  readonly coreSessionToken: string
+  readonly coreWorkspaceId: string
   readonly actorId: string
   readonly practitionerRoleId: string | undefined
   readonly workspaceId: string
@@ -77,6 +84,25 @@ interface TrackedLease {
   readonly studyId?: string | undefined
   leaseExpiresAtMs: number
 }
+
+const FORWARDED_CORE_REQUEST_HEADERS = [
+  'accept',
+  'content-type',
+  'range',
+  'x-ms-file-name',
+  'x-ms-workspace-id',
+  'x-ms-project-id',
+  'last-event-id',
+] as const
+
+const FORWARDED_CORE_RESPONSE_HEADERS = [
+  'content-type',
+  'content-range',
+  'accept-ranges',
+  'content-disposition',
+  'x-ms-asset-sha256',
+  'x-ms-cache',
+] as const
 
 export interface MedicalSpatialServiceOptions {
   readonly config?: MedicalSpatialRuntimeConfig | undefined
@@ -241,6 +267,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     readonly workspaceDir: string
     readonly parentOrigin: string
     readonly readOnly: boolean
+    readonly allowAllProjects: boolean
     readonly actor: ActorContext
     readonly studyId?: string | undefined
     readonly failureFallbackMessage: string
@@ -253,7 +280,8 @@ export class MedicalSpatialService implements MedicalSpatialPort {
         workspaceDir: input.workspaceDir,
         parentOrigin: input.parentOrigin,
         readOnly: input.readOnly,
-        headless: false,
+        headless: true,
+        allowAllProjects: input.allowAllProjects,
         seedFixture: 'none',
       })
     } catch (error) {
@@ -281,6 +309,9 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       leaseId: lease.leaseId,
       runtimeKey: input.runtimeKey,
       workspaceDir: input.workspaceDir,
+      coreOrigin: lease.origin,
+      coreSessionToken: lease.sessionToken,
+      coreWorkspaceId: lease.workspaceId,
       actorId: input.actor.actorId,
       practitionerRoleId: input.actor.practitionerRoleId,
       workspaceId: input.actor.workspaceId,
@@ -373,8 +404,9 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       workspaceDir: sessionWorkspaceDir,
       parentOrigin,
       readOnly,
+      allowAllProjects: true,
       actor: input.actor,
-      failureFallbackMessage: 'Medical Spatial 侧车启动失败，请稍后重试。',
+      failureFallbackMessage: 'Medical Spatial Core 启动失败，请稍后重试。',
       nonLoopbackMessage: '侧车返回了非本机回环地址，已拒绝建立会话。',
     })
 
@@ -382,10 +414,9 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       leaseId: lease.leaseId,
       leaseExpiresAt: lease.leaseExpiresAt,
       renewIntervalMs: computeRenewIntervalMs(this.#config.leaseTtlMs),
-      origin: lease.origin,
+      coreProxyBasePath: buildMedicalSpatialCoreProxyBasePath(lease.leaseId),
       workspaceId: lease.workspaceId,
       projectId: lease.projectId,
-      sessionToken: lease.sessionToken,
       readOnly,
       ...(lease.volumeRef === undefined ? {} : { volumeRef: lease.volumeRef }),
       ...(lease.segmentationRef === undefined ? {} : { segmentationRef: lease.segmentationRef }),
@@ -548,6 +579,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       workspaceDir: studyWorkspaceDir,
       parentOrigin,
       readOnly: true,
+      allowAllProjects: false,
       actor: input.actor,
       studyId: input.studyId,
       failureFallbackMessage: '三维 MPR 只读阅片启动失败，请切回 2D 常规阅片。',
@@ -558,10 +590,9 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       leaseId: lease.leaseId,
       leaseExpiresAt: lease.leaseExpiresAt,
       renewIntervalMs: computeRenewIntervalMs(this.#config.leaseTtlMs),
-      origin: lease.origin,
+      coreProxyBasePath: buildMedicalSpatialCoreProxyBasePath(lease.leaseId),
       workspaceId: lease.workspaceId,
       projectId: cachedStudy.projectId,
-      sessionToken: lease.sessionToken,
       readOnly: true,
       volumeRef: lease.volumeRef ?? cachedStudy.volumeRef,
       assistantEnabled: false,
@@ -630,6 +661,101 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     return medicalSpatialReleaseLeaseResponseSchema.parse({
       leaseId: tracked.leaseId,
       released: true,
+    })
+  }
+
+  async proxyCoreRequest(input: {
+    readonly actor: ActorContext
+    readonly leaseId: string
+    readonly method: 'GET' | 'POST'
+    readonly corePath: string
+    readonly search: string
+    readonly headers: Headers
+    readonly body?: ArrayBuffer | null | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<Response> {
+    this.#assertOpen()
+    this.#assertHumanActor(input.actor)
+    this.#pruneExpiredLeases()
+
+    const tracked = this.#leases.get(input.leaseId)
+    if (tracked === undefined) {
+      throw new MedicalSpatialError('MEDICAL_SPATIAL_LEASE_NOT_FOUND', '三维影像会话租约不存在或已过期。', 404)
+    }
+    if (tracked.actorId !== input.actor.actorId || tracked.workspaceId !== input.actor.workspaceId) {
+      throw new MedicalSpatialError('MEDICAL_SPATIAL_LEASE_FORBIDDEN', '无权访问其他账号的三维影像租约。', 403)
+    }
+    if (tracked.epoch !== input.actor.epoch || tracked.practitionerRoleId !== input.actor.practitionerRoleId) {
+      this.#releaseTrackedLease(tracked)
+      throw new MedicalSpatialError('MEDICAL_SPATIAL_LEASE_EXPIRED', '执业岗位或工作区世代已变更，原三维影像租约已失效。', 409)
+    }
+    if (!isAllowedMedicalSpatialCoreProxyPath(input.method, input.corePath)) {
+      throw new MedicalSpatialError('MEDICAL_SPATIAL_PROXY_PATH_FORBIDDEN', '不允许访问该三维影像核心接口路径。', 403)
+    }
+    if (isMedicalSpatialCoreExportPath(input.corePath)) {
+      assertMedicalSpatialExportAllowed(
+        { operation: input.corePath, roleCode: input.actor.roleCode },
+        this.#deploymentPolicy,
+      )
+    }
+    if (!isMedicalSpatialLoopbackOrigin(tracked.coreOrigin)) {
+      throw new MedicalSpatialError('MEDICAL_SPATIAL_UNAVAILABLE', '侧车回环地址校验失败。', 503, 'SIDECAR_UNAVAILABLE')
+    }
+
+    const forwardHeaders = new Headers()
+    forwardHeaders.set('Origin', tracked.coreOrigin)
+    forwardHeaders.set('X-MS-Session', tracked.coreSessionToken)
+    for (const name of FORWARDED_CORE_REQUEST_HEADERS) {
+      const val = input.headers.get(name)
+      if (val !== null) {
+        forwardHeaders.set(name, val)
+      }
+    }
+
+    const upstreamUrl = `${tracked.coreOrigin}${input.corePath}${input.search}`
+    const maxAttempts = input.method === 'GET' ? 2 : 1
+    let upstream: Response | undefined
+    let lastError: unknown
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        upstream = await fetch(upstreamUrl, {
+          method: input.method,
+          headers: forwardHeaders,
+          ...(input.method === 'POST' && input.body !== undefined && input.body !== null
+            ? { body: new Uint8Array(input.body) }
+            : {}),
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        })
+        break
+      } catch (error) {
+        lastError = error
+        if (attempt + 1 < maxAttempts && !input.signal?.aborted) {
+          await new Promise(resolveWait => setTimeout(resolveWait, 100))
+        }
+      }
+    }
+
+    if (upstream === undefined) {
+      throw new MedicalSpatialError(
+        'MEDICAL_SPATIAL_UNAVAILABLE',
+        sanitizeMedicalSpatialPublicMessage(lastError, '无法连接本地三维影像核心服务，请重新连接或重试。'),
+        503,
+        'SIDECAR_UNAVAILABLE',
+      )
+    }
+
+    const responseHeaders = new Headers()
+    responseHeaders.set('Cache-Control', 'no-store')
+    for (const name of FORWARDED_CORE_RESPONSE_HEADERS) {
+      const val = upstream.headers.get(name)
+      if (val !== null) {
+        responseHeaders.set(name, val)
+      }
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: responseHeaders,
     })
   }
 

@@ -532,9 +532,13 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(session.projectId).toBe('lung-nodule-cohort')
     expect(session.readOnly).toBe(false)
     expect(session.assistantEnabled).toBe(false)
-    expect(session.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(session.coreProxyBasePath).toBe(`/api/medical-spatial/v1/leases/${session.leaseId}/core`)
+    expect(createdText).not.toContain('ms_tok_')
+    expect(createdText).not.toContain('127.0.0.1')
     expect(probe.snapshot().writeCount).toBe(0)
     expect(recorder.acquireCalls[0]?.workspaceDir.startsWith(join(dir, 'medical-spatial', 'research'))).toBe(true)
+    expect(recorder.acquireCalls[0]?.allowAllProjects).toBe(true)
+    expect(recorder.acquireCalls[0]?.headless).toBe(true)
     expect(existsSync(recorder.acquireCalls[0]!.workspaceDir)).toBe(true)
 
     // Cross-user renew & release -> 403
@@ -706,32 +710,9 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       }
     }
 
-    // Case C: serverEntry exists, webDir index.html missing -> WEB_BUNDLE_MISSING
+    // Case C: serverEntry exists (Core-only headless requires NO webDir or @medical-spatial/host!), Python worker missing -> degraded PYTHON_WORKER_MISSING
     await mkdir(join(fakeRoot, 'apps', 'server', 'dist'), { recursive: true })
     await writeFile(join(fakeRoot, 'apps', 'server', 'dist', 'service-manager.js'), '// stub\n', 'utf8')
-    {
-      const { runtime } = await bootRuntime({
-        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
-        medicalSpatial: { config: { root: fakeRoot }, env: emptyEnv },
-      })
-      try {
-        const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
-        const status = medicalSpatialStatusResponseSchema.parse(await (await runtime.app.request(
-          '/api/medical-spatial/v1/status',
-          { headers: headersWithRole(doctor, false) },
-        )).json())
-        expect(status.degradedReasonCode).toBe('WEB_BUNDLE_MISSING')
-      } finally {
-        await runtime.close()
-        runtimes.pop()
-      }
-    }
-
-    // Case D: serverEntry + webDir + runtime-worker.js exist, Python worker missing -> degraded PYTHON_WORKER_MISSING
-    await mkdir(join(fakeRoot, 'apps', 'studio', 'dist'), { recursive: true })
-    await writeFile(join(fakeRoot, 'apps', 'studio', 'dist', 'index.html'), '<!doctype html>\n', 'utf8')
-    await mkdir(join(fakeRoot, 'packages', 'host', 'dist'), { recursive: true })
-    await writeFile(join(fakeRoot, 'packages', 'host', 'dist', 'runtime-worker.js'), '// stub\n', 'utf8')
     {
       const { runtime } = await bootRuntime({
         enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
@@ -799,7 +780,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     })
     expect(probe.snapshot().writeCount).toBe(0)
 
-    // Verify exact two-phase handoff: headless writable acquire -> studyImporter -> release + close -> readOnly browser acquire
+    // Verify exact two-phase handoff: headless writable acquire -> studyImporter -> release + close -> readOnly headless Core acquire
     expect(importCalls).toHaveLength(1)
     expect(importCalls[0]!.dicomFiles).toHaveLength(3)
     expect(recorder.acquireCalls).toHaveLength(2)
@@ -807,7 +788,8 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(recorder.closeCalls).toEqual([recorder.acquireCalls[0]!.workspaceDir])
     expect(recorder.acquireCalls[1]).toMatchObject({
       readOnly: true,
-      headless: false,
+      headless: true,
+      allowAllProjects: false,
       workspaceDir: recorder.acquireCalls[0]!.workspaceDir,
     })
 
@@ -826,7 +808,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(secondSession.volumeRef).toBe('vol_ct_bridge_001@1')
     expect(importCalls).toHaveLength(1)
     expect(recorder.acquireCalls).toHaveLength(3)
-    expect(recorder.acquireCalls[2]).toMatchObject({ readOnly: true, headless: false })
+    expect(recorder.acquireCalls[2]).toMatchObject({ readOnly: true, headless: true, allowAllProjects: false })
 
     // 3. Unauthorized roles and guessed assetId are rejected without leaking paths or assetId
     const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local')
@@ -1029,5 +1011,121 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       expect(containsLocalFilesystemPath((error as Error).message)).toBe(false)
       return true
     })
+  })
+
+  it('proxies allowlisted Core routes with Range 206, enforces lease ownership, blocks non-allowlisted paths, and enforces local-file-export policy', async () => {
+    const coreServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const url = req.url ?? '/'
+      const token = req.headers['x-ms-session']
+      if (typeof token !== 'string' || !token.startsWith('ms_tok_')) {
+        res.statusCode = 401
+        res.end(JSON.stringify({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Core token' } }))
+        return
+      }
+      if (url.startsWith('/v1/assets/vol-bytes')) {
+        const range = req.headers.range
+        res.statusCode = range ? 206 : 200
+        res.setHeader('Content-Type', 'application/octet-stream')
+        res.setHeader('Accept-Ranges', 'bytes')
+        if (range) res.setHeader('Content-Range', 'bytes 0-3/8')
+        res.end(Buffer.from([1, 2, 3, 4]))
+        return
+      }
+      if (url === '/v1/operations/project.create') {
+        res.statusCode = 403
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ok: false, error: { code: 'FORBIDDEN', message: 'Read-only lease' } }))
+        return
+      }
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ ok: true, data: { path: url } }))
+    })
+    httpServers.push(coreServer)
+    await new Promise<void>(resolve => coreServer.listen(0, '127.0.0.1', () => resolve()))
+    const addr = coreServer.address()
+    if (addr === null || typeof addr === 'string') throw new Error('Expected TCP port')
+    const coreOrigin = `http://127.0.0.1:${addr.port}`
+
+    const recorder = createFakeStudioRuntimeRecorder({ forceBadOrigin: coreOrigin })
+    const { runtime } = await bootRuntime({
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+      medicalSpatial: { runtimeFactory: recorder.factory },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+
+    const created = medicalSpatialSessionResponseSchema.parse(await (await runtime.app.request(
+      '/api/medical-spatial/v1/sessions',
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: '{}',
+      },
+    )).json())
+
+    // 1. Range 206 asset read passes through with server-injected X-MS-Session
+    const rangeRes = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/assets/vol-bytes?workspaceId=${created.workspaceId}`,
+      {
+        method: 'GET',
+        headers: {
+          ...headersWithRole(doctorCookie, false),
+          range: 'bytes=0-3',
+        },
+      },
+    )
+    expect(rangeRes.status).toBe(206)
+    expect(rangeRes.headers.get('content-range')).toBe('bytes 0-3/8')
+    expect(new Uint8Array(await rangeRes.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+
+    // 2. Core HTTP 403 passes straight through to the caller
+    const forbiddenOp = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/operations/project.create`,
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId: created.workspaceId, input: { projectId: 'p1', name: 'P1' } }),
+      },
+    )
+    expect(forbiddenOp.status).toBe(403)
+
+    // 3. Cross-user access to doctor's lease proxy -> 403
+    const crossUser = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/health`,
+      { method: 'GET', headers: headersWithRole(adminCookie, false) },
+    )
+    expect(crossUser.status).toBe(403)
+
+    // 4. Non-allowlisted Core admin route -> 403
+    const blockedShutdown = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/admin/shutdown`,
+      { method: 'POST', headers: headersWithRole(doctorCookie) },
+    )
+    expect(blockedShutdown.status).toBe(403)
+
+    // 5. Turning off localFileExport blocks /v1/projects/:id/export with 403 DEPLOYMENT_POLICY_DISABLED
+    expect((await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': `ms-exp-policy-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(adminCookie),
+      },
+      body: JSON.stringify({ localFileExport: false }),
+    })).status).toBe(200)
+
+    const blockedExport = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/projects/p1/export`,
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId: created.workspaceId }),
+      },
+    )
+    expect(blockedExport.status).toBe(403)
+    expect(apiErrorSchema.parse(await blockedExport.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
   })
 })

@@ -1,20 +1,23 @@
 // @vitest-environment jsdom
 import type { SessionContext } from '@clinmesh/contracts/his'
 import type { ImagingSeriesView, ImagingStudyView } from '@clinmesh/contracts/imaging'
-import {
-  MEDICAL_SPATIAL_EMBED_PROTOCOL,
-  MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-  type MedicalSpatialSessionResponse,
-} from '@clinmesh/contracts/medical-spatial'
+import type { MedicalSpatialSessionResponse } from '@clinmesh/contracts/medical-spatial'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { runSignOutCleanups } from '../../shell/sign-out-cleanup.ts'
 import { ImagingViewer } from '../imaging-viewer/imaging-viewer.tsx'
-import { buildMedicalSpatialIframeUrl } from './medical-spatial-api.ts'
+import {
+  computeDistance3DLPSMm,
+  computePhysicalScaleBar,
+  describePlaneGeometry,
+  voxelToWorldLPS,
+  worldLPSToVoxel,
+  type RegularGrid,
+} from './core/mpr-geometry.ts'
+import { parseMsbgBinarySurface } from './core/msbg-surface.ts'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
-import { MedicalSpatialFrame } from './medical-spatial-frame.tsx'
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 
 function makeSessionContext(overrides: Partial<SessionContext['actor']> = {}): SessionContext {
@@ -38,14 +41,14 @@ function makeSessionContext(overrides: Partial<SessionContext['actor']> = {}): S
 }
 
 function makeSpatialSession(overrides: Partial<MedicalSpatialSessionResponse> = {}): MedicalSpatialSessionResponse {
+  const leaseId = overrides.leaseId ?? 'lease-001'
   return {
-    leaseId: 'lease-001',
+    leaseId,
     leaseExpiresAt: '2026-12-29T12:10:00.000Z',
     renewIntervalMs: 60_000,
-    origin: 'http://127.0.0.1:45123',
+    coreProxyBasePath: `/api/medical-spatial/v1/leases/${leaseId}/core`,
     workspaceId: 'ws-ms-1',
     projectId: 'clinical-study',
-    sessionToken: 'ms_browser_secret_token_xyz',
     readOnly: true,
     volumeRef: 'vol-ct-1@1',
     assistantEnabled: false,
@@ -55,6 +58,75 @@ function makeSpatialSession(overrides: Partial<MedicalSpatialSessionResponse> = 
     degradedMessage: null,
     ...overrides,
   }
+}
+
+function makeSyntheticVolumeAsset(nx = 4, ny = 4, nz = 4): Uint8Array {
+  const buf = new ArrayBuffer(nx * ny * nz * 2)
+  const view = new DataView(buf)
+  let offset = 0
+  for (let z = 0; z < nz; z += 1) {
+    for (let y = 0; y < ny; y += 1) {
+      for (let x = 0; x < nx; x += 1) {
+        view.setInt16(offset, -600 + x * 40 + y * 20 + z * 50, true)
+        offset += 2
+      }
+    }
+  }
+  return new Uint8Array(buf)
+}
+
+function makeArtifactRevisionEnvelope(assetId = 'asset-vol-1', nx = 4, ny = 4, nz = 4) {
+  return {
+    ok: true,
+    data: {
+      artifact: { id: 'vol-ct-1', kind: 'volume', name: 'Chest CT' },
+      revision: {
+        revision: 1,
+        payload: {
+          modality: 'CT',
+          intensityUnit: 'HU',
+          rescaleSlope: 1,
+          rescaleIntercept: 0,
+          computeAssetId: assetId,
+          regularGrid: {
+            dimensionsXYZ: [nx, ny, nz],
+            voxelToWorld: [
+              0.7, 0, 0, -100,
+              0, 0.7, 0, -100,
+              0, 0, 1.25, -50,
+              0, 0, 0, 1,
+            ],
+            dtype: 'int16',
+          },
+          arrayDescriptor: { dtype: 'int16', byteOffset: 0 },
+        },
+        assetBindings: [{ role: 'volume-data', asset: { assetId } }],
+      },
+      assets: [{ assetId }],
+    },
+  }
+}
+
+function sliceRangeResponse(bytes: Uint8Array, rangeHeader: string | null): Response {
+  if (rangeHeader) {
+    const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader.trim())
+    if (match) {
+      const start = Number(match[1])
+      const end = Math.min(bytes.byteLength - 1, Number(match[2]))
+      const slice = bytes.slice(start, end + 1)
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-range': `bytes ${start}-${end}/${bytes.byteLength}`,
+        },
+      })
+    }
+  }
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: { 'content-type': 'application/octet-stream' },
+  })
 }
 
 function renderWithQuery(ui: React.ReactElement) {
@@ -68,23 +140,32 @@ function renderWithQuery(ui: React.ReactElement) {
   )
 }
 
-function createFakeIframeWindow() {
-  const postMessage = vi.fn()
-  const fakeWindow = { postMessage } as unknown as Window
-  return { fakeWindow, postMessage }
-}
-
-function dispatchEmbedMessage(options: {
-  readonly data: unknown
-  readonly origin: string
-  readonly source: MessageEventSource | null
-}) {
-  const event = new MessageEvent('message', {
-    data: options.data,
-    origin: options.origin,
-    source: options.source,
-  })
-  window.dispatchEvent(event)
+function createFake2dContext(): CanvasRenderingContext2D {
+  return {
+    setTransform: vi.fn(),
+    fillRect: vi.fn(),
+    putImageData: vi.fn(),
+    drawImage: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    setLineDash: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    stroke: vi.fn(),
+    arc: vi.fn(),
+    fill: vi.fn(),
+    closePath: vi.fn(),
+    measureText: vi.fn(() => ({ width: 42 })),
+    fillText: vi.fn(),
+    imageSmoothingEnabled: true,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+  } as unknown as CanvasRenderingContext2D
 }
 
 const ctSeries: Extract<ImagingSeriesView, { kind: 'frame-stack' }> = {
@@ -101,10 +182,12 @@ const ctSeries: Extract<ImagingSeriesView, { kind: 'frame-stack' }> = {
   valueUnit: 'hu',
 }
 
-describe('Medical Spatial web plugin (M03 & M04)', () => {
+describe('Medical Spatial native web plugin (M1)', () => {
   beforeEach(() => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ putImageData: () => undefined } as never)
-    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(createFake2dContext() as never)
+    vi.stubGlobal('ImageData', class {
+      constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {}
+    })
   })
 
   afterEach(() => {
@@ -114,185 +197,78 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
     vi.restoreAllMocks()
   })
 
-  it('never embeds sessionToken in iframe URL and strictly validates origin, source, protocolVersion 1.0, and single-mount sessionId', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ leaseId: 'lease-001', released: true }), {
+  it('streams clinical CT via same-origin Core proxy HTTP 206 Range into native MPR canvas with zero iframe and fires onFrameShown once', async () => {
+    const volumeBytes = makeSyntheticVolumeAsset(4, 4, 4)
+    const rangeHeadersSeen: string[] = []
+    const releasedLeases: string[] = []
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/medical-spatial/v1/studies/study-ct-1/sessions')) {
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: 'lease-native-1' })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/medical-spatial/v1/leases/lease-native-1/core/v1/artifacts/')) {
+        return new Response(JSON.stringify(makeArtifactRevisionEnvelope()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/medical-spatial/v1/leases/lease-native-1/core/v1/assets/asset-vol-1')) {
+        const headers = new Headers(init?.headers)
+        const range = headers.get('range')
+        if (range) rangeHeadersSeen.push(range)
+        return sliceRangeResponse(volumeBytes, range)
+      }
+      if (url.includes('/api/medical-spatial/v1/leases/lease-native-1/release')) {
+        releasedLeases.push('lease-native-1')
+        return new Response(JSON.stringify({ leaseId: 'lease-native-1', released: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
-      }),
-    )
-
-    const spatialSession = makeSpatialSession()
-    const builtUrl = buildMedicalSpatialIframeUrl(spatialSession, window.location.origin)
-    expect(builtUrl).not.toBeNull()
-    expect(builtUrl!).not.toContain(spatialSession.sessionToken)
-    expect(builtUrl!).toContain('embed=1')
-    expect(builtUrl!).toContain('readOnly=1')
+      })
+    })
 
     const onFrameShown = vi.fn()
     const view = renderWithQuery(
-      <MedicalSpatialFrame
+      <MedicalSpatialClinicalViewer
         locale="zh-CN"
         onFrameShown={onFrameShown}
-        readOnly
-        session={spatialSession}
+        scopeKey="ws-1:epoch-1:role-1:case-1"
+        studyId="study-ct-1"
       />,
     )
 
-    const iframe = screen.getByTestId('medical-spatial-iframe') as HTMLIFrameElement
-    const viewport = screen.getByTestId('medical-spatial-frame-viewport')
-    expect(viewport.contains(iframe)).toBe(true)
-    expect(viewport.className).toContain('min-h-[480px]')
-    expect(iframe.src).not.toContain(spatialSession.sessionToken)
-    const { fakeWindow, postMessage } = createFakeIframeWindow()
-    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWindow })
-
-    // 1. Reject wrong origin
-    act(() => {
-      dispatchEmbedMessage({
-        origin: 'http://127.0.0.1:9999',
-        source: fakeWindow,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-1',
-          type: 'ready',
-        },
-      })
+    await waitFor(() => {
+      expect(screen.getByTestId('medical-spatial-status-ready')).toBeTruthy()
     })
-    expect(postMessage).not.toHaveBeenCalled()
 
-    // 2. Reject wrong event.source
-    act(() => {
-      dispatchEmbedMessage({
-        origin: spatialSession.origin,
-        source: window,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-1',
-          type: 'ready',
-        },
-      })
-    })
-    expect(postMessage).not.toHaveBeenCalled()
-
-    // 3. Reject wrong protocolVersion
-    act(() => {
-      dispatchEmbedMessage({
-        origin: spatialSession.origin,
-        source: fakeWindow,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: '2.0',
-          sessionId: 'sess-1',
-          type: 'ready',
-        },
-      })
-    })
-    expect(postMessage).not.toHaveBeenCalled()
-
-    // 4. Valid ready handshake -> posts open with sessionToken ONLY via postMessage to exact origin
-    act(() => {
-      dispatchEmbedMessage({
-        origin: spatialSession.origin,
-        source: fakeWindow,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-1',
-          type: 'ready',
-          payload: { capabilities: { open: true } },
-        },
-      })
-    })
-    expect(postMessage).toHaveBeenCalledTimes(1)
-    expect(postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-        protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-        sessionId: 'sess-1',
-        type: 'open',
-        payload: expect.objectContaining({
-          projectId: spatialSession.projectId,
-          workspaceId: spatialSession.workspaceId,
-          sessionToken: spatialSession.sessionToken,
-          readOnly: true,
-          volumeRef: 'vol-ct-1@1',
-        }),
-      }),
-      spatialSession.origin,
-    )
-
-    // 4b. Ignore a second ready with a conflicting sessionId (single-mount sessionId stays pinned)
-    act(() => {
-      dispatchEmbedMessage({
-        origin: spatialSession.origin,
-        source: fakeWindow,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-hijack-2',
-          type: 'ready',
-          payload: { capabilities: { open: true } },
-        },
-      })
-    })
-    expect(postMessage).toHaveBeenCalledTimes(1)
-
-    // 5. Reject stale / mismatched sessionId on frameShown
-    act(() => {
-      dispatchEmbedMessage({
-        origin: spatialSession.origin,
-        source: fakeWindow,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-stale-other',
-          type: 'frameShown',
-          payload: { projectId: spatialSession.projectId },
-        },
-      })
-    })
-    expect(onFrameShown).not.toHaveBeenCalled()
-
-    // 6. Valid frameShown fires onFrameShown exactly ONCE even if emitted repeatedly
-    act(() => {
-      dispatchEmbedMessage({
-        origin: spatialSession.origin,
-        source: fakeWindow,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-1',
-          type: 'frameShown',
-          payload: { projectId: spatialSession.projectId, plane: 'axial', sliceIndex: 12 },
-        },
-      })
-      dispatchEmbedMessage({
-        origin: spatialSession.origin,
-        source: fakeWindow,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-1',
-          type: 'frameShown',
-          payload: { projectId: spatialSession.projectId, plane: 'axial', sliceIndex: 13 },
-        },
-      })
-    })
+    // Zero iframe anywhere in DOM; native MPR canvases have data-agent-hidden="true"
+    expect(document.querySelector('iframe')).toBeNull()
+    const axialCanvas = screen.getByTestId('mpr-canvas-axial')
+    expect(axialCanvas.getAttribute('data-agent-hidden')).toBe('true')
+    expect(screen.getByTestId('mpr-viewport-coronal')).toBeTruthy()
+    expect(screen.getByTestId('mpr-viewport-sagittal')).toBeTruthy()
+    // Read-only clinical viewer must NOT render interactive segmentation edit tools
+    expect(screen.queryByTestId('mpr-edit-tools')).toBeNull()
+    // Progressive Range requests were issued
+    expect(rangeHeadersSeen.length).toBeGreaterThanOrEqual(1)
+    expect(rangeHeadersSeen[0]).toMatch(/^bytes=\d+-\d+$/)
+    // onFrameShown called exactly once
     expect(onFrameShown).toHaveBeenCalledTimes(1)
-    expect(screen.getByTestId('medical-spatial-status-ready')).toBeTruthy()
 
-    // 7. Unmount releases lease via POST /api/medical-spatial/v1/leases/:leaseId/release
+    // Unmount releases lease via keepalive POST
     view.unmount()
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/medical-spatial/v1/leases/lease-001/release',
-      expect.objectContaining({ method: 'POST', keepalive: true }),
-    )
+    expect(releasedLeases).toContain('lease-native-1')
   })
 
-  it('renews leases on heartbeat interval and renders degraded notice in MedicalSpatialWorkbench without crashing', async () => {
+  it('renews leases on heartbeat interval and renders degraded notice in MedicalSpatialWorkbench without internal jargon', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString()
       if (url.includes('/api/medical-spatial/v1/status')) {
@@ -309,11 +285,32 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
           exportAllowed: true,
           assistantEnabled: false,
           activeLeaseCount: 0,
-          allowedEmbedOrigins: ['http://127.0.0.1:51888'],
+          allowedEmbedOrigins: [],
           workspaceIsolation: 'zone-2-medical-spatial',
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
-      return new Response(JSON.stringify({ leaseId: 'lease-hb', renewed: true, leaseExpiresAt: '2026-12-29T12:15:00.000Z' }), {
+      if (url.includes('/api/medical-spatial/v1/studies/study-hb/sessions')) {
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: 'lease-hb', renewIntervalMs: 1_000 })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/core/v1/artifacts/')) {
+        return new Response(JSON.stringify(makeArtifactRevisionEnvelope()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/core/v1/assets/')) {
+        return sliceRangeResponse(makeSyntheticVolumeAsset(), null)
+      }
+      if (url.includes('/renew')) {
+        return new Response(JSON.stringify({ leaseId: 'lease-hb', renewed: true, leaseExpiresAt: '2026-12-29T12:15:00.000Z' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ leaseId: 'lease-hb', released: true }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       })
@@ -327,40 +324,56 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
       expect(screen.getByTestId('medical-spatial-workbench-degraded-alert')).toBeTruthy()
     })
     expect((screen.getByTestId('medical-spatial-launch-btn') as HTMLButtonElement).disabled).toBe(true)
-    // Clinician-facing UI omits internal architecture jargon badges (Zone 2 / built-in assistant off)
     expect(screen.queryByText('Zone 2 隔离')).toBeNull()
     expect(screen.queryByText('内置助手关闭')).toBeNull()
     expect(screen.getByTestId('medical-spatial-tech-details-btn')).toBeTruthy()
     cleanup()
 
     vi.useFakeTimers()
-    const frameView = renderWithQuery(
-      <MedicalSpatialFrame
+    const viewer = renderWithQuery(
+      <MedicalSpatialClinicalViewer
         locale="zh-CN"
-        readOnly={false}
-        session={makeSpatialSession({ leaseId: 'lease-hb', readOnly: false, renewIntervalMs: 1_000 })}
+        scopeKey="ws:ep:role:hb"
+        studyId="study-hb"
       />,
     )
-    await vi.advanceTimersByTimeAsync(1_050)
+    // Flush session creation microtasks so ClinicalNativeMprHost registers its heartbeat timer
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100)
+    })
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/medical-spatial/v1/leases/lease-hb/renew',
       expect.objectContaining({ method: 'POST' }),
     )
-    frameView.unmount()
+    viewer.unmount()
   })
 
-  it('isolates late session and frameShown events across study/case switches and sign-out (M04)', async () => {
+  it('isolates late session responses across study/case switches and tears down on sign-out', async () => {
     let resolveStudyA!: (res: Response) => void
     let resolveStudyB!: (res: Response) => void
     const releasedLeaseIds: string[] = []
+    const volumeBytes = makeSyntheticVolumeAsset(4, 4, 4)
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : input.toString()
       if (url.includes('/api/medical-spatial/v1/studies/study-A/sessions')) {
         return new Promise<Response>((resolve) => { resolveStudyA = resolve })
       }
       if (url.includes('/api/medical-spatial/v1/studies/study-B/sessions')) {
         return new Promise<Response>((resolve) => { resolveStudyB = resolve })
+      }
+      if (url.includes('/core/v1/artifacts/')) {
+        return Promise.resolve(new Response(JSON.stringify(makeArtifactRevisionEnvelope()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }))
+      }
+      if (url.includes('/core/v1/assets/')) {
+        const range = new Headers(init?.headers).get('range')
+        return Promise.resolve(sliceRangeResponse(volumeBytes, range))
       }
       const releaseMatch = /\/leases\/([^/]+)\/release/.exec(url)
       if (releaseMatch?.[1]) {
@@ -385,7 +398,7 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
       />,
     )
 
-    // Switch to case B / study B BEFORE slow study A even responds!
+    // Switch to case B BEFORE slow study A responds
     rerender(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <MedicalSpatialClinicalViewer
@@ -397,11 +410,10 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
       </QueryClientProvider>,
     )
 
-    // Now stale study A resolves late -> its lease must be immediately released and never mounted or fire onFrameShown!
+    // Late response for study A must be released immediately and never trigger onFrameShown
     await act(async () => {
       resolveStudyA(new Response(JSON.stringify(makeSpatialSession({
         leaseId: 'lease-stale-A',
-        projectId: 'clinical-study',
         volumeRef: 'vol-A@1',
       })), { status: 201, headers: { 'content-type': 'application/json' } }))
       await Promise.resolve()
@@ -411,56 +423,82 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
     expect(onFrameShownA).not.toHaveBeenCalled()
     expect(onFrameShownB).not.toHaveBeenCalled()
 
-    // Now study B resolves and renders its real first frame
+    // Study B resolves and streams its native axial first frame
     await act(async () => {
       resolveStudyB(new Response(JSON.stringify(makeSpatialSession({
         leaseId: 'lease-live-B',
-        projectId: 'clinical-study',
         volumeRef: 'vol-B@1',
       })), { status: 201, headers: { 'content-type': 'application/json' } }))
       await Promise.resolve()
     })
 
-    const iframeB = await screen.findByTestId('medical-spatial-iframe') as HTMLIFrameElement
-    const { fakeWindow: winB } = createFakeIframeWindow()
-    Object.defineProperty(iframeB, 'contentWindow', { configurable: true, value: winB })
-
-    act(() => {
-      dispatchEmbedMessage({
-        origin: 'http://127.0.0.1:45123',
-        source: winB,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-B',
-          type: 'ready',
-        },
-      })
-      dispatchEmbedMessage({
-        origin: 'http://127.0.0.1:45123',
-        source: winB,
-        data: {
-          protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-          protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-          sessionId: 'sess-B',
-          type: 'frameShown',
-          payload: { projectId: 'clinical-study', plane: 'axial', sliceIndex: 0 },
-        },
-      })
+    await waitFor(() => {
+      expect(screen.getByTestId('medical-spatial-status-ready')).toBeTruthy()
     })
-
     expect(onFrameShownA).not.toHaveBeenCalled()
     expect(onFrameShownB).toHaveBeenCalledTimes(1)
 
-    // Sign-out cleanup immediately tears down frame and releases live lease B
+    // Sign-out immediately invalidates viewer and releases lease B
     act(() => {
       runSignOutCleanups()
     })
     expect(releasedLeaseIds).toContain('lease-live-B')
-    expect(screen.queryByTestId('medical-spatial-iframe')).toBeNull()
+    expect(screen.getByTestId('medical-spatial-session-invalidated')).toBeTruthy()
+    expect(screen.queryByTestId('mpr-canvas-axial')).toBeNull()
   })
 
-  it('shows 2D / 3D MPR switcher in ImagingViewer only for chest-ct-plain when medical-spatial clinical bridge is available, and falls back gracefully when disabled/degraded', async () => {
+  it('parses MSBG v1 binary surfaces and computes exact LPS/voxel roundtrip geometry', () => {
+    // Build a valid 3-vertex 1-triangle MSBG v1 binary buffer (no normals -> auto-computed)
+    const buf = new ArrayBuffer(24 + 3 * 3 * 4 + 1 * 3 * 4)
+    const bytes = new Uint8Array(buf)
+    bytes[0] = 0x4d; bytes[1] = 0x53; bytes[2] = 0x42; bytes[3] = 0x47 // "MSBG"
+    const view = new DataView(buf)
+    view.setUint32(4, 1, true) // version 1
+    view.setUint32(8, 3, true) // 3 vertices
+    view.setUint32(12, 1, true) // 1 triangle
+    view.setUint32(16, 0, true) // flags = 0 (compute normals)
+    view.setUint32(20, 0, true) // reserved
+    const coords = [0, 0, 0, 10, 0, 0, 0, 10, 0]
+    coords.forEach((v, idx) => view.setFloat32(24 + idx * 4, v, true))
+    const indices = [0, 1, 2]
+    indices.forEach((v, idx) => view.setUint32(24 + 36 + idx * 4, v, true))
+
+    const surface = parseMsbgBinarySurface(buf)
+    expect(surface.vertexCount).toBe(3)
+    expect(surface.triangleCount).toBe(1)
+    expect(surface.boundsMin).toEqual([0, 0, 0])
+    expect(surface.boundsMax).toEqual([10, 10, 0])
+    // Normal points along +Z
+    expect(surface.normals[2]).toBeCloseTo(1, 4)
+
+    expect(() => parseMsbgBinarySurface(new Uint8Array([1, 2, 3, 4]))).toThrow()
+
+    const grid: RegularGrid = {
+      dimensionsXYZ: [512, 512, 385],
+      voxelToWorld: [
+        0.7, 0, 0, -180,
+        0, 0.7, 0, -180,
+        0, 0, 1.25, -240,
+        0, 0, 0, 1,
+      ],
+      dtype: 'int16',
+    }
+    const world = voxelToWorldLPS(grid, [100, 200, 150])
+    const back = worldLPSToVoxel(grid, world)
+    expect(back[0]).toBeCloseTo(100, 4)
+    expect(back[1]).toBeCloseTo(200, 4)
+    expect(back[2]).toBeCloseTo(150, 4)
+    expect(computeDistance3DLPSMm([0, 0, 0], [3, 4, 12])).toBeCloseTo(13, 5)
+    expect(describePlaneGeometry(grid, 'axial').orientationLabels).toEqual({
+      left: 'R',
+      right: 'L',
+      top: 'A',
+      bottom: 'P',
+    })
+    expect(computePhysicalScaleBar(2).label).toBe('5 cm')
+  })
+
+  it('shows 2D / 3D MPR switcher in ImagingViewer only for chest-ct-plain when clinical bridge is available', async () => {
     const ctStudy: ImagingStudyView = {
       available: true,
       examCode: 'chest-ct-plain',
@@ -474,7 +512,6 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
       studyId: 'study-cxr-1',
     }
 
-    // 1. Disabled medical-spatial -> switcher hidden, 2D viewer works
     renderWithQuery(
       <PluginRegistryProvider enabledModules={['imaging-viewer']}>
         <ImagingViewer
@@ -487,7 +524,6 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
     expect(screen.queryByTestId('imaging-viewer-mode-switcher')).toBeNull()
     cleanup()
 
-    // 2. Enabled medical-spatial + chest-radiograph (non-CT) -> switcher hidden
     renderWithQuery(
       <PluginRegistryProvider
         enabledModules={['imaging-viewer', 'medical-spatial']}
@@ -509,7 +545,6 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
     expect(screen.queryByTestId('imaging-viewer-mode-switcher')).toBeNull()
     cleanup()
 
-    // 3. Enabled medical-spatial + chest-ct-plain + clinicalBridgeAvailable=true -> switcher visible and mounts 3D viewer
     renderWithQuery(
       <PluginRegistryProvider
         enabledModules={['imaging-viewer', 'medical-spatial']}

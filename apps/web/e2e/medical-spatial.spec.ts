@@ -413,30 +413,21 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     expect(containsLocalFilesystemPath(researchRaw)).toBe(false)
     const researchSession = medicalSpatialSessionResponseSchema.parse(JSON.parse(researchRaw))
     expect(researchSession.assistantEnabled).toBe(false)
-    expect(researchSession.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(researchSession.coreProxyBasePath).toBe(`/api/medical-spatial/v1/leases/${researchSession.leaseId}/core`)
+    expect(researchRaw).not.toContain('sessionToken')
 
-    const researchIframe = page.getByTestId('medical-spatial-iframe')
-    await expect(researchIframe).toBeVisible()
-    const researchBox = await researchIframe.boundingBox()
-    expect(researchBox).not.toBeNull()
-    expect(researchBox!.width).toBeGreaterThan(1200)
-    expect(researchBox!.height).toBeGreaterThan(600)
-    const researchSrc = await researchIframe.getAttribute('src')
-    expect(researchSrc).toBeTruthy()
-    expect(researchSrc!).toContain('embed=1')
-    expect(researchSrc!).toContain('workspaceId=')
-    expect(researchSrc!).not.toContain(researchSession.sessionToken)
-    expect(researchSrc!).not.toContain('sessionToken')
-
+    // Zero Studio iframe anywhere in DOM; native Core workbench connected over same-origin proxy
+    await expect(page.locator('iframe')).toHaveCount(0)
+    await expect(page.getByTestId('medical-spatial-native-workbench')).toBeVisible()
     await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible({ timeout: 60_000 })
 
-    // Option 3 keep-alive: switching to /chat and back to /research within the same scope keeps the iframe & lease alive
+    // Option 3 keep-alive: switching to /chat and back to /research within the same scope keeps the native workbench & lease alive
     await page.getByRole('button', { name: /聊天/ }).first().click()
     await expect(page.getByTestId('research-space-keepalive-host')).toHaveAttribute('data-keepalive-hidden', 'true')
     expect(researchLeaseReleasedEarly).toBe(false)
     await page.getByRole('button', { name: /科研/ }).first().click()
     await expect(page.getByTestId('research-space-keepalive-host')).not.toHaveAttribute('data-keepalive-hidden', 'true')
-    await expect(researchIframe).toBeVisible()
+    await expect(page.getByTestId('medical-spatial-native-workbench')).toBeVisible()
     await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible()
     expect(researchSessionCreateCount).toBe(1)
     expect(researchLeaseReleasedEarly).toBe(false)
@@ -447,9 +438,9 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     )
     await page.getByTestId('medical-spatial-stop-btn').click()
     expect((await researchReleasePromise).status()).toBe(200)
-    await expect(page.getByTestId('medical-spatial-iframe')).toHaveCount(0)
+    await expect(page.getByTestId('medical-spatial-native-workbench')).toHaveCount(0)
 
-    // 3. Clinical Outpatient Chest CT Report -> 3D MPR (Read-only) -> frameShown -> Core 403 write refusal
+    // 3. Clinical Outpatient Chest CT Report -> Native 3D MPR (Read-only) -> real canvas first frame -> Core 403 write refusal
     await page.goto(`${server.origin}/consultation`)
     const queueBtn = page.getByRole('button', { name: /^候诊队列 ·/ })
     if (await queueBtn.isVisible()) await queueBtn.click()
@@ -475,48 +466,72 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     expect(containsLocalFilesystemPath(clinicalRaw)).toBe(false)
     expect(clinicalRaw).not.toContain('lidc-idri')
     expect(clinicalRaw).not.toContain('synthetic-e2e-ct')
+    expect(clinicalRaw).not.toContain('sessionToken')
     const clinicalSession = medicalSpatialSessionResponseSchema.parse(JSON.parse(clinicalRaw))
     expect(clinicalSession.readOnly).toBe(true)
     expect(clinicalSession.assistantEnabled).toBe(false)
     expect(clinicalSession.exportAllowed).toBe(false)
     expect(clinicalSession.volumeRef).toBeTruthy()
+    expect(clinicalSession.coreProxyBasePath).toBe(`/api/medical-spatial/v1/leases/${clinicalSession.leaseId}/core`)
 
-    const clinicalIframe = page.getByTestId('medical-spatial-iframe')
-    await expect(clinicalIframe).toBeVisible()
-    const clinicalBox = await clinicalIframe.boundingBox()
-    expect(clinicalBox).not.toBeNull()
-    expect(clinicalBox!.height).toBeGreaterThan(450)
-    const clinicalSrc = await clinicalIframe.getAttribute('src')
-    expect(clinicalSrc!).toContain('readOnly=1')
-    expect(clinicalSrc!).not.toContain(clinicalSession.sessionToken)
+    // Zero iframe; native MPR canvases visible with real CT slice rendered via HTTP 206 Range
+    await expect(page.locator('iframe')).toHaveCount(0)
+    const axialCanvas = page.getByTestId('mpr-canvas-axial')
+    await expect(axialCanvas).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByTestId('mpr-viewport-coronal')).toBeVisible()
+    await expect(page.getByTestId('mpr-viewport-sagittal')).toBeVisible()
+    await expect(page.getByTestId('mpr-edit-tools')).toHaveCount(0)
+    await expect(page.getByTestId('medical-spatial-status-ready')).toBeAttached({ timeout: 90_000 })
+    const axialBox = await axialCanvas.boundingBox()
+    expect(axialBox).not.toBeNull()
+    expect(axialBox!.height).toBeGreaterThan(200)
+    const renderedSliceAttr = await page.getByTestId('mpr-viewport-axial').getAttribute('data-rendered-slice')
+    expect(Number(renderedSliceAttr)).toBeGreaterThanOrEqual(0)
 
-    // Real first frame rendered by Studio + Python 3.12 SimpleITK/VTK decoded CT volume
-    await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible({ timeout: 90_000 })
+    // Core independently refuses any write operation with HTTP 403 via same-origin proxy
+    const writeProbe = await page.evaluate(async ({ basePath, workspaceId }) => {
+      const prefix = 'clinmesh.page-practitioner-role:v1:'
+      const roleId = window.name.startsWith(prefix) ? window.name.slice(prefix.length) : ''
+      const headers: Record<string, string> = { 'content-type': 'application/json' }
+      if (roleId) headers['X-ClinMesh-Practitioner-Role'] = roleId
+      const resp = await fetch(`${basePath}/v1/operations/project.create`, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          workspaceId,
+          input: { projectId: 'forbidden-write-attempt', name: 'Forbidden' },
+        }),
+      })
+      return { status: resp.status, body: await resp.text() }
+    }, { basePath: clinicalSession.coreProxyBasePath, workspaceId: clinicalSession.workspaceId })
+    expect(writeProbe.status, writeProbe.body).toBe(403)
 
-    // Core independently refuses any write operation with HTTP 403 when called with the browser read-only token
-    const writeProbeResp = await page.request.post(`${clinicalSession.origin}/v1/operations/project.create`, {
-      headers: {
-        origin: clinicalSession.origin,
-        'x-ms-session': clinicalSession.sessionToken,
-        'content-type': 'application/json',
-      },
-      data: {
-        workspaceId: clinicalSession.workspaceId,
-        input: { projectId: 'forbidden-write-attempt', name: 'Forbidden' },
-      },
-    })
-    expect(writeProbeResp.status()).toBe(403)
+    // Same-origin proxy strictly blocks non-allowlisted admin/shutdown routes with HTTP 403
+    const shutdownProbe = await page.evaluate(async (basePath) => {
+      const prefix = 'clinmesh.page-practitioner-role:v1:'
+      const roleId = window.name.startsWith(prefix) ? window.name.slice(prefix.length) : ''
+      const headers: Record<string, string> = {}
+      if (roleId) headers['X-ClinMesh-Practitioner-Role'] = roleId
+      const resp = await fetch(`${basePath}/v1/admin/shutdown`, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      })
+      return { status: resp.status, body: await resp.text() }
+    }, clinicalSession.coreProxyBasePath)
+    expect(shutdownProbe.status, shutdownProbe.body).toBe(403)
 
     // Confirm onFrameShown unlocked report viewing (same-visit view recorded -> 已查看待复核)
     await expect(reportRegion).toContainText('已查看待复核', { timeout: 15_000 })
 
-    // Switching directly to another patient case tears down Case 1's 3D iframe & releases its lease automatically
+    // Switching directly to another patient case tears down Case 1's native 3D MPR & releases its lease automatically
     const clinicalReleasePromise = page.waitForResponse(
       resp => resp.url().includes(`/api/medical-spatial/v1/leases/${clinicalSession.leaseId}/release`),
     )
     await page.getByRole('button', { name: `选择病例 ${secondCase.caseDetail.patient.name}`, exact: true }).click()
     expect((await clinicalReleasePromise).status()).toBe(200)
-    await expect(page.getByTestId('medical-spatial-iframe')).toHaveCount(0)
+    await expect(page.getByTestId('medical-spatial-clinical-viewer')).toHaveCount(0)
     expect(pageErrors).toEqual([])
   } finally {
     await server.close()

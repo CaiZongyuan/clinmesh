@@ -35,3 +35,13 @@ export function isMedicalSpatialExportAllowed(
   if (deploymentPolicy === undefined) return true
   return deploymentPolicy.isAllowed('local-file-export', roleCode === undefined ? undefined : { roleCode })
 }
+
+export function assertMedicalSpatialExportAllowed(
+  context: { readonly operation: string; readonly roleCode?: string | undefined },
+  deploymentPolicy?: DeploymentPolicyGuard,
+): void {
+  deploymentPolicy?.assertAllowed('local-file-export', {
+    ...(context.roleCode === undefined ? {} : { roleCode: context.roleCode }),
+    detail: `medical-spatial:${context.operation}`,
+  })
+}

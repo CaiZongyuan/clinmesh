@@ -1,0 +1,604 @@
+import { sanitizeMedicalSpatialPublicMessage } from '@clinmesh/contracts/medical-spatial'
+import { z } from 'zod'
+import { buildPractitionerRoleHeader } from '../../../shell/page-practitioner-role.ts'
+import type { AffineMatrix4x4, ArtifactRef, RegularGrid, VoxelDtype } from './mpr-geometry.ts'
+
+export class MedicalSpatialCoreClientError extends Error {
+  readonly code: string
+  readonly status: number
+  readonly retryable: boolean
+
+  constructor(code: string, message: string, status: number, retryable = false) {
+    super(sanitizeMedicalSpatialPublicMessage(message, '三维影像核心服务请求失败。'))
+    this.name = 'MedicalSpatialCoreClientError'
+    this.code = code
+    this.status = status
+    this.retryable = retryable
+  }
+}
+
+const coreEnvelopeSchema = z.object({
+  ok: z.boolean().optional(),
+  jobId: z.string().min(1).nullable().optional(),
+  data: z.unknown().optional(),
+  error: z.object({
+    code: z.string().nullable().optional(),
+    message: z.string().nullable().optional(),
+    retryable: z.boolean().nullable().optional(),
+  }).passthrough().nullable().optional(),
+}).passthrough()
+
+const coreJobSchema = z.object({
+  jobId: z.string().min(1).optional(),
+  status: z.string().min(1),
+  progress: z.number().finite().nullable().optional(),
+  stage: z.string().nullable().optional(),
+  result: z.unknown().nullable().optional(),
+  error: z.object({
+    code: z.string().nullable().optional(),
+    message: z.string().nullable().optional(),
+  }).passthrough().nullable().optional(),
+}).passthrough()
+
+export interface CoreProjectSummary {
+  readonly projectId: string
+  readonly name: string
+  readonly createdAt?: string | undefined
+  readonly updatedAt?: string | undefined
+  readonly artifactCount?: number | undefined
+}
+
+export interface CoreArtifactSummary {
+  readonly id: string
+  readonly kind: string
+  readonly name?: string | undefined
+  readonly latestRevision: number
+  readonly pinnedRef: ArtifactRef
+  readonly createdAt?: string | undefined
+  readonly updatedAt?: string | undefined
+  readonly payload?: Record<string, unknown> | undefined
+}
+
+export interface CoreArtifactRevisionDetail {
+  readonly artifact: {
+    readonly id: string
+    readonly kind: string
+    readonly name?: string | undefined
+  }
+  readonly revision: {
+    readonly revision: number
+    readonly payload: Record<string, unknown>
+    readonly assetBindings: ReadonlyArray<{
+      readonly role: string
+      readonly asset: { readonly assetId: string; readonly mediaType?: string | undefined; readonly byteLength?: number | undefined }
+    }>
+  }
+  readonly assets: ReadonlyArray<{
+    readonly assetId: string
+    readonly mediaType?: string | undefined
+    readonly byteLength?: number | undefined
+  }>
+}
+
+export interface CoreVolumeDescriptor {
+  readonly grid: RegularGrid
+  readonly dtype: VoxelDtype
+  readonly byteOffset: number
+  readonly assetId: string
+  readonly defaultSlope: number
+  readonly defaultIntercept: number
+  readonly sliceRescale: ReadonlyMap<number, { readonly slope: number; readonly intercept: number }>
+  readonly modality: string
+  readonly intensityUnit: string
+  readonly recommendedWindowWidth?: number | undefined
+  readonly recommendedWindowLevel?: number | undefined
+}
+
+export interface CoreAssetReadResult {
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly status: number
+  readonly contentType: string
+  readonly contentRange: string | null
+}
+
+export interface CoreJobSnapshot {
+  readonly status: string
+  readonly progress?: number | undefined
+  readonly stage?: string | undefined
+  readonly result?: unknown
+  readonly errorMessage?: string | undefined
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function parseRegularGrid(raw: unknown): RegularGrid | null {
+  const obj = asRecord(raw)
+  if (!obj) return null
+  const dims = obj.dimensionsXYZ
+  const mat = obj.voxelToWorld
+  if (
+    !Array.isArray(dims) || dims.length !== 3 || !dims.every(n => typeof n === 'number' && Number.isInteger(n) && n > 0)
+    || !Array.isArray(mat) || mat.length !== 16 || !mat.every(n => typeof n === 'number' && Number.isFinite(n))
+  ) {
+    return null
+  }
+  const rawDtype = typeof obj.dtype === 'string' ? obj.dtype : 'int16'
+  const dtype: VoxelDtype = rawDtype === 'uint8' || rawDtype === 'uint16' || rawDtype === 'float32' ? rawDtype : 'int16'
+  return {
+    dimensionsXYZ: [dims[0], dims[1], dims[2]] as const,
+    voxelToWorld: mat as unknown as AffineMatrix4x4,
+    dtype,
+  }
+}
+
+export function extractVolumeDescriptor(detail: CoreArtifactRevisionDetail): CoreVolumeDescriptor | null {
+  const payload = detail.revision.payload
+  const grid = parseRegularGrid(payload.regularGrid ?? payload.grid)
+  if (!grid) return null
+
+  const arrayDesc = asRecord(payload.arrayDescriptor)
+  const rawDtype = typeof arrayDesc?.dtype === 'string' ? arrayDesc.dtype : grid.dtype
+  const dtype: VoxelDtype = rawDtype === 'uint8' || rawDtype === 'uint16' || rawDtype === 'float32' ? rawDtype : 'int16'
+  const byteOffset = typeof arrayDesc?.byteOffset === 'number' && Number.isInteger(arrayDesc.byteOffset) && arrayDesc.byteOffset >= 0
+    ? arrayDesc.byteOffset
+    : 0
+  const computeAssetId = typeof payload.computeAssetId === 'string' && payload.computeAssetId.length > 0
+    ? payload.computeAssetId
+    : undefined
+  const bindingAssetId = detail.revision.assetBindings.find(
+    b => b.role === 'volume-data' || b.role === 'compute-volume' || b.role === 'voxel-data',
+  )?.asset.assetId
+  const assetId = computeAssetId ?? bindingAssetId ?? detail.assets[0]?.assetId
+  if (!assetId) return null
+
+  const defaultSlope = typeof payload.rescaleSlope === 'number' && Number.isFinite(payload.rescaleSlope) ? payload.rescaleSlope : 1
+  const defaultIntercept = typeof payload.rescaleIntercept === 'number' && Number.isFinite(payload.rescaleIntercept) ? payload.rescaleIntercept : 0
+  const sliceRescale = new Map<number, { readonly slope: number; readonly intercept: number }>()
+  if (Array.isArray(payload.sliceRescale)) {
+    for (const entry of payload.sliceRescale) {
+      const rec = asRecord(entry)
+      if (rec && typeof rec.zIndex === 'number' && typeof rec.slope === 'number' && typeof rec.intercept === 'number') {
+        sliceRescale.set(rec.zIndex, { slope: rec.slope, intercept: rec.intercept })
+      }
+    }
+  }
+
+  const displayWindow = asRecord(payload.displayWindow)
+  const modality = typeof payload.modality === 'string' && payload.modality.trim().length > 0 ? payload.modality : 'CT'
+  const intensityUnit = typeof payload.intensityUnit === 'string' && payload.intensityUnit.trim().length > 0
+    ? payload.intensityUnit
+    : (modality.toUpperCase() === 'CT' ? 'HU' : 'arbitrary')
+
+  return {
+    grid: { ...grid, dtype },
+    dtype,
+    byteOffset,
+    assetId,
+    defaultSlope,
+    defaultIntercept,
+    sliceRescale,
+    modality,
+    intensityUnit,
+    recommendedWindowWidth: typeof displayWindow?.recommendedWindowWidth === 'number' ? displayWindow.recommendedWindowWidth : undefined,
+    recommendedWindowLevel: typeof displayWindow?.recommendedWindowLevel === 'number' ? displayWindow.recommendedWindowLevel : undefined,
+  }
+}
+
+export class MedicalSpatialCoreClient {
+  readonly basePath: string
+  readonly workspaceId: string
+  readonly practitionerRoleId?: string | null | undefined
+
+  constructor(options: {
+    readonly coreProxyBasePath: string
+    readonly workspaceId: string
+    readonly practitionerRoleId?: string | null | undefined
+  }) {
+    this.basePath = options.coreProxyBasePath.replace(/\/$/, '')
+    this.workspaceId = options.workspaceId
+    this.practitionerRoleId = options.practitionerRoleId
+  }
+
+  #buildHeaders(extra?: Record<string, string>): Headers {
+    const headers = new Headers(extra)
+    const roleHeader = buildPractitionerRoleHeader(this.practitionerRoleId)
+    for (const [k, v] of Object.entries(roleHeader)) {
+      headers.set(k, v)
+    }
+    return headers
+  }
+
+  async requestJson(
+    corePath: string,
+    init: {
+      readonly method?: 'GET' | 'POST'
+      readonly body?: unknown
+      readonly headers?: Record<string, string>
+      readonly signal?: AbortSignal | undefined
+    } = {},
+  ): Promise<z.infer<typeof coreEnvelopeSchema>> {
+    const method = init.method ?? 'GET'
+    const headers = this.#buildHeaders({
+      Accept: 'application/json',
+      ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...init.headers,
+    })
+    const response = await fetch(`${this.basePath}${corePath}`, {
+      method,
+      credentials: 'include',
+      headers,
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      ...(init.signal === undefined ? {} : { signal: init.signal }),
+    })
+    const raw = await response.json().catch(() => null)
+    const parsed = coreEnvelopeSchema.safeParse(raw)
+    if (!response.ok || !parsed.success || parsed.data.ok === false) {
+      const errObj = parsed.success ? parsed.data.error : asRecord(asRecord(raw)?.error)
+      const code = typeof errObj?.code === 'string' ? errObj.code : `HTTP_${response.status}`
+      const msg = typeof errObj?.message === 'string' ? errObj.message : `三维核心请求失败（HTTP ${response.status}）`
+      const retryable = Boolean(errObj?.retryable)
+      throw new MedicalSpatialCoreClientError(code, msg, response.status, retryable)
+    }
+    return parsed.data
+  }
+
+  async execOp(
+    operationId: string,
+    options: {
+      readonly projectId?: string | undefined
+      readonly idempotencyKey?: string | undefined
+      readonly input?: Record<string, unknown> | undefined
+      readonly signal?: AbortSignal | undefined
+    } = {},
+  ): Promise<z.infer<typeof coreEnvelopeSchema>> {
+    return this.requestJson(`/v1/operations/${encodeURIComponent(operationId)}`, {
+      method: 'POST',
+      body: {
+        workspaceId: this.workspaceId,
+        ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
+        ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
+        input: options.input ?? {},
+      },
+      signal: options.signal,
+    })
+  }
+
+  async waitForJob(
+    jobId: string,
+    options: {
+      readonly signal?: AbortSignal | undefined
+      readonly timeoutMs?: number | undefined
+      readonly onProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+    } = {},
+  ): Promise<CoreJobSnapshot> {
+    const deadline = Date.now() + (options.timeoutMs ?? 180_000)
+    while (Date.now() < deadline) {
+      if (options.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError')
+      }
+      const env = await this.requestJson(
+        `/v1/jobs/${encodeURIComponent(jobId)}?workspaceId=${encodeURIComponent(this.workspaceId)}`,
+        { method: 'GET', signal: options.signal },
+      )
+      const parsed = coreJobSchema.safeParse(env.data ?? env)
+      if (!parsed.success) {
+        throw new MedicalSpatialCoreClientError('INVALID_JOB', '任务状态格式异常。', 502)
+      }
+      const snapshot: CoreJobSnapshot = {
+        status: parsed.data.status,
+        progress: typeof parsed.data.progress === 'number' ? parsed.data.progress : undefined,
+        stage: typeof parsed.data.stage === 'string' ? parsed.data.stage : undefined,
+        result: parsed.data.result,
+        errorMessage: typeof parsed.data.error?.message === 'string' ? parsed.data.error.message : undefined,
+      }
+      options.onProgress?.(snapshot)
+      if (snapshot.status === 'succeeded') return snapshot
+      if (snapshot.status === 'failed' || snapshot.status === 'cancelled') {
+        throw new MedicalSpatialCoreClientError(
+          parsed.data.error?.code ?? 'JOB_FAILED',
+          snapshot.errorMessage ?? `三维计算任务结束（${snapshot.status}）`,
+          500,
+        )
+      }
+      await new Promise(resolveWait => setTimeout(resolveWait, 120))
+    }
+    throw new MedicalSpatialCoreClientError('JOB_TIMEOUT', '三维计算任务超时。', 504, true)
+  }
+
+  async cancelJob(jobId: string): Promise<void> {
+    await this.requestJson(`/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      body: { workspaceId: this.workspaceId },
+    })
+  }
+
+  async getHealth(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const env = await this.requestJson('/v1/health', { method: 'GET', signal })
+    return asRecord(env.data) ?? asRecord(env) ?? {}
+  }
+
+  async recoverWorker(): Promise<Record<string, unknown>> {
+    const env = await this.requestJson('/v1/worker/recover', {
+      method: 'POST',
+      body: { workspaceId: this.workspaceId },
+    })
+    return asRecord(env.data) ?? {}
+  }
+
+  async listProjects(signal?: AbortSignal): Promise<CoreProjectSummary[]> {
+    const env = await this.execOp('project.list', { input: { limit: 200 }, signal })
+    const data = asRecord(env.data)
+    const items = Array.isArray(data?.items) ? data.items : []
+    const projects: CoreProjectSummary[] = []
+    for (const item of items) {
+      const rec = asRecord(item)
+      if (!rec || typeof rec.projectId !== 'string') continue
+      projects.push({
+        projectId: rec.projectId,
+        name: typeof rec.name === 'string' && rec.name.trim().length > 0 ? rec.name : rec.projectId,
+        createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : undefined,
+        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : undefined,
+        artifactCount: typeof rec.artifactCount === 'number' ? rec.artifactCount : undefined,
+      })
+    }
+    return projects
+  }
+
+  async createProject(projectId: string, name: string): Promise<CoreProjectSummary> {
+    const env = await this.execOp('project.create', {
+      idempotencyKey: `clinmesh-proj-create-${projectId}-${Date.now()}`,
+      input: { projectId, name },
+    })
+    const data = asRecord(env.data)
+    return {
+      projectId: typeof data?.projectId === 'string' ? data.projectId : projectId,
+      name: typeof data?.name === 'string' ? data.name : name,
+    }
+  }
+
+  async inspectProject(projectId: string, signal?: AbortSignal): Promise<{
+    readonly project: CoreProjectSummary
+    readonly artifacts: CoreArtifactSummary[]
+  }> {
+    const env = await this.execOp('project.inspect', { projectId, input: {}, signal })
+    const data = asRecord(env.data)
+    const projRec = asRecord(data?.project)
+    const rawArtifacts = Array.isArray(data?.artifacts) ? data.artifacts : []
+    const artifacts: CoreArtifactSummary[] = []
+    for (const entry of rawArtifacts) {
+      const rec = asRecord(entry)
+      const art = asRecord(rec?.artifact)
+      const pinned = asRecord(rec?.pinnedRef)
+      const id = typeof pinned?.id === 'string' ? pinned.id : (typeof art?.id === 'string' ? art.id : null)
+      const rev = typeof pinned?.revision === 'number'
+        ? pinned.revision
+        : (typeof art?.latestRevision === 'number' ? art.latestRevision : 1)
+      const kind = typeof art?.kind === 'string' ? art.kind : 'unknown'
+      if (!id) continue
+      artifacts.push({
+        id,
+        kind,
+        name: typeof art?.name === 'string' ? art.name : undefined,
+        latestRevision: rev,
+        pinnedRef: { id, revision: rev },
+        createdAt: typeof art?.createdAt === 'string' ? art.createdAt : undefined,
+        updatedAt: typeof art?.updatedAt === 'string' ? art.updatedAt : undefined,
+        payload: asRecord(rec?.payload) ?? undefined,
+      })
+    }
+    return {
+      project: {
+        projectId: typeof projRec?.projectId === 'string' ? projRec.projectId : projectId,
+        name: typeof projRec?.name === 'string' ? projRec.name : projectId,
+        createdAt: typeof projRec?.createdAt === 'string' ? projRec.createdAt : undefined,
+        updatedAt: typeof projRec?.updatedAt === 'string' ? projRec.updatedAt : undefined,
+        artifactCount: artifacts.length,
+      },
+      artifacts,
+    }
+  }
+
+  async getArtifactRevision(
+    artifactId: string,
+    revision: number,
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<CoreArtifactRevisionDetail> {
+    const query = new URLSearchParams({ workspaceId: this.workspaceId, projectId })
+    const env = await this.requestJson(
+      `/v1/artifacts/${encodeURIComponent(artifactId)}/revisions/${revision}?${query.toString()}`,
+      { method: 'GET', signal },
+    )
+    const data = asRecord(env.data)
+    const artifactRec = asRecord(data?.artifact)
+    const revRec = asRecord(data?.revision)
+    const payload = asRecord(revRec?.payload) ?? {}
+    const rawBindings = Array.isArray(revRec?.assetBindings) ? revRec.assetBindings : []
+    const assetBindings = rawBindings
+      .map((entry) => {
+        const b = asRecord(entry)
+        const a = asRecord(b?.asset)
+        const assetId = typeof a?.assetId === 'string' ? a.assetId : (typeof b?.assetId === 'string' ? b.assetId : null)
+        if (!assetId) return null
+        return {
+          role: typeof b?.role === 'string' ? b.role : 'data',
+          asset: {
+            assetId,
+            mediaType: typeof a?.mediaType === 'string' ? a.mediaType : undefined,
+            byteLength: typeof a?.byteLength === 'number' ? a.byteLength : undefined,
+          },
+        }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+    const rawAssets = Array.isArray(data?.assets) ? data.assets : []
+    const assets = rawAssets
+      .map((entry) => {
+        const a = asRecord(entry)
+        if (!a || typeof a.assetId !== 'string') return null
+        return {
+          assetId: a.assetId,
+          mediaType: typeof a.mediaType === 'string' ? a.mediaType : undefined,
+          byteLength: typeof a.byteLength === 'number' ? a.byteLength : undefined,
+        }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+    return {
+      artifact: {
+        id: typeof artifactRec?.id === 'string' ? artifactRec.id : artifactId,
+        kind: typeof artifactRec?.kind === 'string' ? artifactRec.kind : 'unknown',
+        name: typeof artifactRec?.name === 'string' ? artifactRec.name : undefined,
+      },
+      revision: {
+        revision: typeof revRec?.revision === 'number' ? revRec.revision : revision,
+        payload,
+        assetBindings,
+      },
+      assets,
+    }
+  }
+
+  async readAsset(
+    assetId: string,
+    options: {
+      readonly projectId?: string | undefined
+      readonly range?: { readonly start: number; readonly end: number } | undefined
+      readonly signal?: AbortSignal | undefined
+    } = {},
+  ): Promise<CoreAssetReadResult> {
+    const query = new URLSearchParams({ workspaceId: this.workspaceId })
+    if (options.projectId) query.set('projectId', options.projectId)
+    const headers = this.#buildHeaders(
+      options.range === undefined ? undefined : { Range: `bytes=${options.range.start}-${options.range.end}` },
+    )
+    const response = await fetch(`${this.basePath}/v1/assets/${encodeURIComponent(assetId)}?${query.toString()}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    })
+    if (!response.ok) {
+      throw new MedicalSpatialCoreClientError('ASSET_READ_FAILED', `读取影像资产失败（HTTP ${response.status}）`, response.status)
+    }
+    const buffer = await response.arrayBuffer()
+    return {
+      bytes: new Uint8Array(buffer),
+      byteLength: buffer.byteLength,
+      status: response.status,
+      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+      contentRange: response.headers.get('content-range'),
+    }
+  }
+
+  async createUploadSession(projectId: string): Promise<string> {
+    const env = await this.requestJson('/v1/uploads', {
+      method: 'POST',
+      body: { workspaceId: this.workspaceId, projectId },
+    })
+    const uploadSessionId = asRecord(env.data)?.uploadSessionId
+    if (typeof uploadSessionId !== 'string' || uploadSessionId.length === 0) {
+      throw new MedicalSpatialCoreClientError('UPLOAD_SESSION_FAILED', '无法创建上传会话。', 500)
+    }
+    return uploadSessionId
+  }
+
+  async stageUploadFile(
+    uploadSessionId: string,
+    fileName: string,
+    bytes: Uint8Array,
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const query = new URLSearchParams({
+      workspaceId: this.workspaceId,
+      projectId,
+      fileName,
+    })
+    const headers = this.#buildHeaders({
+      'Content-Type': 'application/octet-stream',
+      'X-MS-File-Name': fileName,
+      'X-MS-Workspace-Id': this.workspaceId,
+      'X-MS-Project-Id': projectId,
+    })
+    const response = await fetch(`${this.basePath}/v1/uploads/${encodeURIComponent(uploadSessionId)}/files?${query.toString()}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: new Uint8Array(bytes),
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (!response.ok) {
+      throw new MedicalSpatialCoreClientError('UPLOAD_STAGE_FAILED', `上传文件失败（HTTP ${response.status}）`, response.status)
+    }
+  }
+
+  async exportProjectArchive(projectId: string): Promise<{ readonly blob: Blob; readonly fileName: string }> {
+    const created = await this.requestJson(`/v1/projects/${encodeURIComponent(projectId)}/export`, {
+      method: 'POST',
+      body: { workspaceId: this.workspaceId },
+    })
+    const data = asRecord(created.data)
+    const exportId = typeof data?.exportId === 'string' ? data.exportId : null
+    if (!exportId) {
+      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '项目包导出未返回导出编号。', 500)
+    }
+    const query = new URLSearchParams({ workspaceId: this.workspaceId })
+    const download = await fetch(
+      `${this.basePath}/v1/projects/${encodeURIComponent(projectId)}/exports/${encodeURIComponent(exportId)}?${query.toString()}`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers: this.#buildHeaders(),
+      },
+    )
+    if (!download.ok) {
+      throw new MedicalSpatialCoreClientError('EXPORT_DOWNLOAD_FAILED', `下载项目包失败（HTTP ${download.status}）`, download.status)
+    }
+    return {
+      blob: await download.blob(),
+      fileName: `${projectId}.msproj.tar`,
+    }
+  }
+
+  async importProjectArchive(bytes: Uint8Array, targetProjectId?: string): Promise<Record<string, unknown>> {
+    const query = new URLSearchParams({ workspaceId: this.workspaceId })
+    if (targetProjectId) query.set('projectId', targetProjectId)
+    const headers = this.#buildHeaders({
+      'Content-Type': 'application/x-tar',
+      'X-MS-Workspace-Id': this.workspaceId,
+    })
+    const response = await fetch(`${this.basePath}/v1/projects/import?${query.toString()}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: new Uint8Array(bytes),
+    })
+    const raw = await response.json().catch(() => null)
+    const parsed = coreEnvelopeSchema.safeParse(raw)
+    if (!response.ok || !parsed.success || parsed.data.ok === false) {
+      throw new MedicalSpatialCoreClientError('PROJECT_IMPORT_FAILED', `导入项目包失败（HTTP ${response.status}）`, response.status)
+    }
+    return asRecord(parsed.data.data) ?? {}
+  }
+
+  async replayRun(runId: string, projectId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const query = new URLSearchParams({ workspaceId: this.workspaceId, projectId })
+    const env = await this.requestJson(`/v1/runs/${encodeURIComponent(runId)}/replay?${query.toString()}`, {
+      method: 'GET',
+      signal,
+    })
+    return asRecord(env.data) ?? {}
+  }
+
+  async archiveRun(runId: string, projectId: string): Promise<Record<string, unknown>> {
+    const env = await this.requestJson(`/v1/runs/${encodeURIComponent(runId)}/archive`, {
+      method: 'POST',
+      body: { workspaceId: this.workspaceId, projectId },
+    })
+    return asRecord(env.data) ?? {}
+  }
+}

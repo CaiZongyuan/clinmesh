@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+export const MEDICAL_SPATIAL_CORE_PROXY_PREFIX = '/api/medical-spatial/v1/leases' as const
 export const MEDICAL_SPATIAL_EMBED_PROTOCOL = 'medical-spatial.studio.embed' as const
 export const MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION = '1.0' as const
 
@@ -209,14 +210,92 @@ export const medicalSpatialCreateStudySessionRequestSchema = z.object({}).strict
 
 export type MedicalSpatialCreateStudySessionRequest = z.infer<typeof medicalSpatialCreateStudySessionRequestSchema>
 
+const ALLOWED_CORE_PROXY_GET_PATTERNS: readonly RegExp[] = [
+  /^\/v1\/health$/,
+  /^\/v1\/operations$/,
+  /^\/v1\/operations\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/jobs\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/uploads\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/artifacts$/,
+  /^\/v1\/artifacts\/[A-Za-z0-9._-]+\/revisions\/[1-9]\d*$/,
+  /^\/v1\/assets\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/events$/,
+  /^\/v1\/runs\/[A-Za-z0-9._-]+\/replay$/,
+  /^\/v1\/runs\/[A-Za-z0-9._-]+\/events$/,
+  /^\/v1\/workspaces\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/projects\/[A-Za-z0-9_-]+\/exports\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/projects\/[A-Za-z0-9_-]+\/provenance$/,
+]
+
+const ALLOWED_CORE_PROXY_POST_PATTERNS: readonly RegExp[] = [
+  /^\/v1\/worker\/recover$/,
+  /^\/v1\/operations\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/observations\/bundle$/,
+  /^\/v1\/jobs\/[A-Za-z0-9._-]+\/cancel$/,
+  /^\/v1\/uploads$/,
+  /^\/v1\/uploads\/[A-Za-z0-9._-]+\/files$/,
+  /^\/v1\/runs\/[A-Za-z0-9._-]+\/archive$/,
+  /^\/v1\/workspaces\/[A-Za-z0-9._-]+\/projects$/,
+  /^\/v1\/projects\/[A-Za-z0-9_-]+\/export$/,
+  /^\/v1\/projects\/import$/,
+]
+
+const CORE_PROXY_EXPORT_PATTERNS: readonly RegExp[] = [
+  /^\/v1\/projects\/[A-Za-z0-9_-]+\/export$/,
+  /^\/v1\/projects\/[A-Za-z0-9_-]+\/exports\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/operations\/project\.export$/,
+]
+
+/**
+ * Validates that a proxied Medical Spatial Core path strictly matches the narrow
+ * `/v1/*` allowlist and contains no path traversal, encoded dots, or NUL bytes.
+ */
+export function isAllowedMedicalSpatialCoreProxyPath(method: string, corePath: string): boolean {
+  if (
+    typeof corePath !== 'string'
+    || corePath.length === 0
+    || corePath.length > 512
+    || corePath.includes('..')
+    || corePath.includes('\\')
+    || corePath.includes('\0')
+    || /%2e|%2f|%5c/i.test(corePath)
+  ) {
+    return false
+  }
+  const upper = method.toUpperCase()
+  const patterns = upper === 'GET'
+    ? ALLOWED_CORE_PROXY_GET_PATTERNS
+    : upper === 'POST'
+      ? ALLOWED_CORE_PROXY_POST_PATTERNS
+      : null
+  if (patterns === null) return false
+  return patterns.some(re => re.test(corePath))
+}
+
+export function isMedicalSpatialCoreExportPath(corePath: string): boolean {
+  return CORE_PROXY_EXPORT_PATTERNS.some(re => re.test(corePath))
+}
+
+export function buildMedicalSpatialCoreProxyBasePath(leaseId: string): string {
+  return `${MEDICAL_SPATIAL_CORE_PROXY_PREFIX}/${encodeURIComponent(leaseId)}/core`
+}
+
+export const medicalSpatialViewerPreferencesSchema = z.object({
+  hangingLayout: z.enum(['2x2', '1+2', 'single', '3d']).default('2x2'),
+  defaultCtWindowPreset: z.enum(['lung', 'mediastinum', 'bone', 'abdomen', 'liver-narrow']).default('lung'),
+  maskOpacityPct: z.number().int().min(10).max(100).default(45),
+  contourOnly: z.boolean().default(false),
+}).strict()
+
+export type MedicalSpatialViewerPreferences = z.infer<typeof medicalSpatialViewerPreferencesSchema>
+
 export const medicalSpatialSessionResponseSchema = z.object({
   leaseId: medicalSpatialSafeIdSchema,
   leaseExpiresAt: z.iso.datetime({ offset: true }),
   renewIntervalMs: z.number().int().positive(),
-  origin: medicalSpatialLoopbackOriginSchema,
+  coreProxyBasePath: z.string().regex(/^\/api\/medical-spatial\/v1\/leases\/[A-Za-z0-9._-]+\/core$/),
   workspaceId: medicalSpatialSafeIdSchema,
   projectId: medicalSpatialProjectIdSchema,
-  sessionToken: z.string().min(1).max(2_048),
   readOnly: z.boolean(),
   volumeRef: medicalSpatialPinnedRefSchema.optional(),
   segmentationRef: medicalSpatialPinnedRefSchema.optional(),

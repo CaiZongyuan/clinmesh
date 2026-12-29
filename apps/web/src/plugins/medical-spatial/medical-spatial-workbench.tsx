@@ -11,21 +11,24 @@ import {
   AlertTriangleIcon,
   BoxIcon,
   InfoIcon,
+  LoaderCircleIcon,
   PlayIcon,
   RefreshCwIcon,
+  ShieldAlertIcon,
   SquareIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { MedicalSpatialCoreClient } from './core/core-client.ts'
 import {
   createMedicalSpatialResearchSession,
   getMedicalSpatialStatus,
   medicalSpatialQueryKeys,
   releaseMedicalSpatialLease,
+  useMedicalSpatialLeaseLifecycle,
 } from './medical-spatial-api.ts'
-import { MedicalSpatialFrame } from './medical-spatial-frame.tsx'
 
 export interface MedicalSpatialWorkbenchProps {
   readonly locale: WorkspaceLocale
@@ -134,6 +137,134 @@ function TechnicalDetailsPopover({
   )
 }
 
+function ActiveNativeWorkbenchHost({
+  locale,
+  spatialSession,
+  practitionerRoleId,
+  statusData,
+  isStatusFetching,
+  onRefreshStatus,
+  onReconnect,
+  onClose,
+}: {
+  readonly locale: WorkspaceLocale
+  readonly spatialSession: MedicalSpatialSessionResponse
+  readonly practitionerRoleId?: string | null | undefined
+  readonly statusData: MedicalSpatialStatusResponse | undefined
+  readonly isStatusFetching: boolean
+  readonly onRefreshStatus: () => void
+  readonly onReconnect: () => void
+  readonly onClose: () => void
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const { invalidated, renewError } = useMedicalSpatialLeaseLifecycle({
+    session: spatialSession,
+    practitionerRoleId,
+  })
+  const client = useMemo(
+    () => new MedicalSpatialCoreClient({
+      coreProxyBasePath: spatialSession.coreProxyBasePath,
+      workspaceId: spatialSession.workspaceId,
+      practitionerRoleId,
+    }),
+    [practitionerRoleId, spatialSession.coreProxyBasePath, spatialSession.workspaceId],
+  )
+  const healthQuery = useQuery({
+    queryKey: ['medical-spatial-core-health', spatialSession.leaseId],
+    queryFn: ({ signal }) => client.getHealth(signal),
+    retry: false,
+    enabled: !invalidated,
+  })
+
+  return (
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card"
+      data-testid="medical-spatial-native-workbench"
+    >
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="font-medium text-foreground">
+            {zh ? '三维影像工作台' : '3D Imaging Workbench'}
+          </span>
+          <Badge variant={spatialSession.readOnly ? 'secondary' : 'outline'}>
+            {spatialSession.readOnly ? (zh ? '只读' : 'Read-only') : (zh ? '科研模式' : 'Research')}
+          </Badge>
+          {healthQuery.isSuccess && !invalidated ? (
+            <span className="inline-flex items-center gap-1.5 text-success" data-testid="medical-spatial-status-ready">
+              <span aria-hidden="true" className="size-2 rounded-full bg-success" />
+              <span>{zh ? '已连接' : 'Connected'}</span>
+            </span>
+          ) : healthQuery.isLoading ? (
+            <span className="inline-flex items-center gap-1 text-muted-foreground" role="status">
+              <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
+              <span>{zh ? '正在连接核心服务…' : 'Connecting to Core…'}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-destructive">
+              <AlertTriangleIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '连接不可用' : 'Unavailable'}</span>
+            </span>
+          )}
+          {statusData !== undefined ? (
+            <TechnicalDetailsPopover
+              compact
+              isFetching={isStatusFetching}
+              locale={locale}
+              onRefresh={onRefreshStatus}
+              statusData={statusData}
+            />
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button onClick={onReconnect} size="xs" type="button" variant="outline">
+            <RefreshCwIcon aria-hidden="true" className="size-3" />
+            <span>{zh ? '重新连接' : 'Reconnect'}</span>
+          </Button>
+          <Button
+            agentResponsibility
+            data-testid="medical-spatial-stop-btn"
+            onClick={onClose}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <SquareIcon aria-hidden="true" className="size-3" />
+            <span>{zh ? '关闭工作台' : 'Close'}</span>
+          </Button>
+        </div>
+      </div>
+
+      {!spatialSession.exportAllowed && !spatialSession.readOnly ? (
+        <div className="shrink-0 border-b px-3 py-2">
+          <Alert data-testid="medical-spatial-export-policy-banner">
+            <ShieldAlertIcon aria-hidden="true" />
+            <AlertDescription className="text-xs">
+              {zh
+                ? '当前策略未开放导出到本机文件，工作台导出功能受限。'
+                : 'Local file export is currently restricted by deployment policy.'}
+            </AlertDescription>
+          </Alert>
+        </div>
+      ) : null}
+
+      {renewError !== null ? (
+        <div className="shrink-0 border-b px-3 py-2">
+          <Alert variant="destructive">
+            <AlertTriangleIcon aria-hidden="true" />
+            <AlertDescription className="text-xs">{renewError}</AlertDescription>
+          </Alert>
+        </div>
+      ) : null}
+
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
+        {invalidated
+          ? (zh ? '会话已结束，三维影像租约已安全释放。' : 'Session ended and lease released.')
+          : (zh ? '原生核心代理已连接（将在 M2 接入完整项目目录、影像库与三维分割工作台）。' : 'Native Core proxy connected.')}
+      </div>
+    </div>
+  )
+}
+
 export function MedicalSpatialWorkbench({
   locale,
   session,
@@ -171,7 +302,6 @@ export function MedicalSpatialWorkbench({
       .catch(() => undefined)
   }, [session.actor.practitionerRoleId])
 
-  // Destroy active iframe & release lease immediately whenever user, workspace, epoch, or role changes.
   useEffect(() => {
     generationRef.current += 1
     releaseActiveSession()
@@ -350,37 +480,16 @@ export function MedicalSpatialWorkbench({
               <AlertDescription className="text-xs">{sessionError}</AlertDescription>
             </Alert>
           ) : null}
-          <MedicalSpatialFrame
-            fillHeight
-            headerActions={(
-              <Button
-                agentResponsibility
-                data-testid="medical-spatial-stop-btn"
-                onClick={stopWorkbench}
-                size="xs"
-                type="button"
-                variant="outline"
-              >
-                <SquareIcon aria-hidden="true" className="size-3" />
-                <span>{zh ? '关闭工作台' : 'Close'}</span>
-              </Button>
-            )}
-            headerInfo={statusData !== undefined ? (
-              <TechnicalDetailsPopover
-                compact
-                isFetching={statusQuery.isFetching}
-                locale={locale}
-                onRefresh={() => void statusQuery.refetch()}
-                statusData={statusData}
-              />
-            ) : undefined}
+          <ActiveNativeWorkbenchHost
+            isStatusFetching={statusQuery.isFetching}
             key={`${scopeKey}:${activeSession.leaseId}`}
             locale={locale}
-            onRetry={() => launchWorkbench(activeSession.readOnly)}
+            onClose={stopWorkbench}
+            onReconnect={() => launchWorkbench(activeSession.readOnly)}
+            onRefreshStatus={() => void statusQuery.refetch()}
             practitionerRoleId={session.actor.practitionerRoleId}
-            readOnly={activeSession.readOnly}
-            session={activeSession}
-            testId="medical-spatial-research-frame"
+            spatialSession={activeSession}
+            statusData={statusData}
           />
         </>
       )}
