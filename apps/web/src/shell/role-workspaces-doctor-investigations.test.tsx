@@ -1118,10 +1118,12 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
       screen.getByRole('heading', { name: '本院报告' }).closest('section'),
     )
     await user.click(screen.getByRole('button', { name: '阅读：lab-cbc' }))
-    const reader = await screen.findByRole('dialog', { name: /本次报告/ })
-    expect(within(reader).queryByRole('checkbox')).toBeNull()
-    await waitFor(() => expect(within(reader).getByRole('button', { name: '打开报告：lab-cbc' }).textContent).toContain('已查看待复核'))
-    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: /本次报告/ })).toBeNull()
+    const collapseButton = await screen.findByRole('button', { name: '收起：lab-cbc' })
+    const reportRow = collapseButton.closest('li')!
+    expect(within(reportRow).queryByRole('checkbox')).toBeNull()
+    await waitFor(() => expect(collapseButton.textContent).toContain('已查看待复核'))
+    await user.click(collapseButton)
     await select(/C 反应蛋白 已复核/)
     expect(screen.getByText('第 2 版（当前）')).toBeTruthy()
     const crp = within(screen.getByRole('region', { name: 'C 反应蛋白' }))

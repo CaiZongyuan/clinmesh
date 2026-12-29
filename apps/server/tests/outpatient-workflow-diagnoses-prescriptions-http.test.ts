@@ -2159,6 +2159,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
 
     const activeConclusionResponse = await confirmNoMedication(testCase.issued.draftVersion)
     expect(activeConclusionResponse.status).toBe(409)
+    // 多张处方体系下，已有生效处方时允许起草补开草稿（同品规补开改为黄牌提示）；清理草稿后仍须先撤回生效处方才可确认无需用药
     const editResponse = await runtime.app.request(
       `/api/his/v1/encounters/${testCase.started.encounterId}/prescription/draft`,
       {
@@ -2175,7 +2176,23 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         method: 'PUT',
       },
     )
-    expect(editResponse.status).toBe(409)
+    expect(editResponse.status).toBe(200)
+    const savedFollowupDraft = prescriptionDraftResponseSchema.parse(await editResponse.json()).data
+    const deleteDraftResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${testCase.started.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${testCase.started.encounterId}`]: testCase.encounterVersion,
+          },
+          input: { expectedDraftVersion: savedFollowupDraft.draftVersion },
+        }),
+        headers: commandHeaders(testCase.doctorCookie),
+        method: 'DELETE',
+      },
+    )
+    expect(deleteDraftResponse.status).toBe(200)
+    const deletedDraft = prescriptionDraftResponseSchema.parse(await deleteDraftResponse.json()).data
     const issuedPrescription = testCase.issued.prescriptions[0]!
     const medicationRequest = issuedPrescription.items[0]
     if (medicationRequest === undefined) throw new Error('Issued prescription has no medication')
@@ -2195,13 +2212,13 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     )
     expect(withdrawalResponse.status).toBe(200)
 
-    const noMedicationResponse = await confirmNoMedication(testCase.issued.draftVersion)
+    const noMedicationResponse = await confirmNoMedication(deletedDraft.draftVersion)
 
     expect(noMedicationResponse.status).toBe(200)
     const noMedication = confirmNoMedicationResponseSchema.parse(
       await noMedicationResponse.json(),
     ).data
-    expect(noMedication.draftVersion).toBe(testCase.issued.draftVersion + 1)
+    expect(noMedication.draftVersion).toBe(deletedDraft.draftVersion + 1)
     const detailResponse = await runtime.app.request(
       `/api/his/v1/doctor/cases/${testCase.started.caseId}`,
       { headers: { cookie: testCase.doctorCookie } },

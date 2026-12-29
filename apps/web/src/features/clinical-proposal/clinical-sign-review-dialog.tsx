@@ -231,7 +231,11 @@ export function ClinicalSignReviewDialog({
       <AlertDialogContent
         className={cn(
           'flex max-h-[calc(100svh-2rem)] flex-col overflow-hidden',
-          reviewingNote ? 'data-[size=default]:sm:max-w-4xl' : outpatient ? 'data-[size=default]:sm:max-w-2xl' : 'sm:max-w-lg',
+          reviewingNote
+            ? 'data-[size=default]:sm:max-w-4xl'
+            : outpatient
+              ? 'data-[size=default]:sm:max-w-2xl'
+              : 'data-[size=default]:sm:max-w-xl',
         )}
       >
         <AlertDialogHeader className="shrink-0">
@@ -640,7 +644,7 @@ export function ClinicalSignReviewDialog({
           </div>
         ) : null}
 
-        <AlertDialogFooter className="shrink-0">
+        <AlertDialogFooter className="shrink-0 sm:flex-wrap">
           <AlertDialogCancel disabled={signPending}>
             {zh ? '返回修改' : 'Cancel'}
           </AlertDialogCancel>

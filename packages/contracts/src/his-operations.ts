@@ -1593,7 +1593,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: 'Preview the current Encounter completion conditions, including two-tier primary diagnosis gating (confirmed required for strict tier vs provisional/unconfirmed allowed for mild-observation no-medication tier with safety-netting), optional canConfirmNoMedication quick-closure flag, and uncommitted post-sign clinical document revision drafts under no-pending-drafts',
+    summary: 'Preview Encounter completion gates (two-tier primary diagnosis, optional canConfirmNoMedication flag, and no-pending-drafts)',
     version: 2,
   },
   {
@@ -1606,7 +1606,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Complete clinical responsibility for an Encounter; enforces two-tier primary diagnosis gating (strict tier requires confirmed primary diagnosis; mild-observation no-medication tier allows provisional/unconfirmed primary diagnosis when no active prescriptions, no same-visit review requirement, no CDS red-lines/alerts or undismissed high-risk blocking prompt cards, and no unclosed/abnormal results exist, while still requiring disposition and follow-up), blocks uncommitted post-sign clinical document revision drafts under no-pending-drafts, blocks unresolved pharmacist-returned prescriptions during the visit under medication-conclusion-recorded, and enforces acute chest pain ECG/troponin clinical quality checks (CLINICAL_QUALITY_ALERT unless covered by clinicalOverride)',
+    summary: 'Complete an Encounter with two-tier primary diagnosis gating (strict tier requires confirmed; mild-observation no-medication tier allows provisional/unconfirmed with safety-netting), blocking pending drafts, unresolved pharmacist-returned prescriptions, and acute chest pain alerts (CLINICAL_QUALITY_ALERT unless clinicalOverride)',
     version: 4,
   },
   {
@@ -1689,7 +1689,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Confirm that the Encounter requires no medication; Consultation visits require an initial clinical document signature (CLINICAL_DOCUMENT_UNSIGNED), at least one unrefuted primary diagnosis (confirmed, provisional, or unconfirmed; DIAGNOSIS_UNCONFIRMED if missing), same-visit report review safety compliance, and no active unwithdrawn prescriptions',
+    summary: 'Confirm Encounter requires no medication; requires signed initial note (CLINICAL_DOCUMENT_UNSIGNED), any unrefuted primary diagnosis (DIAGNOSIS_UNCONFIRMED if missing), and no active prescriptions',
     version: 2,
   },
   {

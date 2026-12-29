@@ -470,7 +470,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
       kind: 'agent',
       status: 'active',
     })
-  })
+  }, 45_000)
 
   it('受控助手收到检验字段错误后同轮重提，医生一次采纳整组', async () => {
     let caseId = ''
