@@ -321,6 +321,43 @@ export class IntakeService implements PrevisitIntakePort {
   }
 }
 
+const LEGACY_CARD_DISALLOWED_RE = /(?:javascript\s*:|data\s*:\s*text\/html|\b(?:eval|alert|fetch)\s*\(|\bon\w+\s*=)/i
+
+function stripLegacyCardControlChars(value: string): string {
+  let result = ''
+  for (let index = 0; index < value.length; index += 1) {
+    result += value.charCodeAt(index) <= 0x1f ? ' ' : value[index]!
+  }
+  return result
+}
+
+function toLegacyCardQuestion(raw: string, fallback = openingReply()): string {
+  const normalized = stripLegacyCardControlChars(raw)
+    .replace(/[<>`{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) return fallback
+  let truncated = ''
+  for (const ch of normalized) {
+    if (truncated.length + ch.length > 240) break
+    truncated += ch
+  }
+  truncated = truncated.trim()
+  if (!truncated || LEGACY_CARD_DISALLOWED_RE.test(truncated)) {
+    return fallback
+  }
+  return truncated
+}
+
 function textCard(question: string, version: number, modelSelected = false) {
-  return cardSchema.parse({ id: version === 1 ? 'complaint' : 'conversation', item: version === 1 ? 'complaint' : 'conversation', modelSelected, kind: 'text', version, question, options: [], groups: [] })
+  return cardSchema.parse({
+    id: version === 1 ? 'complaint' : 'conversation',
+    item: version === 1 ? 'complaint' : 'conversation',
+    modelSelected,
+    kind: 'text',
+    version,
+    question: toLegacyCardQuestion(question),
+    options: [],
+    groups: [],
+  })
 }

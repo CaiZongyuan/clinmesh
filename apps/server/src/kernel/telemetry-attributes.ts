@@ -299,6 +299,7 @@ export function pseudonymizeTelemetryIdentifier(
 }
 
 const SAFE_BUILTIN_ERROR_NAMES = new Set([
+  '$ZodError',
   'AggregateError',
   'Error',
   'EvalError',

@@ -220,6 +220,8 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
       },
     })
     expect(safeTelemetryErrorType(hostileError)).toBe('UnknownError')
+    const miniZodError = Object.assign(new Error(SENTINEL_TX_ERROR), { name: '$ZodError' })
+    expect(safeTelemetryErrorType(miniZodError)).toBe('$ZodError')
     const codedError = Object.assign(new Error(SENTINEL_TX_ERROR), { code: 'SQLITE_BUSY' })
     expect(safeTelemetryErrorType(codedError)).toBe('Error')
     expect(safeTelemetryErrorCode(codedError)).toBe('SQLITE_BUSY')

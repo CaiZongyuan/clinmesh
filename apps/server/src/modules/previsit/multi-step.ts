@@ -54,7 +54,7 @@ const TURN_WORKFLOW_INSTRUCTION = [
   '- 控件 title 仅写 2～16 字短标签（如“不适部位”“持续时间”），不要写完整问句。',
   '- 工具回执后，用 2～3 句温暖、自然、有引导性的口语回复（约 60～180 字，严守 500 字上限且每轮只问 1 个核心问题、不叠加第二个问题）：',
   '  1) 先用“您刚才提到……”自然承接确认新信息，让患者知道重点已记下；',
-  '  2) 遇到抽象维度给 1 句生活化例子或标尺降低回忆门槛（严禁下诊断、给治疗建议或举例具体用药剂量如“一片/5mg”）；',
+  '  2) 遇到抽象维度给 1 句生活化例子或标尺降低回忆门槛（严禁下诊断、给治疗建议或举例具体用药剂量如“一片/5mg”；询问慢性病或既往病史时优先用“血压偏高、血糖偏高、血脂偏高、心脏方面毛病”等通俗说法，避免提及具体专病包名称）；',
   '  3) 自然提出本轮唯一问题并轻引下方选项或控件（不要称作“卡片”，不机械复述控件标题或逐条念出全部选项）。',
 ].join('\n')
 
@@ -1219,11 +1219,8 @@ export async function suggestMultiStep(
     return { ...baseResult, rejected: [...rejected, 'unavailable'], fallbackReason: { category: 'cancelled' } }
   }
   if (outcome.status !== 'completed') {
-    // 仅在首段预览前启用确定性降级。若已发预览则中断提交，绝不拼接第二套回答。
-    if (outcome.previewEmitted) {
-      throw new CommandConflictError('生成中断，已保留输入请重试')
-    }
-    // 最终文案触发安全守卫但未发出预览时，若已选定终端工具则替换为职责声明而非丢弃本轮事实。
+    // 最终文案触发安全守卫且已选定终端工具时，替换为职责声明而非丢弃本轮事实；
+    // 预览每帧已经过 validatePreview 过滤，因此即便已发预览也可由 complete 安全替换。
     if (outcome.status === 'invalid_format' && outcome.reason === 'final_reply_guard' && selectedTerminal) {
       rejected.push('reply')
       const candidateWrite = workspace.buildCommitWrite()
@@ -1268,6 +1265,10 @@ export async function suggestMultiStep(
           ...(departmentMismatch !== undefined ? { departmentMismatch } : {}),
         },
       }
+    }
+    // 仅在首段预览前启用确定性降级。若已发预览则中断提交，绝不拼接第二套回答。
+    if (outcome.previewEmitted) {
+      throw new CommandConflictError('生成中断，已保留输入请重试')
     }
 
     const fallbackReason: FallbackReason = outcome.status === 'budget_exhausted'
