@@ -743,16 +743,26 @@ export async function importCtDicomFilesToCore(
     headers.set('Origin', input.origin)
     headers.set('X-MS-Session', input.sessionToken)
     headers.set('Accept', 'application/json')
-    let response: Response
-    try {
-      response = await fetch(`${input.origin}${path}`, {
-        ...init,
-        headers,
-      })
-    } catch (error) {
+    let response: Response | undefined
+    let lastError: unknown
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        response = await fetch(`${input.origin}${path}`, {
+          ...init,
+          headers,
+        })
+        break
+      } catch (error) {
+        lastError = error
+        if (attempt < 2) {
+          await new Promise(resolveWait => setTimeout(resolveWait, 120 * (attempt + 1)))
+        }
+      }
+    }
+    if (response === undefined) {
       throw new MedicalSpatialError(
         'MEDICAL_SPATIAL_BRIDGE_FAILED',
-        sanitizeMedicalSpatialPublicMessage(error, '无法连接本地 Medical Spatial 侧车，请改用 2D 常规阅片。'),
+        sanitizeMedicalSpatialPublicMessage(lastError, '无法连接本地 Medical Spatial 侧车，请改用 2D 常规阅片。'),
         503,
         'SIDECAR_UNAVAILABLE',
       )
