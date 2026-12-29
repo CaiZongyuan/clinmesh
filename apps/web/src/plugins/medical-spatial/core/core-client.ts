@@ -228,6 +228,35 @@ export interface CoreDraftSummary {
   readonly updatedAt?: string | undefined
 }
 
+export interface CoreReconstructSurfaceResult {
+  readonly mesh: ArtifactRef
+  readonly segmentId: string
+  readonly label: string
+  readonly isEmpty: boolean
+  readonly cacheHit: boolean
+  readonly vertexCount: number
+  readonly triangleCount: number
+  readonly surfaceAreaMm2: number
+  readonly meshEnclosedVolumeMm3: number
+  readonly sourceMaskVolumeMm3: number
+  readonly sourceMaskVolumeMl: number
+  readonly boundsLPS: readonly [number, number, number, number, number, number] | null
+  readonly binaryGeometryAssetId: string | null
+  readonly vtpAssetId: string | null
+}
+
+export interface CoreSpatialVolumeResult {
+  readonly measurement: ArtifactRef | null
+  readonly segments: ReadonlyArray<{
+    readonly segmentId: string
+    readonly label: string
+    readonly voxelCount: number
+    readonly volumeMm3: number
+    readonly volumeMl: number
+    readonly voxelVolumeMm3: number
+  }>
+}
+
 export interface CoreReadMaskOutput {
   readonly empty: boolean
   readonly encoding: 'u8-base64' | 'bitpack-base64'
@@ -1107,6 +1136,91 @@ export class MedicalSpatialCoreClient {
       },
     })
     return extractArtifactRefFromUnknown(data.head) ?? options.expectedHead
+  }
+
+  async reconstructSurface(options: {
+    readonly projectId: string
+    readonly segmentation: ArtifactRef
+    readonly segmentId: string
+    readonly smoothingIterations?: number | undefined
+    readonly decimationTargetReduction?: number | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+  }): Promise<CoreReconstructSurfaceResult> {
+    const data = await this.runOpAndWait('spatial.reconstruct', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-reconstruct-${options.segmentation.id}-${options.segmentation.revision}-${options.segmentId}-${options.smoothingIterations ?? 0}`,
+      input: {
+        segmentation: options.segmentation,
+        segmentId: options.segmentId,
+        meshRole: 'formal',
+        smoothingIterations: options.smoothingIterations ?? 0,
+        decimationTargetReduction: options.decimationTargetReduction ?? 0,
+        includeVtp: true,
+        includeBrowserBinary: true,
+      },
+      signal: options.signal,
+      onProgress: options.onJobProgress,
+    })
+    const rawBounds = Array.isArray(data.boundsLPS) && data.boundsLPS.length === 6 && data.boundsLPS.every(n => typeof n === 'number')
+      ? data.boundsLPS as [number, number, number, number, number, number]
+      : null
+    const binRef = asRecord(data.binaryGeometryAssetRef)
+    const vtpRef = asRecord(data.vtpAssetRef)
+    return {
+      mesh: extractArtifactRefFromUnknown(data.mesh) ?? { id: `mesh-${options.segmentId}`, revision: 1 },
+      segmentId: typeof data.segmentId === 'string' ? data.segmentId : options.segmentId,
+      label: typeof data.label === 'string' ? data.label : options.segmentId,
+      isEmpty: Boolean(data.isEmpty),
+      cacheHit: Boolean(data.cacheHit),
+      vertexCount: typeof data.vertexCount === 'number' ? data.vertexCount : 0,
+      triangleCount: typeof data.triangleCount === 'number' ? data.triangleCount : 0,
+      surfaceAreaMm2: typeof data.surfaceAreaMm2 === 'number' ? data.surfaceAreaMm2 : 0,
+      meshEnclosedVolumeMm3: typeof data.meshEnclosedVolumeMm3 === 'number' ? data.meshEnclosedVolumeMm3 : 0,
+      sourceMaskVolumeMm3: typeof data.sourceMaskVolumeMm3 === 'number' ? data.sourceMaskVolumeMm3 : 0,
+      sourceMaskVolumeMl: typeof data.sourceMaskVolumeMl === 'number' ? data.sourceMaskVolumeMl : 0,
+      boundsLPS: rawBounds,
+      binaryGeometryAssetId: typeof binRef?.assetId === 'string' ? binRef.assetId : null,
+      vtpAssetId: typeof vtpRef?.assetId === 'string' ? vtpRef.assetId : null,
+    }
+  }
+
+  async computeSpatialVolume(
+    projectId: string,
+    segmentation: ArtifactRef,
+    signal?: AbortSignal,
+  ): Promise<CoreSpatialVolumeResult> {
+    const data = await this.runOpAndWait('spatial.volume', {
+      projectId,
+      idempotencyKey: `clinmesh-volume-${segmentation.id}-${segmentation.revision}`,
+      input: { segmentation },
+      signal,
+    })
+    const rawSegs = Array.isArray(data.segments) ? data.segments : []
+    const segments: Array<{
+      readonly segmentId: string
+      readonly label: string
+      readonly voxelCount: number
+      readonly volumeMm3: number
+      readonly volumeMl: number
+      readonly voxelVolumeMm3: number
+    }> = []
+    for (const entry of rawSegs) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.segmentId !== 'string') continue
+      segments.push({
+        segmentId: rec.segmentId,
+        label: typeof rec.label === 'string' ? rec.label : rec.segmentId,
+        voxelCount: typeof rec.voxelCount === 'number' ? rec.voxelCount : 0,
+        volumeMm3: typeof rec.volumeMm3 === 'number' ? rec.volumeMm3 : 0,
+        volumeMl: typeof rec.volumeMl === 'number' ? rec.volumeMl : 0,
+        voxelVolumeMm3: typeof rec.voxelVolumeMm3 === 'number' ? rec.voxelVolumeMm3 : 0,
+      })
+    }
+    return {
+      measurement: extractArtifactRefFromUnknown(data.measurement),
+      segments,
+    }
   }
 
   async replayRun(runId: string, projectId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {

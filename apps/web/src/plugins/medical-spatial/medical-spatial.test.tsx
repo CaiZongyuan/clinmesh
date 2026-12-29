@@ -24,6 +24,7 @@ import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 import { SegmentationPanel } from './workbench/segmentation-panel.tsx'
+import { GeometryPanel } from './workbench/geometry-panel.tsx'
 
 function makeSessionContext(overrides: Partial<SessionContext['actor']> = {}): SessionContext {
   return {
@@ -781,5 +782,72 @@ describe('Medical Spatial native web plugin (M1)', () => {
     expect(onRedo).toHaveBeenCalledTimes(1)
     expect(onCompact).toHaveBeenCalledTimes(1)
     expect(onCreateBlank).toHaveBeenCalledWith('目标病灶')
+  })
+
+  it('triggers 3D surface reconstruction and authoritative volume calculation in GeometryPanel (M4)', () => {
+    const onReconstruct = vi.fn()
+    const onComputeVolume = vi.fn()
+    render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-1', revision: 2 }}
+        errorMessage={null}
+        exportAllowed
+        locale="zh-CN"
+        measurements={[{
+          id: 'd1',
+          label: 'D1',
+          pointALps: [0, 0, 0],
+          pointBLps: [10, 0, 0],
+          distanceMm: 10,
+          plane: 'axial',
+          sliceIndex: 5,
+        }]}
+        onComputeVolume={onComputeVolume}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={onReconstruct}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly={false}
+        segments={[{ segmentId: 'nodule-1', segmentNumber: 1, label: '右肺结节', voxelCount: 800, volumeMm3: 400, volumeMl: 0.4 }]}
+        surfaceQueue={{
+          'nodule-1': {
+            segmentId: 'nodule-1',
+            status: 'ready',
+            progressPct: 100,
+            visible: true,
+            result: {
+              mesh: { id: 'mesh-1', revision: 1 },
+              segmentId: 'nodule-1',
+              label: '右肺结节',
+              isEmpty: false,
+              cacheHit: false,
+              vertexCount: 1200,
+              triangleCount: 2400,
+              surfaceAreaMm2: 350,
+              meshEnclosedVolumeMm3: 398,
+              sourceMaskVolumeMm3: 400,
+              sourceMaskVolumeMl: 0.4,
+              boundsLPS: [-10, 10, -5, 5, -6, 6],
+              binaryGeometryAssetId: 'asset-msbg-1',
+              vtpAssetId: 'asset-vtp-1',
+            },
+          },
+        }}
+        volumeBusy={false}
+        volumeReport={{
+          measurement: { id: 'meas-1', revision: 1 },
+          segments: [{ segmentId: 'nodule-1', label: '右肺结节', voxelCount: 800, volumeMm3: 400, volumeMl: 0.4, voxelVolumeMm3: 0.5 }],
+        }}
+      />,
+    )
+
+    expect(screen.getByTestId('ms-surface-item-nodule-1').textContent).toContain('2,400')
+    expect(screen.getByTestId('ms-volume-report').textContent).toContain('0.400 mL')
+    fireEvent.click(screen.getByTestId('ms-reconstruct-seg-btn-nodule-1'))
+    fireEvent.click(screen.getByTestId('ms-compute-volume-btn'))
+    expect(onReconstruct).toHaveBeenCalledWith('nodule-1', 10)
+    expect(onComputeVolume).toHaveBeenCalledTimes(1)
   })
 })

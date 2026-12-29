@@ -1,0 +1,344 @@
+import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Button } from '@clinmesh/ui/components/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
+import {
+  AlertTriangleIcon,
+  BoxIcon,
+  CalculatorIcon,
+  CrosshairIcon,
+  DownloadIcon,
+  EyeIcon,
+  EyeOffIcon,
+  LoaderCircleIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+} from 'lucide-react'
+import { useState } from 'react'
+import type { CoreReconstructSurfaceResult, CoreSegmentSummary, CoreSpatialVolumeResult } from '../core/core-client.ts'
+import type { ArtifactRef, DistanceMeasurementRecord } from '../core/mpr-geometry.ts'
+
+export interface SurfaceQueueEntry {
+  readonly segmentId: string
+  readonly status: 'idle' | 'running' | 'ready' | 'failed'
+  readonly progressPct: number
+  readonly visible: boolean
+  readonly result?: CoreReconstructSurfaceResult | undefined
+  readonly errorMessage?: string | undefined
+}
+
+export interface GeometryPanelProps {
+  readonly locale: 'zh-CN' | 'en-US'
+  readonly readOnly: boolean
+  readonly exportAllowed: boolean
+  readonly activeSegmentationRef: ArtifactRef | null
+  readonly segments: readonly CoreSegmentSummary[]
+  readonly surfaceQueue: Readonly<Record<string, SurfaceQueueEntry>>
+  readonly volumeReport: CoreSpatialVolumeResult | null
+  readonly volumeBusy: boolean
+  readonly measurements: readonly DistanceMeasurementRecord[]
+  readonly errorMessage: string | null
+  readonly onReconstructSegment: (segmentId: string, smoothingIterations: number) => void
+  readonly onReconstructAll: (smoothingIterations: number) => void
+  readonly onToggleSurfaceVisible: (segmentId: string) => void
+  readonly onComputeVolume: () => void
+  readonly onExportVtp: (entry: SurfaceQueueEntry) => void
+  readonly onJumpToMeasurement: (record: DistanceMeasurementRecord) => void
+  readonly onDeleteMeasurement: (id: string) => void
+}
+
+function formatBoundsExtentMm(bounds: readonly [number, number, number, number, number, number] | null): string | null {
+  if (!bounds) return null
+  const dx = Math.max(0, bounds[1] - bounds[0])
+  const dy = Math.max(0, bounds[3] - bounds[2])
+  const dz = Math.max(0, bounds[5] - bounds[4])
+  return `${dx.toFixed(1)} × ${dy.toFixed(1)} × ${dz.toFixed(1)} mm`
+}
+
+export function GeometryPanel({
+  locale,
+  readOnly,
+  exportAllowed,
+  activeSegmentationRef,
+  segments,
+  surfaceQueue,
+  volumeReport,
+  volumeBusy,
+  measurements,
+  errorMessage,
+  onReconstructSegment,
+  onReconstructAll,
+  onToggleSurfaceVisible,
+  onComputeVolume,
+  onExportVtp,
+  onJumpToMeasurement,
+  onDeleteMeasurement,
+}: GeometryPanelProps): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const [smoothing, setSmoothing] = useState('10')
+
+  const smoothingIterations = Number(smoothing) || 0
+  const hasAnyRunning = Object.values(surfaceQueue).some(item => item.status === 'running')
+
+  return (
+    <div className="space-y-3 text-xs" data-testid="ms-geometry-panel">
+      {/* 3D Surface Reconstruction Queue */}
+      <div className="space-y-2 rounded-md border bg-muted/20 p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-foreground">
+            {zh ? '3D 表面重建队列' : '3D Surface Reconstruction'}
+          </span>
+          <Badge variant="outline">VTK + MSBG</Badge>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Select onValueChange={v => { if (v) setSmoothing(v) }} value={smoothing}>
+            <SelectTrigger aria-label={zh ? '网格平滑迭代' : 'Mesh smoothing'} className="h-7 flex-1 text-xs" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">{zh ? '原始表面 (0 次平滑)' : 'Raw surface (0 iter)'}</SelectItem>
+              <SelectItem value="10">{zh ? '轻度平滑 (10 次)' : 'Light smooth (10 iter)'}</SelectItem>
+              <SelectItem value="20">{zh ? '精细平滑 (20 次)' : 'Fine smooth (20 iter)'}</SelectItem>
+            </SelectContent>
+          </Select>
+
+          {!readOnly ? (
+            <Button
+              agentResponsibility
+              data-testid="ms-reconstruct-all-btn"
+              disabled={!activeSegmentationRef || segments.length === 0 || hasAnyRunning}
+              onClick={() => onReconstructAll(smoothingIterations)}
+              size="xs"
+              type="button"
+            >
+              {hasAnyRunning ? (
+                <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+              ) : (
+                <BoxIcon aria-hidden="true" className="size-3" />
+              )}
+              <span>{zh ? '重建全部' : 'Reconstruct All'}</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {errorMessage !== null ? (
+        <Alert variant="destructive">
+          <AlertTriangleIcon aria-hidden="true" />
+          <AlertDescription className="text-xs">{errorMessage}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {/* Per-segment reconstruction list */}
+      <div className="space-y-1.5">
+        {segments.length === 0 ? (
+          <p className="rounded-md border border-dashed p-3 text-center text-[11px] text-muted-foreground">
+            {zh
+              ? '选择或创建分割图层后，可在此触发 Python VTK 3D 表面重建并在 3D 视口中交互查看。'
+              : 'Select or create a segmentation to reconstruct 3D VTK surfaces.'}
+          </p>
+        ) : (
+          segments.map(seg => {
+            const entry = surfaceQueue[seg.segmentId]
+            const status = entry?.status ?? 'idle'
+            const res = entry?.result
+            const extent = formatBoundsExtentMm(res?.boundsLPS ?? null)
+
+            return (
+              <div
+                className="space-y-1.5 rounded-md border bg-background p-2"
+                data-testid={`ms-surface-item-${seg.segmentId}`}
+                key={seg.segmentId}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="truncate font-medium text-foreground">{seg.label}</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {status === 'ready' ? (
+                      <Button
+                        aria-label={entry?.visible ? (zh ? '隐藏 3D 模型' : 'Hide 3D mesh') : (zh ? '显示 3D 模型' : 'Show 3D mesh')}
+                        onClick={() => onToggleSurfaceVisible(seg.segmentId)}
+                        size="icon-xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        {entry?.visible ? (
+                          <EyeIcon aria-hidden="true" className="size-3.5 text-foreground" />
+                        ) : (
+                          <EyeOffIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                        )}
+                      </Button>
+                    ) : null}
+                    {status === 'ready' && res?.vtpAssetId ? (
+                      <Button
+                        agentResponsibility
+                        aria-label={zh ? '导出 VTP 网格' : 'Export VTP mesh'}
+                        disabled={!exportAllowed}
+                        onClick={() => entry && onExportVtp(entry)}
+                        size="icon-xs"
+                        title={exportAllowed ? (zh ? '下载 .vtp 表面网格' : 'Download .vtp mesh') : (zh ? '本机导出策略受限' : 'Export restricted')}
+                        type="button"
+                        variant="ghost"
+                      >
+                        <DownloadIcon aria-hidden="true" className="size-3" />
+                      </Button>
+                    ) : null}
+                    {!readOnly ? (
+                      <Button
+                        agentResponsibility
+                        data-testid={`ms-reconstruct-seg-btn-${seg.segmentId}`}
+                        disabled={!activeSegmentationRef || status === 'running'}
+                        onClick={() => onReconstructSegment(seg.segmentId, smoothingIterations)}
+                        size="xs"
+                        type="button"
+                        variant="outline"
+                      >
+                        {status === 'running' ? (
+                          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+                        ) : (
+                          <RefreshCwIcon aria-hidden="true" className="size-3" />
+                        )}
+                        <span>
+                          {status === 'running'
+                            ? `${entry?.progressPct ?? 0}%`
+                            : status === 'ready'
+                              ? (zh ? '更新' : 'Rebuild')
+                              : (zh ? '重建' : 'Build')}
+                        </span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {status === 'ready' && res ? (
+                  <dl className="grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                    <div>
+                      <dt className="inline font-sans">{zh ? '三角面：' : 'Tris: '}</dt>
+                      <dd className="inline text-foreground">{res.triangleCount.toLocaleString()}</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-sans">{zh ? '表面积：' : 'Area: '}</dt>
+                      <dd className="inline text-foreground">{(res.surfaceAreaMm2 / 100).toFixed(2)} cm²</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-sans">{zh ? '掩膜体积：' : 'Vol: '}</dt>
+                      <dd className="inline text-foreground">{res.sourceMaskVolumeMl.toFixed(2)} mL</dd>
+                    </div>
+                    {extent ? (
+                      <div className="col-span-2 truncate">
+                        <dt className="inline font-sans">{zh ? '外包尺寸：' : 'Extent: '}</dt>
+                        <dd className="inline text-foreground">{extent}</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                ) : status === 'failed' ? (
+                  <p className="text-[11px] text-destructive">
+                    {entry?.errorMessage ?? (zh ? '3D 重建失败，请检查掩膜是否非空后重试。' : 'Reconstruction failed.')}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {zh ? `体素 ${seg.voxelCount.toLocaleString()} · 尚未重建 3D 网格` : `${seg.voxelCount} voxels · Not built`}
+                  </p>
+                )}
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {/* Authoritative Quantitative Volume (spatial.volume) */}
+      <div className="space-y-2 rounded-md border p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-foreground">
+            {zh ? '定量体积分析' : 'Quantitative Volume'}
+          </span>
+          <Button
+            agentResponsibility
+            data-testid="ms-compute-volume-btn"
+            disabled={!activeSegmentationRef || segments.length === 0 || volumeBusy}
+            onClick={onComputeVolume}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {volumeBusy ? (
+              <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+            ) : (
+              <CalculatorIcon aria-hidden="true" className="size-3" />
+            )}
+            <span>{zh ? '权威测算' : 'Measure'}</span>
+          </Button>
+        </div>
+
+        {volumeReport ? (
+          <div className="space-y-1" data-testid="ms-volume-report">
+            {volumeReport.segments.map(row => (
+              <div
+                className="flex items-center justify-between gap-2 rounded bg-muted/30 px-2 py-1 text-[11px] tabular-nums"
+                key={row.segmentId}
+              >
+                <span className="truncate font-medium text-foreground">{row.label}</span>
+                <span className="shrink-0 font-mono text-foreground">
+                  {row.volumeMl.toFixed(3)} mL ({row.volumeMm3.toFixed(1)} mm³)
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            {zh
+              ? '按仿射行列式 |det(M)| 精确计算各独立分割对象的物理体积（mL / mm³）。'
+              : 'Compute exact physical volume (mL / mm³) per segment via affine determinant.'}
+          </p>
+        )}
+      </div>
+
+      {/* 3D Distance Measurements */}
+      <div className="space-y-2 rounded-md border p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-foreground">
+            {zh ? `直线测距记录 (${measurements.length})` : `Distance Measurements (${measurements.length})`}
+          </span>
+        </div>
+        {measurements.length === 0 ? (
+          <p className="text-[11px] text-muted-foreground">
+            {zh ? '使用视口上方「直线测距」工具在任意切片点击两点即可测量 LPS 空间距离。' : 'Use the ruler tool on any slice to measure LPS distance.'}
+          </p>
+        ) : (
+          <div className="space-y-1">
+            {measurements.map(m => (
+              <div
+                className="flex items-center justify-between gap-1.5 rounded border px-2 py-1 text-[11px]"
+                key={m.id}
+              >
+                <span className="font-mono font-medium text-foreground tabular-nums">
+                  {m.label} · {m.distanceMm.toFixed(1)} mm
+                </span>
+                <div className="flex items-center gap-0.5">
+                  <Button
+                    aria-label={zh ? '定位到测量平面' : 'Jump to measurement'}
+                    onClick={() => onJumpToMeasurement(m)}
+                    size="icon-xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <CrosshairIcon aria-hidden="true" className="size-3" />
+                  </Button>
+                  <Button
+                    aria-label={zh ? '删除测量' : 'Delete measurement'}
+                    onClick={() => onDeleteMeasurement(m.id)}
+                    size="icon-xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <Trash2Icon aria-hidden="true" className="size-3 text-muted-foreground" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

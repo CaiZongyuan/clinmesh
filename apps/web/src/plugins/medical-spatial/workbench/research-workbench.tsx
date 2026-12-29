@@ -38,21 +38,29 @@ import type {
   CoreDraftSummary,
   CoreProjectSummary,
   CoreSegmentSummary,
+  CoreSpatialVolumeResult,
   MedicalSpatialCoreClient,
 } from '../core/core-client.ts'
 import { createBlankNiftiMaskBytes } from '../core/blank-mask.ts'
 import {
   SEGMENT_PALETTE_RGB,
+  clampVoxel,
   describePlaneGeometry,
   planePixelToWorldLPS,
+  worldLPSToVoxel,
   type ArtifactRef,
   type DistanceMeasurementRecord,
   type MprPlane,
   type Vec3,
 } from '../core/mpr-geometry.ts'
-import type { SurfaceMeshLayer } from '../core/msbg-surface.ts'
+import {
+  parseMsbgBinarySurface,
+  type ParsedMsbgSurface,
+  type SurfaceMeshLayer,
+} from '../core/msbg-surface.ts'
 import { SequentialMutationQueue } from '../core/stroke-queue.ts'
 import { NativeVolumeStore } from '../core/volume-store.ts'
+import { GeometryPanel, type SurfaceQueueEntry } from './geometry-panel.tsx'
 import { ImportImagingDialog } from './import-dialog.tsx'
 import { CreateProjectDialog, ImportProjectArchiveDialog } from './project-dialogs.tsx'
 import { SegmentationPanel } from './segmentation-panel.tsx'
@@ -119,12 +127,35 @@ export function ResearchWorkbench({
   draftHeadRef.current = activeDraft?.head ?? activeSegmentationRef
   activeDraftRef.current = activeDraft
 
-  // M4/M5/M6 state slots
-  const [surfaceLayers] = useState<readonly SurfaceMeshLayer[]>([])
+  // M4 3D surface reconstruction & quantitative geometry state
+  const [surfaceQueue, setSurfaceQueue] = useState<Record<string, SurfaceQueueEntry>>({})
+  const [parsedSurfaces, setParsedSurfaces] = useState<Record<string, ParsedMsbgSurface>>({})
+  const [volumeReport, setVolumeReport] = useState<CoreSpatialVolumeResult | null>(null)
+  const [volumeBusy, setVolumeBusy] = useState(false)
+  const [geomErrorMessage, setGeomErrorMessage] = useState<string | null>(null)
   const [measurements, setMeasurements] = useState<DistanceMeasurementRecord[]>([])
+
+  // M6 state slots
   const [commentPins] = useState<readonly MprSpatialCommentPin[]>([])
   const [reviewDiff] = useState<MprReviewDiffOverlay | null>(null)
-  const [crosshairOverride] = useState<readonly [number, number, number] | null>(null)
+  const [crosshairOverride, setCrosshairOverride] = useState<readonly [number, number, number] | null>(null)
+
+  const surfaceLayers = useMemo<SurfaceMeshLayer[]>(() => {
+    const out: SurfaceMeshLayer[] = []
+    segmentSummaries.forEach((seg, idx) => {
+      const surface = parsedSurfaces[seg.segmentId]
+      const entry = surfaceQueue[seg.segmentId]
+      if (!surface) return
+      out.push({
+        id: seg.segmentId,
+        surface,
+        colorRgb: SEGMENT_PALETTE_RGB[idx % SEGMENT_PALETTE_RGB.length]!,
+        opacity: segmentOpacity[seg.segmentId] ?? 0.9,
+        visible: entry?.visible ?? true,
+      })
+    })
+    return out
+  }, [parsedSurfaces, segmentOpacity, segmentSummaries, surfaceQueue])
 
   const segments = useMemo<MprSegmentOverlay[]>(() => (
     segmentSummaries.map((seg, idx) => ({
@@ -635,6 +666,120 @@ export function ResearchWorkbench({
     })
   }, [client, openStudy, readOnly, syncAfterDraftMutation])
 
+  const handleReconstructSegment = useCallback(async (segmentId: string, smoothingIterations: number) => {
+    if (!openStudy || !activeSegmentationRef || readOnly) return
+    const projectId = openStudy.projectId
+    const segRef = draftHeadRef.current ?? activeSegmentationRef
+    setGeomErrorMessage(null)
+    setSurfaceQueue(prev => ({
+      ...prev,
+      [segmentId]: {
+        segmentId,
+        status: 'running',
+        progressPct: 10,
+        visible: prev[segmentId]?.visible ?? true,
+        result: prev[segmentId]?.result,
+      },
+    }))
+    try {
+      const result = await client.reconstructSurface({
+        projectId,
+        segmentation: segRef,
+        segmentId,
+        smoothingIterations,
+        onJobProgress: (snap) => {
+          const pct = typeof snap.progress === 'number' ? Math.min(95, Math.round(snap.progress * 100)) : 50
+          setSurfaceQueue(prev => {
+            const cur = prev[segmentId]
+            if (!cur || cur.status !== 'running') return prev
+            return { ...prev, [segmentId]: { ...cur, progressPct: pct } }
+          })
+        },
+      })
+      if (result.binaryGeometryAssetId && !result.isEmpty) {
+        const bin = await client.readAsset(result.binaryGeometryAssetId, { projectId })
+        const parsed = parseMsbgBinarySurface(bin.bytes)
+        setParsedSurfaces(prev => ({ ...prev, [segmentId]: parsed }))
+      }
+      setSurfaceQueue(prev => ({
+        ...prev,
+        [segmentId]: {
+          segmentId,
+          status: 'ready',
+          progressPct: 100,
+          visible: prev[segmentId]?.visible ?? true,
+          result,
+        },
+      }))
+      void refreshWorkspace(projectId)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      setSurfaceQueue(prev => ({
+        ...prev,
+        [segmentId]: {
+          segmentId,
+          status: 'failed',
+          progressPct: 0,
+          visible: prev[segmentId]?.visible ?? true,
+          errorMessage: msg,
+        },
+      }))
+    }
+  }, [activeSegmentationRef, client, openStudy, readOnly, refreshWorkspace])
+
+  const handleReconstructAll = useCallback((smoothingIterations: number) => {
+    void (async () => {
+      for (const seg of segmentSummaries) {
+        await handleReconstructSegment(seg.segmentId, smoothingIterations)
+      }
+    })()
+  }, [handleReconstructSegment, segmentSummaries])
+
+  const handleComputeVolume = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef) return
+    const segRef = draftHeadRef.current ?? activeSegmentationRef
+    setVolumeBusy(true)
+    setGeomErrorMessage(null)
+    try {
+      const report = await client.computeSpatialVolume(openStudy.projectId, segRef)
+      setVolumeReport(report)
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setVolumeBusy(false)
+    }
+  }, [activeSegmentationRef, client, openStudy])
+
+  const handleExportVtp = useCallback(async (entry: SurfaceQueueEntry) => {
+    if (!openStudy || !entry.result?.vtpAssetId) return
+    if (!spatialSession.exportAllowed) {
+      setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return
+    }
+    try {
+      const asset = await client.readAsset(entry.result.vtpAssetId, { projectId: openStudy.projectId })
+      const blob = new Blob([new Uint8Array(asset.bytes)], { type: 'application/xml' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${entry.result.label || entry.segmentId}.vtp`
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : String(error))
+    }
+  }, [client, openStudy, spatialSession.exportAllowed, zh])
+
+  const handleJumpToMeasurement = useCallback((record: DistanceMeasurementRecord) => {
+    if (!volumeStore?.grid) return
+    const mid: Vec3 = [
+      (record.pointALps[0] + record.pointBLps[0]) / 2,
+      (record.pointALps[1] + record.pointBLps[1]) / 2,
+      (record.pointALps[2] + record.pointBLps[2]) / 2,
+    ]
+    setCrosshairOverride(clampVoxel(volumeStore.grid, worldLPSToVoxel(volumeStore.grid, mid)))
+  }, [volumeStore])
+
   const handleCommentPointPick = useCallback((_pointLps: Vec3, _plane: MprPlane, _sliceIndex: number) => {
     // Wired in M6 spatial comment controller
   }, [])
@@ -996,23 +1141,31 @@ export function ResearchWorkbench({
                       />
                     </TabsContent>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="geometry">
-                      <div className="space-y-2 text-muted-foreground">
-                        <p className="font-medium text-foreground">{zh ? '3D 表面重建与定量测量' : '3D Surface & Geometry'}</p>
-                        {measurements.length > 0 ? (
-                          <ul className="space-y-1 font-mono text-[11px] text-foreground tabular-nums">
-                            {measurements.map(m => (
-                              <li className="flex justify-between rounded border px-2 py-1" key={m.id}>
-                                <span>{m.label} ({m.plane})</span>
-                                <span>{m.distanceMm.toFixed(1)} mm</span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="text-[11px]">
-                            {zh ? '可使用顶部「直线测距」工具在任一平面测量两点距离 (mm)。' : 'Use the ruler tool to measure distances in mm.'}
-                          </p>
-                        )}
-                      </div>
+                      <GeometryPanel
+                        activeSegmentationRef={activeSegmentationRef}
+                        errorMessage={geomErrorMessage}
+                        exportAllowed={spatialSession.exportAllowed}
+                        locale={locale}
+                        measurements={measurements}
+                        onComputeVolume={() => void handleComputeVolume()}
+                        onDeleteMeasurement={id => setMeasurements(prev => prev.filter(m => m.id !== id))}
+                        onExportVtp={entry => void handleExportVtp(entry)}
+                        onJumpToMeasurement={handleJumpToMeasurement}
+                        onReconstructAll={handleReconstructAll}
+                        onReconstructSegment={(segId, iter) => void handleReconstructSegment(segId, iter)}
+                        onToggleSurfaceVisible={(segId) => {
+                          setSurfaceQueue(prev => {
+                            const cur = prev[segId]
+                            if (!cur) return prev
+                            return { ...prev, [segId]: { ...cur, visible: !cur.visible } }
+                          })
+                        }}
+                        readOnly={readOnly}
+                        segments={segmentSummaries}
+                        surfaceQueue={surfaceQueue}
+                        volumeBusy={volumeBusy}
+                        volumeReport={volumeReport}
+                      />
                     </TabsContent>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="review">
                       <p className="text-[11px] text-muted-foreground">
