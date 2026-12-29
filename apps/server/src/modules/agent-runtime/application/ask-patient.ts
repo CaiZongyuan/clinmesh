@@ -84,7 +84,20 @@ export class AskPatient {
           context, encounterId, message, idempotencyKey: `ask-patient-${key}`,
           expectedConsultationVersion: target.expectedConsultationVersion, expectedVersions: target.expectedVersions,
         })
-        if (!('patientTurn' in data)) throw forbidden()
+        if (!('patientTurn' in data)) {
+          return {
+            output: [{
+              type: 'text',
+              text: JSON.stringify({
+                ok: true,
+                awaitingHuman: true,
+                pending: true,
+                doctorTurnMessage: data.doctorTurn.messageText,
+                message: '提问已写入问诊记录，当前等待真人患者回复；请勿重复提问或重试。',
+              }),
+            }],
+          }
+        }
         return { output: [{ type: 'text', text: `助手代问　${data.doctorTurn.messageText}\n患者　${data.patientTurn.messageText}` }] }
       },
     })

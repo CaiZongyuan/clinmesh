@@ -409,6 +409,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     execute: async (raw, api, context) => {
       if (!currentSettings.enabled || !currentSettings.allowModelSelfReflection) {
         return {
+          isError: true,
           output: [{
             type: 'text',
             text: JSON.stringify({ ok: false, message: '开发模式工具反思当前已在设置中关闭。' }),

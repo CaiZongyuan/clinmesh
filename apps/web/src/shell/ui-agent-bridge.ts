@@ -41,6 +41,23 @@ export interface UiNavigateResult {
   error?: string
 }
 
+export interface UiUndoAgentFailure {
+  readonly ref: string
+  readonly key: string
+  readonly value: unknown
+}
+
+export interface UiUndoAgentResult {
+  readonly ok: boolean
+  readonly undone: boolean
+  readonly partial: boolean
+  readonly undoneCount: number
+  readonly remainingCount: number
+  readonly failed: readonly UiUndoAgentFailure[]
+  readonly reason?: 'no-agent-edits' | 'partial-failure' | 'total-failure'
+  readonly message?: string
+}
+
 export interface ClinMeshUiAgentBridge {
   readonly agent: ReturnType<typeof createAgent>
   readonly history: ReturnType<typeof createHistory>
@@ -64,9 +81,10 @@ export interface ClinMeshUiAgentBridge {
     applied: ReadonlyArray<{ ref: string; key: string; before: unknown; value: unknown }>
     skippedHumanEdited: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }>
     blockedBoundary?: BlockedFormAutofillItem[]
+    unmatchedRefs: string[]
     revert: () => Promise<unknown>
   }>
-  undoAgent(): Promise<unknown>
+  undoAgent(): Promise<UiUndoAgentResult>
   drainHumanChanges(): ObservedChange[]
   getHumanEditedLabels(): string[]
   clearHumanEdits(): void
@@ -655,8 +673,27 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     }
 
     if (normalizedSteps.length === 0) {
+      if (blockedHumanEdits.length > 0) {
+        const labels = blockedHumanEdits.map(item => item.label || item.ref).join('、')
+        return {
+          result: {
+            ok: false,
+            appeared: [],
+            steps: [],
+            values: {},
+            error: { step: 0, message: `所有操作均被人工编辑保护拦截（${labels}），未修改任何控件。` },
+          },
+          blockedHumanEdits,
+        }
+      }
       return {
-        result: { ok: true, appeared: [], steps: [], values: {} },
+        result: {
+          ok: false,
+          appeared: [],
+          steps: [],
+          values: {},
+          error: { step: 0, message: '未提供可执行的界面操作步骤。' },
+        },
         blockedHumanEdits,
       }
     }
@@ -686,6 +723,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     const snap = fullSnap.filter(entry => !entry.offPage)
     const skippedHumanEdited: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }> = []
     const blockedBoundary: BlockedFormAutofillItem[] = []
+    const unmatchedRefs: string[] = []
     const safeChanges: typeof changes = []
     for (const item of changes) {
       const matchedComp = snap.find(
@@ -738,6 +776,10 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
           continue
         }
       }
+      if (matchedComp === undefined && targetEl === null) {
+        unmatchedRefs.push(item.ref)
+        continue
+      }
       safeChanges.push(item)
     }
     if (safeChanges.length === 0) {
@@ -745,19 +787,78 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
         applied: [],
         skippedHumanEdited,
         ...(blockedBoundary.length > 0 ? { blockedBoundary } : {}),
+        unmatchedRefs,
         revert: async () => undefined,
       }
     }
     const staged = await stageChanges(agent, safeChanges)
+    const appliedRefs = new Set(staged.applied.map(entry => entry.ref))
+    for (const item of safeChanges) {
+      const comp = snap.find(
+        c => c.ref === item.ref || c.label?.toLowerCase() === item.ref.trim().toLowerCase(),
+      )
+      if (!appliedRefs.has(item.ref) && !(comp !== undefined && appliedRefs.has(comp.ref))) {
+        unmatchedRefs.push(item.ref)
+      }
+    }
     return {
       applied: staged.applied,
       skippedHumanEdited,
       ...(blockedBoundary.length > 0 ? { blockedBoundary } : {}),
+      unmatchedRefs,
       revert: () => staged.revert(),
     }
   },
-  undoAgent() {
-    return history.undoSource('agent')
+  async undoAgent() {
+    const beforeActive = history.entries().filter(entry => entry.source === 'agent' && !entry.reverted)
+    if (beforeActive.length === 0) {
+      return {
+        ok: true,
+        undone: false,
+        partial: false,
+        undoneCount: 0,
+        remainingCount: 0,
+        failed: [],
+        reason: 'no-agent-edits' as const,
+        message: '当前没有可撤销的助手填写记录。',
+      }
+    }
+    const failed = await history.undoSource('agent')
+    const afterActive = history.entries().filter(entry => entry.source === 'agent' && !entry.reverted)
+    const remainingCount = afterActive.length
+    const undoneCount = Math.max(0, beforeActive.length - remainingCount)
+    if (failed.length === 0 && remainingCount === 0) {
+      return {
+        ok: true,
+        undone: undoneCount > 0,
+        partial: false,
+        undoneCount,
+        remainingCount: 0,
+        failed: [],
+      }
+    }
+    if (undoneCount > 0) {
+      return {
+        ok: false,
+        undone: false,
+        partial: true,
+        undoneCount,
+        remainingCount,
+        failed,
+        reason: 'partial-failure' as const,
+        message: `已撤销 ${undoneCount} 项，仍有 ${remainingCount || failed.length} 项助手修改无法撤销。`,
+      }
+    }
+    return {
+      ok: false,
+      undone: false,
+      partial: false,
+      undoneCount: 0,
+      remainingCount,
+      failed,
+      reason: 'total-failure' as const,
+      message: `未能撤销任何助手修改（共 ${failed.length || remainingCount} 项无法恢复）。`,
+    }
   },
   drainHumanChanges() {
     reconcileClearedHumanEdits()

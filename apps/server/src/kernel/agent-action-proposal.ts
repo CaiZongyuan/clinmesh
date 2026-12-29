@@ -620,9 +620,12 @@ export class AgentActionProposalService implements AutoProposalVerifierPort, Age
 
     const parsedTargetInputResult = targetOp.input.safeParse(input.input)
     if (!parsedTargetInputResult.success) {
+      const issueDetails = parsedTargetInputResult.error.issues
+        .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
+        .join('; ')
       throw new AgentActionProposalError(
         'INVALID_INPUT',
-        `目标操作 ${targetOp.id} 的输入不符合目录契约：${parsedTargetInputResult.error.issues[0]?.message ?? '输入无效'}`,
+        `目标操作 ${targetOp.id} 的输入不符合目录契约：${issueDetails || '输入无效'}`,
         400,
       )
     }

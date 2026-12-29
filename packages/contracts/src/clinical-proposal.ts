@@ -591,6 +591,7 @@ export const PRESCRIPTION_ITEM_SUBFIELDS = [
   'routeCode',
   'quantity',
   'courseDays',
+  'instructions',
 ] as const
 
 export const MEDICATION_CONCLUSION_SCALAR_FIELDS = ['decision', 'reason'] as const
@@ -750,6 +751,128 @@ export function parseChangesetFieldPath(
   }
 
   return undefined
+}
+
+const CLINICAL_NOTE_FIELD_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  chiefcomplaint: 'chiefComplaint',
+  presentillness: 'presentIllness',
+  historyofpresentillness: 'presentIllness',
+  hpi: 'presentIllness',
+  pasthistory: 'pastHistory',
+  priormedicalhistory: 'pastHistory',
+  allergyhistory: 'allergyHistory',
+  familyhistory: 'familyHistory',
+  menstrualhistory: 'menstrualHistory',
+  obstetrichistory: 'obstetricHistory',
+  physicalexamination: 'physicalExamination',
+  physicalexam: 'physicalExamination',
+  auxiliaryexamination: 'auxiliaryExamination',
+  assessment: 'assessment',
+  disposition: 'disposition',
+  plan: 'disposition',
+  followup: 'followUp',
+})
+
+function listValidChangesetPathsSummary(
+  groupKind: EnabledChangesetGroupKind,
+  options?: {
+    readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
+    readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+  },
+): string {
+  const root = CHANGESET_GROUP_ROOT_PREFIX[groupKind]
+  switch (groupKind) {
+    case 'clinical-note':
+      return `${root}.{${CLINICAL_NOTE_SCALAR_FIELDS.join('|')}} 或 ${root}.physicalExamMeasurements[${'<rowId>'}].{${PHYSICAL_EXAM_MEASUREMENT_SUBFIELDS.join('|')}}`
+    case 'diagnosis-set':
+      return `${root}.items 或 ${root}.items[<rowId>].{${DIAGNOSIS_ITEM_SUBFIELDS.join('|')}}`
+    case 'investigation-batch': {
+      const kind = options?.investigationKind
+      if (!kind) {
+        return `${root}.items（必须先指定 investigationKind: laboratory | examination | imaging | pathology）`
+      }
+      const subFields = INVESTIGATION_ITEM_SUBFIELDS_BY_KIND[kind]
+      return `${root}.items 或 ${root}.items[<rowId>].{${subFields.join('|')}}`
+    }
+    case 'prescription-sheet':
+      return `${root}.items 或 ${root}.items[<rowId>].{${PRESCRIPTION_ITEM_SUBFIELDS.join('|')}}`
+    case 'medication-conclusion':
+      return `${root}.{${MEDICATION_CONCLUSION_SCALAR_FIELDS.join('|')}}`
+    case 'inpatient-order': {
+      const action = options?.orderAction
+      if (!action) {
+        return `${root}.<field>（必须先指定 orderAction: issue | request-stop | investigation-issue）`
+      }
+      return `${root}.{${INPATIENT_ORDER_SCALAR_FIELDS_BY_ACTION[action].join('|')}}`
+    }
+    case 'inpatient-discharge':
+      return `${root}.{${INPATIENT_DISCHARGE_SCALAR_FIELDS.join('|')}}`
+  }
+}
+
+export function suggestChangesetFieldPath(
+  groupKind: EnabledChangesetGroupKind,
+  rawFieldPath: string,
+  options?: {
+    readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
+    readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+  },
+): {
+  readonly suggestedPath?: string
+  readonly validPathsSummary: string
+  readonly hint: string
+} {
+  const trimmed = rawFieldPath.trim()
+  const expectedRoot = CHANGESET_GROUP_ROOT_PREFIX[groupKind]
+  const validPathsSummary = listValidChangesetPathsSummary(groupKind, options)
+
+  if (groupKind === 'investigation-batch' && !options?.investigationKind) {
+    return {
+      validPathsSummary,
+      hint: `请先指定 investigationKind（laboratory / examination / imaging / pathology），再使用合法路径：${validPathsSummary}`,
+    }
+  }
+  if (groupKind === 'inpatient-order' && !options?.orderAction) {
+    return {
+      validPathsSummary,
+      hint: `请先指定 orderAction（issue / request-stop / investigation-issue），再使用合法路径：${validPathsSummary}`,
+    }
+  }
+
+  let candidate: string | undefined
+  const dotIndex = trimmed.indexOf('.')
+  const suffix = dotIndex >= 0 ? trimmed.slice(dotIndex + 1) : trimmed
+  const bracketMatch = /^([A-Za-z][A-Za-z0-9]*)(\[[^\]]+\](?:\.[A-Za-z][A-Za-z0-9]*)?)$/.exec(suffix)
+
+  const directCandidate = `${expectedRoot}.${suffix}`
+  if (parseChangesetFieldPath(groupKind, directCandidate, options) !== undefined) {
+    candidate = directCandidate
+  } else if (groupKind === 'clinical-note') {
+    const aliasField = CLINICAL_NOTE_FIELD_ALIASES[suffix.toLowerCase()]
+    if (aliasField !== undefined) {
+      const aliasPath = `${expectedRoot}.${aliasField}`
+      if (parseChangesetFieldPath(groupKind, aliasPath, options) !== undefined) {
+        candidate = aliasPath
+      }
+    }
+  } else if (bracketMatch !== null) {
+    const listCandidate = `${expectedRoot}.${bracketMatch[1]}${bracketMatch[2]}`
+    if (parseChangesetFieldPath(groupKind, listCandidate, options) !== undefined) {
+      candidate = listCandidate
+    }
+  }
+
+  if (candidate !== undefined && candidate !== trimmed) {
+    return {
+      suggestedPath: candidate,
+      validPathsSummary,
+      hint: `请改用规范路径 "${candidate}"。合法路径：${validPathsSummary}`,
+    }
+  }
+  return {
+    validPathsSummary,
+    hint: `字段路径必须带前缀 "${expectedRoot}."。合法路径：${validPathsSummary}`,
+  }
 }
 
 /**
