@@ -253,7 +253,6 @@ export interface RuntimeMedicalSpatialOptions {
   readonly runtimeFactory?: ((options: {
     readonly root?: string | undefined
     readonly serverEntry?: string | undefined
-    readonly webDir?: string | undefined
     readonly workerCommand?: string | undefined
     readonly workerArgs?: readonly string[] | undefined
     readonly projectId: string

@@ -113,7 +113,6 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_MEDICAL_SPATIAL_ROOT: z.string().trim().min(1).optional(),
   CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY: z.string().trim().min(1).optional(),
-  CLINMESH_MEDICAL_SPATIAL_WEB_DIR: z.string().trim().min(1).optional(),
   CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND: z.string().trim().min(1).optional(),
   CLINMESH_MEDICAL_SPATIAL_WORKER_ARGS: z.string().trim().min(1).optional(),
   CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR: z.string().trim().min(1).optional(),
@@ -457,7 +456,6 @@ export function readServerEnvironment(
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
     'CLINMESH_MEDICAL_SPATIAL_ROOT',
     'CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY',
-    'CLINMESH_MEDICAL_SPATIAL_WEB_DIR',
     'CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR',
     'CLINMESH_REFERENCE_DATABASE_PATH',
     'CLINMESH_RUNTIME_ASSEMBLY_PATH',
@@ -707,7 +705,6 @@ export function readServerConfig(
   )
   const hasMedicalSpatialConfig = parsed.CLINMESH_MEDICAL_SPATIAL_ROOT !== undefined
     || parsed.CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY !== undefined
-    || parsed.CLINMESH_MEDICAL_SPATIAL_WEB_DIR !== undefined
     || parsed.CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND !== undefined
     || parsedMedicalSpatialWorkerArgs !== undefined
     || parsed.CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR !== undefined
@@ -715,7 +712,6 @@ export function readServerConfig(
     ? medicalSpatialRuntimeConfigSchema.parse({
         ...(parsed.CLINMESH_MEDICAL_SPATIAL_ROOT === undefined ? {} : { root: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_ROOT) }),
         ...(parsed.CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY === undefined ? {} : { serverEntry: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY) }),
-        ...(parsed.CLINMESH_MEDICAL_SPATIAL_WEB_DIR === undefined ? {} : { webDir: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_WEB_DIR) }),
         ...(parsed.CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND === undefined ? {} : { workerCommand: parsed.CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND }),
         ...(parsedMedicalSpatialWorkerArgs === undefined ? {} : { workerArgs: parsedMedicalSpatialWorkerArgs }),
         ...(parsed.CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR === undefined ? {} : { workspaceDir: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR) }),

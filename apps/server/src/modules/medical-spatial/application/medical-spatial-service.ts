@@ -239,7 +239,6 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       pending = Promise.resolve(this.#runtimeFactory({
         ...(this.#config.root === undefined ? {} : { root: this.#config.root }),
         ...(this.#config.serverEntry === undefined ? {} : { serverEntry: this.#config.serverEntry }),
-        ...(this.#config.webDir === undefined ? {} : { webDir: this.#config.webDir }),
         ...(this.#config.workerCommand === undefined ? {} : { workerCommand: this.#config.workerCommand }),
         ...(this.#config.workerArgs === undefined ? {} : { workerArgs: this.#config.workerArgs }),
         projectId,
@@ -745,7 +744,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     }
 
     const responseHeaders = new Headers()
-    responseHeaders.set('Cache-Control', 'no-store')
+    responseHeaders.set('Cache-Control', 'private, no-store')
     for (const name of FORWARDED_CORE_RESPONSE_HEADERS) {
       const val = upstream.headers.get(name)
       if (val !== null) {

@@ -49,7 +49,14 @@ export function ResearchHistoryPanel({
           <HistoryIcon aria-hidden="true" className="size-3.5 text-info" />
           <span>{zh ? `研究执行记录 (${runs.length})` : `Research Runs (${runs.length})`}</span>
         </span>
-        <Button disabled={loading} onClick={onRefresh} size="icon-xs" type="button" variant="ghost">
+        <Button
+          aria-label={zh ? '刷新研究执行记录' : 'Refresh research runs'}
+          disabled={loading}
+          onClick={onRefresh}
+          size="icon-xs"
+          type="button"
+          variant="ghost"
+        >
           <RefreshCwIcon aria-hidden="true" className="size-3" />
         </Button>
       </div>

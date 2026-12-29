@@ -1,6 +1,7 @@
 import { Button } from '@clinmesh/ui/components/button'
 import { RotateCcwIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Vec3 } from '../core/mpr-geometry.ts'
 import {
   NativeSurface3DRenderer,
   SURFACE_CAMERA_PRESETS,
@@ -12,6 +13,7 @@ import {
 export interface Surface3DViewportProps {
   readonly locale: 'zh-CN' | 'en-US'
   readonly layers: readonly SurfaceMeshLayer[]
+  readonly crosshairLps?: Vec3 | null | undefined
   readonly emptyHint?: string | undefined
 }
 
@@ -31,6 +33,7 @@ const STYLE_OPTIONS: ReadonlyArray<{
 export function Surface3DViewport({
   locale,
   layers,
+  crosshairLps = null,
   emptyHint,
 }: Surface3DViewportProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -83,8 +86,8 @@ export function Surface3DViewport({
       canvas.width = pixelW
       canvas.height = pixelH
     }
-    renderer.render({ width: pixelW, height: pixelH, layers, orbit, style })
-  }, [layers, orbit, size.height, size.width, style])
+    renderer.render({ width: pixelW, height: pixelH, layers, orbit, style, crosshairLps })
+  }, [crosshairLps, layers, orbit, size.height, size.width, style])
 
   const handlePointerDown = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return

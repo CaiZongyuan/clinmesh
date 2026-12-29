@@ -43,7 +43,6 @@ const ALLOWED_WORKER_ENV_RE = /^(path|systemroot|comspec|pathext|userprofile|hom
 export interface ResolvedMedicalSpatialConfig {
   readonly root?: string | undefined
   readonly serverEntry?: string | undefined
-  readonly webDir?: string | undefined
   readonly workerCommand?: string | undefined
   readonly workerArgs?: readonly string[] | undefined
   readonly workspaceDir: string
@@ -133,7 +132,6 @@ export function resolveMedicalSpatialRuntimeConfig(input: {
 
   const envRoot = env.CLINMESH_MEDICAL_SPATIAL_ROOT?.trim() || undefined
   const envServerEntry = env.CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY?.trim() || undefined
-  const envWebDir = env.CLINMESH_MEDICAL_SPATIAL_WEB_DIR?.trim() || undefined
   const envWorkerCommand = env.CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND?.trim() || undefined
   const envWorkerArgs = parseMedicalSpatialWorkerArgsEnv(env.CLINMESH_MEDICAL_SPATIAL_WORKER_ARGS)
   const envWorkspaceDir = env.CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR?.trim() || undefined
@@ -146,8 +144,6 @@ export function resolveMedicalSpatialRuntimeConfig(input: {
     : resolvedRoot !== undefined
       ? resolveDefaultServerEntryFromRoot(resolvedRoot)
       : undefined
-  const rawWebDir = explicit.webDir ?? envWebDir
-  const webDir = rawWebDir !== undefined ? resolve(rawWebDir) : undefined
 
   let workerCommand = explicit.workerCommand ?? envWorkerCommand
   let workerArgs: readonly string[] | undefined = explicit.workerArgs ?? envWorkerArgs
@@ -169,7 +165,6 @@ export function resolveMedicalSpatialRuntimeConfig(input: {
   return {
     ...(resolvedRoot === undefined ? {} : { root: resolvedRoot }),
     ...(serverEntry === undefined ? {} : { serverEntry }),
-    ...(webDir === undefined ? {} : { webDir }),
     ...(workerCommand === undefined ? {} : { workerCommand }),
     ...(workerArgs === undefined ? {} : { workerArgs }),
     workspaceDir,

@@ -3,7 +3,14 @@ import {
   type CoreVolumeDescriptor,
   type MedicalSpatialCoreClient,
 } from './core-client.ts'
-import type { ArtifactRef, MprPlane, RegularGrid, VoxelDtype } from './mpr-geometry.ts'
+import { voxelToWorldLPS, type ArtifactRef, type MprPlane, type RegularGrid, type VoxelDtype } from './mpr-geometry.ts'
+
+export interface SegmentIntensityStats {
+  readonly voxelCount: number
+  readonly meanHu: number
+  readonly stdHu: number
+  readonly maxDiameterMm: number | null
+}
 
 type TypedVolumeArray = Int16Array | Uint16Array | Uint8Array | Float32Array
 
@@ -456,6 +463,54 @@ export class NativeVolumeStore {
       }
     }
     return out
+  }
+
+  computeSegmentIntensityStats(segRef: ArtifactRef, segmentId: string): SegmentIntensityStats | null {
+    const mask3D = this.#masks3D.get(this.#maskCacheKey(segRef, segmentId))
+    const grid = this.#descriptor?.grid
+    if (!mask3D || !this.#volumeData || !grid || this.#nz === 0) return null
+
+    let count = 0
+    let mean = 0
+    let m2 = 0
+    let minX = this.#nx; let maxX = -1
+    let minY = this.#ny; let maxY = -1
+    let minZ = this.#nz; let maxZ = -1
+
+    for (let z = 0; z < this.#nz; z += 1) {
+      if (this.#sliceLoaded[z] !== 1) continue
+      const slope = this.#sliceSlopes[z] ?? 1
+      const intercept = this.#sliceIntercepts[z] ?? 0
+      const sliceBase = z * this.#slicePixels
+      for (let y = 0; y < this.#ny; y += 1) {
+        const rowBase = sliceBase + y * this.#nx
+        for (let x = 0; x < this.#nx; x += 1) {
+          const idx = rowBase + x
+          if (mask3D[idx] === 0) continue
+          const val = this.#volumeData[idx]! * slope + intercept
+          count += 1
+          const delta = val - mean
+          mean += delta / count
+          m2 += delta * (val - mean)
+          if (x < minX) minX = x
+          if (x > maxX) maxX = x
+          if (y < minY) minY = y
+          if (y > maxY) maxY = y
+          if (z < minZ) minZ = z
+          if (z > maxZ) maxZ = z
+        }
+      }
+    }
+    if (count === 0) return null
+    const pMin = voxelToWorldLPS(grid, [minX, minY, minZ])
+    const pMax = voxelToWorldLPS(grid, [maxX + 1, maxY + 1, maxZ + 1])
+    const maxDiameterMm = Math.hypot(pMax[0] - pMin[0], pMax[1] - pMin[1], pMax[2] - pMin[2])
+    return {
+      voxelCount: count,
+      meanHu: mean,
+      stdHu: count > 1 ? Math.sqrt(m2 / count) : 0,
+      maxDiameterMm: Number.isFinite(maxDiameterMm) ? maxDiameterMm : null,
+    }
   }
 
   dispose(): void {

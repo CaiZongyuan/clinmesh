@@ -63,7 +63,7 @@ import {
   type SurfaceMeshLayer,
 } from '../core/msbg-surface.ts'
 import { SequentialMutationQueue } from '../core/stroke-queue.ts'
-import { NativeVolumeStore } from '../core/volume-store.ts'
+import { NativeVolumeStore, type SegmentIntensityStats } from '../core/volume-store.ts'
 import { AiSegmentationDialog } from './ai-segmentation-dialog.tsx'
 import { CommentsReviewPanel } from './comments-review-panel.tsx'
 import { GeometryPanel, type SurfaceQueueEntry } from './geometry-panel.tsx'
@@ -73,14 +73,6 @@ import { ResearchHistoryPanel } from './research-history-panel.tsx'
 import { SegmentationPanel } from './segmentation-panel.tsx'
 
 type NavSection = 'directory' | 'projects' | 'library'
-
-export interface ResearchWorkbenchInspectorSlots {
-  readonly segmentationTab?: React.ReactNode
-  readonly geometryTab?: React.ReactNode
-  readonly reviewTab?: React.ReactNode
-  readonly historyTab?: React.ReactNode
-  readonly aiButton?: React.ReactNode
-}
 
 export interface ResearchWorkbenchProps {
   readonly locale: WorkspaceLocale
@@ -206,9 +198,23 @@ export function ResearchWorkbench({
     }
   }, [openStudy?.projectId, openStudy?.volumeRef.id])
 
+  const hasUnsavedDraft = !readOnly && activeDraft?.status === 'open' && (draftEditCount > 0 || pendingEdits > 0)
+
   useEffect(() => {
-    onDirtyChange?.(draftEditCount > 0 && activeDraft?.status === 'open')
-  }, [activeDraft?.status, draftEditCount, onDirtyChange])
+    onDirtyChange?.(hasUnsavedDraft)
+  }, [hasUnsavedDraft, onDirtyChange])
+
+  useEffect(() => {
+    if (!hasUnsavedDraft) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [hasUnsavedDraft])
 
   const projectsQuery = useQuery({
     queryKey: ['ms-projects', spatialSession.leaseId],
@@ -284,12 +290,22 @@ export function ResearchWorkbench({
   }, [client, openStudy])
 
   const [volumeHasGrid, setVolumeHasGrid] = useState(false)
+  const [volumeStatsTick, setVolumeStatsTick] = useState(0)
 
   useEffect(() => {
     setVolumeHasGrid(false)
+    setVolumeStatsTick(0)
     if (!volumeStore) return
+    let lastMaskVersion = -1
+    let lastReady = false
     const unsub = volumeStore.subscribe(() => {
       if (volumeStore.grid !== null) setVolumeHasGrid(true)
+      const snap = volumeStore.getSnapshot()
+      if (snap.maskVersion !== lastMaskVersion || snap.volumeReady !== lastReady) {
+        lastMaskVersion = snap.maskVersion
+        lastReady = snap.volumeReady
+        setVolumeStatsTick(t => t + 1)
+      }
     })
     void volumeStore.startHydration(0.5)
     return () => {
@@ -297,6 +313,17 @@ export function ResearchWorkbench({
       volumeStore.dispose()
     }
   }, [volumeStore])
+
+  const segmentStats = useMemo<Readonly<Record<string, SegmentIntensityStats>>>(() => {
+    void volumeStatsTick
+    if (!volumeStore || !activeSegmentationRef || segmentSummaries.length === 0) return {}
+    const out: Record<string, SegmentIntensityStats> = {}
+    for (const seg of segmentSummaries) {
+      const st = volumeStore.computeSegmentIntensityStats(activeSegmentationRef, seg.segmentId)
+      if (st) out[seg.segmentId] = st
+    }
+    return out
+  }, [activeSegmentationRef, segmentSummaries, volumeStatsTick, volumeStore])
 
   const refreshWorkspace = useCallback(async (projectId?: string) => {
     await queryClient.invalidateQueries({ queryKey: ['ms-projects', spatialSession.leaseId] })
@@ -1037,7 +1064,11 @@ export function ResearchWorkbench({
   )
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden" data-testid="ms-research-workbench-shell">
+    <div
+      className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      data-agent-hidden="true"
+      data-testid="ms-research-workbench-shell"
+    >
       {/* Left Navigation & Project Explorer Sidebar */}
       <aside className="flex w-64 shrink-0 flex-col border-r bg-muted/15 text-xs">
         <div className="space-y-2 border-b p-2.5">
@@ -1406,6 +1437,7 @@ export function ResearchWorkbench({
                           })
                         }}
                         readOnly={readOnly}
+                        segmentStats={segmentStats}
                         segments={segmentSummaries}
                         surfaceQueue={surfaceQueue}
                         volumeBusy={volumeBusy}

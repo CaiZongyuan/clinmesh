@@ -1778,21 +1778,4 @@ export class MedicalSpatialCoreClient {
       steps,
     }
   }
-
-  async replayRun(runId: string, projectId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const query = new URLSearchParams({ workspaceId: this.workspaceId, projectId })
-    const env = await this.requestJson(`/v1/runs/${encodeURIComponent(runId)}/replay?${query.toString()}`, {
-      method: 'GET',
-      signal,
-    })
-    return asRecord(env.data) ?? {}
-  }
-
-  async archiveRun(runId: string, projectId: string): Promise<Record<string, unknown>> {
-    const env = await this.requestJson(`/v1/runs/${encodeURIComponent(runId)}/archive`, {
-      method: 'POST',
-      body: { workspaceId: this.workspaceId, projectId },
-    })
-    return asRecord(env.data) ?? {}
-  }
 }

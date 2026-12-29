@@ -259,6 +259,9 @@ export class NativeSurface3DRenderer {
   readonly #gl: WebGL2RenderingContext | null
   readonly #program: WebGLProgram | null
   readonly #buffers = new Map<string, { readonly surface: ParsedMsbgSurface; readonly gpu: UploadedMeshBuffers }>()
+  #crosshairVao: WebGLVertexArrayObject | null = null
+  #crosshairVboPos: WebGLBuffer | null = null
+  #crosshairVboNorm: WebGLBuffer | null = null
 
   constructor(canvas: HTMLCanvasElement) {
     const raw = canvas.getContext('webgl2', { antialias: true, alpha: true, preserveDrawingBuffer: false })
@@ -362,6 +365,7 @@ export class NativeSurface3DRenderer {
     readonly layers: readonly SurfaceMeshLayer[]
     readonly orbit: CameraOrbitState
     readonly style: SurfaceRenderStyle
+    readonly crosshairLps?: Vec3 | null | undefined
   }): void {
     const gl = this.#gl
     const program = this.#program
@@ -434,7 +438,49 @@ export class NativeSurface3DRenderer {
       }
     }
     gl.depthMask(true)
+
+    // Render synced 3D LPS crosshair indicator if present
+    if (options.crosshairLps) {
+      this.#drawCrosshair(gl, program, options.crosshairLps, radius * 0.22)
+    }
+
     gl.bindVertexArray(null)
+  }
+
+  #drawCrosshair(gl: WebGL2RenderingContext, program: WebGLProgram, point: Vec3, arm: number): void {
+    if (!this.#crosshairVao) {
+      const vao = gl.createVertexArray()
+      const vboPos = gl.createBuffer()
+      const vboNorm = gl.createBuffer()
+      if (!vao || !vboPos || !vboNorm) return
+      gl.bindVertexArray(vao)
+      gl.bindBuffer(gl.ARRAY_BUFFER, vboPos)
+      gl.bufferData(gl.ARRAY_BUFFER, 18 * 4, gl.DYNAMIC_DRAW)
+      gl.enableVertexAttribArray(0)
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0)
+      gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm)
+      const norms = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1])
+      gl.bufferData(gl.ARRAY_BUFFER, norms, gl.STATIC_DRAW)
+      gl.enableVertexAttribArray(1)
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0)
+      gl.bindVertexArray(null)
+      this.#crosshairVao = vao
+      this.#crosshairVboPos = vboPos
+      this.#crosshairVboNorm = vboNorm
+    }
+    const [x, y, z] = point
+    const verts = new Float32Array([
+      x - arm, y, z, x + arm, y, z,
+      x, y - arm, z, x, y + arm, z,
+      x, y, z - arm, x, y, z + arm,
+    ])
+    gl.bindVertexArray(this.#crosshairVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#crosshairVboPos)
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts)
+    gl.uniform1i(gl.getUniformLocation(program, 'uStyle'), 0)
+    gl.uniform1f(gl.getUniformLocation(program, 'uAlpha'), 0.95)
+    gl.uniform3f(gl.getUniformLocation(program, 'uColor'), 1.0, 0.85, 0.2)
+    gl.drawArrays(gl.LINES, 0, 6)
   }
 
   dispose(): void {
@@ -444,6 +490,9 @@ export class NativeSurface3DRenderer {
       this.#deleteGpu(gl, entry.gpu)
     }
     this.#buffers.clear()
+    if (this.#crosshairVao) gl.deleteVertexArray(this.#crosshairVao)
+    if (this.#crosshairVboPos) gl.deleteBuffer(this.#crosshairVboPos)
+    if (this.#crosshairVboNorm) gl.deleteBuffer(this.#crosshairVboNorm)
     if (this.#program) gl.deleteProgram(this.#program)
   }
 }

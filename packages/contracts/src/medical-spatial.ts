@@ -1,8 +1,6 @@
 import { z } from 'zod'
 
 export const MEDICAL_SPATIAL_CORE_PROXY_PREFIX = '/api/medical-spatial/v1/leases' as const
-export const MEDICAL_SPATIAL_EMBED_PROTOCOL = 'medical-spatial.studio.embed' as const
-export const MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION = '1.0' as const
 
 export const MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS = 5 * 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_RENEW_INTERVAL_MS = 60 * 1_000
@@ -119,7 +117,6 @@ const localFilesystemPathInputSchema = z.string().trim().min(1).max(2_048).refin
 export const medicalSpatialRuntimeConfigSchema = z.object({
   root: localFilesystemPathInputSchema.optional(),
   serverEntry: localFilesystemPathInputSchema.optional(),
-  webDir: localFilesystemPathInputSchema.optional(),
   workerCommand: localFilesystemPathInputSchema.optional(),
   workerArgs: z.array(z.string().max(1_024)).max(64).optional(),
   workspaceDir: localFilesystemPathInputSchema.optional(),
@@ -154,9 +151,7 @@ export function parseMedicalSpatialWorkerArgsEnv(raw: string | undefined): strin
 
 export const medicalSpatialDegradationCodeSchema = z.enum([
   'RUNTIME_NOT_CONFIGURED',
-  'HOST_PACKAGE_MISSING',
   'SERVER_ENTRY_MISSING',
-  'WEB_BUNDLE_MISSING',
   'PYTHON_WORKER_MISSING',
   'DEPLOYMENT_POLICY_RESTRICTED',
   'SIDECAR_UNAVAILABLE',
@@ -325,144 +320,12 @@ export const medicalSpatialReleaseLeaseResponseSchema = z.object({
 
 export type MedicalSpatialReleaseLeaseResponse = z.infer<typeof medicalSpatialReleaseLeaseResponseSchema>
 
-// ── medical-spatial.studio.embed v1.0 protocol schemas ──────────────────────
-
 export const medicalSpatialArtifactRefSchema = z.object({
   id: medicalSpatialSafeIdSchema,
   revision: z.number().int().positive(),
 }).strict()
 
 export type MedicalSpatialArtifactRef = z.infer<typeof medicalSpatialArtifactRefSchema>
-
-export const medicalSpatialEmbedOpenPayloadSchema = z.object({
-  workspaceId: medicalSpatialSafeIdSchema.optional(),
-  projectId: medicalSpatialProjectIdSchema,
-  sessionToken: z.string().min(1).max(2_048).optional(),
-  readOnly: z.boolean().optional(),
-  volumeRef: z.union([medicalSpatialPinnedRefSchema, medicalSpatialArtifactRefSchema]).optional(),
-  segmentationRef: z.union([medicalSpatialPinnedRefSchema, medicalSpatialArtifactRefSchema]).optional(),
-}).strict()
-
-export type MedicalSpatialEmbedOpenPayload = z.infer<typeof medicalSpatialEmbedOpenPayloadSchema>
-
-export const medicalSpatialEmbedOpenCommandSchema = z.object({
-  protocol: z.literal(MEDICAL_SPATIAL_EMBED_PROTOCOL),
-  protocolVersion: z.literal(MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION),
-  sessionId: z.string().min(1).max(256),
-  requestId: z.string().min(1).max(256),
-  type: z.literal('open'),
-  payload: medicalSpatialEmbedOpenPayloadSchema,
-}).strict()
-
-export type MedicalSpatialEmbedOpenCommand = z.infer<typeof medicalSpatialEmbedOpenCommandSchema>
-
-export const medicalSpatialEmbedReadyPayloadSchema = z.object({
-  capabilities: z.object({
-    open: z.boolean().optional(),
-    view: z.boolean().optional(),
-    operate: z.boolean().optional(),
-    focusComment: z.boolean().optional(),
-    closeCheck: z.boolean().optional(),
-  }).passthrough().optional(),
-}).passthrough()
-
-export type MedicalSpatialEmbedReadyPayload = z.infer<typeof medicalSpatialEmbedReadyPayloadSchema>
-
-export const medicalSpatialEmbedFrameShownPayloadSchema = z.object({
-  mode: z.enum(['study', 'workspace-shell']).optional(),
-  projectId: z.string().min(1),
-  volumeRef: medicalSpatialArtifactRefSchema.nullable().optional(),
-  segmentationRef: medicalSpatialArtifactRefSchema.nullable().optional(),
-  plane: z.string().min(1).optional(),
-  sliceIndex: z.number().int().nonnegative().optional(),
-  widthPx: z.number().finite().nonnegative().optional(),
-  heightPx: z.number().finite().nonnegative().optional(),
-}).passthrough()
-
-export type MedicalSpatialEmbedFrameShownPayload = z.infer<typeof medicalSpatialEmbedFrameShownPayloadSchema>
-
-export const medicalSpatialEmbedDirtyChangedPayloadSchema = z.object({
-  dirty: z.boolean(),
-}).passthrough()
-
-export type MedicalSpatialEmbedDirtyChangedPayload = z.infer<typeof medicalSpatialEmbedDirtyChangedPayloadSchema>
-
-export const medicalSpatialEmbedErrorPayloadSchema = z.object({
-  code: z.string().min(1).optional(),
-  message: z.string().min(1).optional(),
-  retryable: z.boolean().optional(),
-  commandType: z.string().min(1).optional(),
-}).passthrough()
-
-export type MedicalSpatialEmbedErrorPayload = z.infer<typeof medicalSpatialEmbedErrorPayloadSchema>
-
-const outboundBaseShape = {
-  protocol: z.literal(MEDICAL_SPATIAL_EMBED_PROTOCOL),
-  protocolVersion: z.literal(MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION),
-  sessionId: z.string().min(1).max(256),
-  requestId: z.string().min(1).max(256).optional(),
-  timestamp: z.string().optional(),
-}
-
-export const medicalSpatialEmbedOutboundMessageSchema = z.discriminatedUnion('type', [
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('ready'),
-    payload: medicalSpatialEmbedReadyPayloadSchema.optional(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('frameShown'),
-    payload: medicalSpatialEmbedFrameShownPayloadSchema,
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('dirtyChanged'),
-    payload: medicalSpatialEmbedDirtyChangedPayloadSchema,
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('error'),
-    payload: medicalSpatialEmbedErrorPayloadSchema.optional(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('viewState'),
-    payload: z.unknown(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('operationResult'),
-    payload: z.unknown(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('revisionCommitted'),
-    payload: z.unknown(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('commentCreated'),
-    payload: z.unknown(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('commentFocused'),
-    payload: z.unknown(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('unsavedState'),
-    payload: z.unknown(),
-  }).passthrough(),
-  z.object({
-    ...outboundBaseShape,
-    type: z.literal('closeCheckResult'),
-    payload: z.unknown(),
-  }).passthrough(),
-])
-
-export type MedicalSpatialEmbedOutboundMessage = z.infer<typeof medicalSpatialEmbedOutboundMessageSchema>
 
 export const medicalSpatialStudySessionOperationInputSchema = z.object({
   studyId: medicalSpatialSafeIdSchema,

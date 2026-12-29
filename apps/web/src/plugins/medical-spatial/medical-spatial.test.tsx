@@ -17,7 +17,7 @@ import {
   type RegularGrid,
 } from './core/mpr-geometry.ts'
 import { parseMsbgBinarySurface } from './core/msbg-surface.ts'
-import { createBlankNiftiMaskBytes, createSyntheticNifti1VolumeBytes } from './core/blank-mask.ts'
+import { createBlankNiftiMaskBytes } from './core/blank-mask.ts'
 import { MedicalSpatialCoreClient } from './core/core-client.ts'
 import { SequentialMutationQueue } from './core/stroke-queue.ts'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
@@ -679,11 +679,7 @@ describe('Medical Spatial native web plugin (M1)', () => {
       expect(screen.getByTestId('mpr-edit-tools')).toBeTruthy()
     })
 
-    // Synthetic NIfTI-1 generator & blank NIfTI-2 mask generator produce valid headers
-    const synthNii = createSyntheticNifti1VolumeBytes(8, 8, 6)
-    expect(synthNii.byteLength).toBe(352 + 8 * 8 * 6 * 2)
-    expect(String.fromCharCode(synthNii[344]!, synthNii[345]!, synthNii[346]!)).toBe('n+1')
-
+    // Blank NIfTI-2 mask generator produces a valid gzipped NIfTI-2 header
     const blankMask = await createBlankNiftiMaskBytes({
       dimensionsXYZ: [4, 4, 4],
       voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],

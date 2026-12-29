@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import {
   CT_WINDOW_PRESETS,
   getWindowPresetsForStudy,
+  voxelToWorldLPS,
   type ArtifactRef,
   type DistanceMeasurementRecord,
   type HangingLayoutId,
@@ -131,11 +132,19 @@ export function NativeMprViewer({
   const [crosshair, setCrosshair] = useState<[number, number, number]>([0, 0, 0])
   const [initializedForStore, setInitializedForStore] = useState<NativeVolumeStore | null>(null)
 
-  // Apply default preset when descriptor/preferences initialize
+  // Apply default preset when descriptor/preferences initialize or change live
   useEffect(() => {
     setWindowWidth(defaultPreset.width)
     setWindowLevel(defaultPreset.level)
   }, [defaultPreset.level, defaultPreset.width, store])
+
+  // Apply hanging layout changes live when updated in /settings
+  useEffect(() => {
+    const nextLayout: HangingLayoutId = readOnly && !showSurface3d && preferences.hangingLayout === '3d'
+      ? '1+2'
+      : preferences.hangingLayout
+    setLayout(nextLayout)
+  }, [preferences.hangingLayout, readOnly, showSurface3d])
 
   // Initialize crosshair to center voxel once grid metadata arrives
   useEffect(() => {
@@ -202,6 +211,9 @@ export function NativeMprViewer({
 
   const effectiveMeasurements = onDistanceMeasured ? measurements : localMeasurements
   const effectiveMaskOpacity = Math.max(0.05, Math.min(1, preferences.maskOpacityPct / 100))
+  const crosshairLps = useMemo<Vec3 | null>(() => (
+    grid ? voxelToWorldLPS(grid, crosshair) : null
+  ), [crosshair, grid])
 
   const renderMprPlane = (plane: MprPlane) => (
     <MprViewport
@@ -242,6 +254,7 @@ export function NativeMprViewer({
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+      data-agent-hidden="true"
       data-testid="native-mpr-viewer"
     >
       {/* Compact single-row clinical/research toolbar */}
@@ -466,7 +479,7 @@ export function NativeMprViewer({
         {layout === 'single' ? (
           renderMprPlane(singlePlane)
         ) : layout === '3d' && showSurface3d ? (
-          <Surface3DViewport emptyHint={surfaceEmptyHint} layers={surfaceLayers} locale={locale} />
+          <Surface3DViewport crosshairLps={crosshairLps} emptyHint={surfaceEmptyHint} layers={surfaceLayers} locale={locale} />
         ) : layout === '1+2' ? (
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-1.5 md:grid-cols-12">
             <div className="flex min-h-0 flex-col md:col-span-7">
@@ -483,7 +496,7 @@ export function NativeMprViewer({
             {renderMprPlane('coronal')}
             {renderMprPlane('sagittal')}
             {showSurface3d ? (
-              <Surface3DViewport emptyHint={surfaceEmptyHint} layers={surfaceLayers} locale={locale} />
+              <Surface3DViewport crosshairLps={crosshairLps} emptyHint={surfaceEmptyHint} layers={surfaceLayers} locale={locale} />
             ) : (
               <div className="flex flex-col justify-between rounded-md border border-border/50 bg-card/10 p-3 text-xs text-white/80">
                 <div className="space-y-1.5">

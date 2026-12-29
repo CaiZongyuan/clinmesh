@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MEDICAL_SPATIAL_EMBED_PROTOCOL,
-  MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
   buildMedicalSpatialCoreProxyBasePath,
   containsLocalFilesystemPath,
   containsMedicalSpatialSecret,
@@ -10,8 +8,6 @@ import {
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
   medicalSpatialCreateSessionRequestSchema,
-  medicalSpatialEmbedOpenCommandSchema,
-  medicalSpatialEmbedOutboundMessageSchema,
   medicalSpatialReleaseLeaseResponseSchema,
   medicalSpatialRenewLeaseResponseSchema,
   medicalSpatialRuntimeConfigSchema,
@@ -73,7 +69,7 @@ describe('medical-spatial contracts', () => {
     expect(sanitizeMedicalSpatialPublicMessage('Python Spatial Worker is unavailable', 'Safe fallback')).toBe('Python Spatial Worker is unavailable')
   })
 
-  it('validates runtime config, status, lease, and embed v1.0 protocol schemas', () => {
+  it('validates runtime config, status, lease, and core proxy schemas', () => {
     expect(medicalSpatialRuntimeConfigSchema.parse({
       root: '/opt/medical-spatial',
       workerCommand: '/opt/venv/bin/python',
@@ -150,48 +146,5 @@ describe('medical-spatial contracts', () => {
       leaseId: 'lease-001',
       released: true,
     }).released).toBe(true)
-
-    const openCmd = medicalSpatialEmbedOpenCommandSchema.parse({
-      protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-      protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-      sessionId: 'sess-1',
-      requestId: 'req-1',
-      type: 'open',
-      payload: {
-        workspaceId: 'ws-ms-1',
-        projectId: 'clinical-study',
-        sessionToken: 'ms_browser_test_token',
-        readOnly: true,
-        volumeRef: 'vol-ct-1@1',
-      },
-    })
-    expect(openCmd.payload.readOnly).toBe(true)
-
-    const frameShown = medicalSpatialEmbedOutboundMessageSchema.parse({
-      protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-      protocolVersion: MEDICAL_SPATIAL_EMBED_PROTOCOL_VERSION,
-      sessionId: 'sess-1',
-      requestId: 'req-1',
-      type: 'frameShown',
-      payload: {
-        mode: 'study',
-        projectId: 'clinical-study',
-        volumeRef: { id: 'vol-ct-1', revision: 1 },
-        segmentationRef: null,
-        plane: 'axial',
-        sliceIndex: 42,
-        widthPx: 512,
-        heightPx: 512,
-      },
-    })
-    expect(frameShown.type).toBe('frameShown')
-
-    expect(medicalSpatialEmbedOutboundMessageSchema.safeParse({
-      protocol: MEDICAL_SPATIAL_EMBED_PROTOCOL,
-      protocolVersion: '2.0',
-      sessionId: 'sess-1',
-      type: 'frameShown',
-      payload: { projectId: 'clinical-study' },
-    }).success).toBe(false)
   })
 })

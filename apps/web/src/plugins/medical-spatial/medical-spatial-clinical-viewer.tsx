@@ -125,6 +125,7 @@ function ClinicalNativeMprHost({
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      data-agent-hidden="true"
       data-testid="medical-spatial-clinical-viewer"
     >
       {frameReady ? (
@@ -144,7 +145,6 @@ function ClinicalNativeMprHost({
         variant="panel"
       >
         <NativeMprViewer
-          initialWindowPresetId="lung"
           locale={locale}
           onFirstFrame={handleFirstFrame}
           readOnly

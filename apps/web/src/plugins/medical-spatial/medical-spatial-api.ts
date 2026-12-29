@@ -10,6 +10,7 @@ import {
   type MedicalSpatialStatusResponse,
 } from '@clinmesh/contracts/medical-spatial'
 import { useEffect, useRef, useState } from 'react'
+import { z } from 'zod'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { markModuleDisabledFromError } from '../../shell/module-availability.ts'
 import { buildPractitionerRoleHeader } from '../../shell/page-practitioner-role.ts'
@@ -55,26 +56,24 @@ export function invalidateAllMedicalSpatialLeases(): void {
 
 registerSignOutCleanup(invalidateAllMedicalSpatialLeases, { priority: 'before' })
 
+const medicalSpatialErrorBodySchema = z.object({
+  error: z.object({
+    code: z.string().min(1).optional(),
+    message: z.string().min(1).optional(),
+    reason: z.string().min(1).optional(),
+  }).passthrough().optional(),
+}).passthrough()
+
 async function parseErrorResponse(response: Response, path: string): Promise<ApiClientError> {
   let code = 'MEDICAL_SPATIAL_REQUEST_FAILED'
   let message = `Medical Spatial request failed (HTTP ${response.status})`
   let reason: string | undefined
   try {
-    const payload = await response.json() as {
-      error?: {
-        code?: unknown
-        message?: unknown
-        reason?: unknown
-      }
-    }
-    if (typeof payload.error?.code === 'string' && payload.error.code.length > 0) {
-      code = payload.error.code
-    }
-    if (typeof payload.error?.message === 'string' && payload.error.message.length > 0) {
-      message = payload.error.message
-    }
-    if (typeof payload.error?.reason === 'string' && payload.error.reason.length > 0) {
-      reason = payload.error.reason
+    const parsed = medicalSpatialErrorBodySchema.safeParse(await response.json())
+    if (parsed.success && parsed.data.error !== undefined) {
+      if (parsed.data.error.code !== undefined) code = parsed.data.error.code
+      if (parsed.data.error.message !== undefined) message = parsed.data.error.message
+      if (parsed.data.error.reason !== undefined) reason = parsed.data.error.reason
     }
   } catch {
     // Non-JSON error response; keep default safe message.

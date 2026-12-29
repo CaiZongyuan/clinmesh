@@ -70,7 +70,6 @@ export interface MedicalSpatialStudioRuntime {
 export interface MedicalSpatialStudioRuntimeFactoryOptions {
   readonly root?: string | undefined
   readonly serverEntry?: string | undefined
-  readonly webDir?: string | undefined
   readonly workerCommand?: string | undefined
   readonly workerArgs?: readonly string[] | undefined
   readonly projectId: string

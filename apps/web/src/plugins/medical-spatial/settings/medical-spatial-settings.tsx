@@ -17,7 +17,7 @@ import {
   RotateCcwIcon,
   SaveIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { SettingsCard, SettingsRow, SettingsSection } from '../../../shell/settings-layout.tsx'
 import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
 import { MedicalSpatialCoreClient, type CoreAiModelsState } from '../core/core-client.ts'
@@ -27,7 +27,7 @@ import {
   createMedicalSpatialResearchSession,
   getMedicalSpatialStatus,
   medicalSpatialQueryKeys,
-  releaseMedicalSpatialLease,
+  useMedicalSpatialLeaseLifecycle,
 } from '../medical-spatial-api.ts'
 
 export function MedicalSpatialViewerPreferencesSettings({
@@ -178,21 +178,30 @@ export function MedicalSpatialEngineSettings({
     retry: false,
   })
 
-  // Release temporary settings config lease when unmounting
-  useEffect(() => {
-    if (!aiSession) return
-    return () => {
-      void releaseMedicalSpatialLease(aiSession.leaseId, { keepalive: true }).catch(() => undefined)
-    }
-  }, [aiSession])
+  useMedicalSpatialLeaseLifecycle({
+    session: aiSession,
+    onInvalidated: () => {
+      setAiSession(null)
+      setAiState(null)
+    },
+  })
 
   const loadAiModels = useCallback(async () => {
     setAiLoading(true)
     setAiError(null)
     setAiMessage(null)
     try {
-      const session = aiSession ?? await createMedicalSpatialResearchSession({ readOnly: false })
-      if (!aiSession) setAiSession(session)
+      let session = aiSession
+      if (!session) {
+        const wantReadOnly = statusQuery.data?.writeAllowed === false
+        try {
+          session = await createMedicalSpatialResearchSession({ readOnly: wantReadOnly })
+        } catch {
+          if (wantReadOnly) throw new Error(zh ? '无法建立只读三维引擎查询会话。' : 'Failed to open read-only 3D engine session.')
+          session = await createMedicalSpatialResearchSession({ readOnly: true })
+        }
+        setAiSession(session)
+      }
       const client = new MedicalSpatialCoreClient({
         coreProxyBasePath: session.coreProxyBasePath,
         workspaceId: session.workspaceId,
@@ -208,7 +217,7 @@ export function MedicalSpatialEngineSettings({
     } finally {
       setAiLoading(false)
     }
-  }, [aiSession])
+  }, [aiSession, statusQuery.data?.writeAllowed, zh])
 
   const saveAiConfig = useCallback(async () => {
     if (!aiSession) return
@@ -342,6 +351,20 @@ export function MedicalSpatialEngineSettings({
               <Badge variant="outline">
                 {zh ? `共 ${aiState.models.length} 个模型预设` : `${aiState.models.length} model presets`}
               </Badge>
+              {(() => {
+                const selected = aiState.models.find(m => m.id === draftModelId)
+                if (!selected) return null
+                return (
+                  <Badge variant={selected.weightsReady ? 'success' : 'secondary'}>
+                    {selected.weightsReady
+                      ? (zh ? '权重已就绪' : 'Weights Ready')
+                      : (zh ? '权重待下载' : 'Weights Pending')}
+                  </Badge>
+                )
+              })()}
+              {aiSession?.readOnly ? (
+                <Badge variant="warning">{zh ? '只读模式（部署策略禁止写入）' : 'Read-only (policy restricted)'}</Badge>
+              ) : null}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-3">
@@ -413,7 +436,7 @@ export function MedicalSpatialEngineSettings({
               <Button
                 agentResponsibility
                 data-testid="ms-settings-save-ai-btn"
-                disabled={aiSaving}
+                disabled={aiSaving || aiSession?.readOnly === true}
                 onClick={() => void saveAiConfig()}
                 size="xs"
                 type="button"

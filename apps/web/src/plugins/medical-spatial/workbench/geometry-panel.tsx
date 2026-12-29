@@ -17,6 +17,7 @@ import {
 import { useState } from 'react'
 import type { CoreReconstructSurfaceResult, CoreSegmentSummary, CoreSpatialVolumeResult } from '../core/core-client.ts'
 import type { ArtifactRef, DistanceMeasurementRecord } from '../core/mpr-geometry.ts'
+import type { SegmentIntensityStats } from '../core/volume-store.ts'
 
 export interface SurfaceQueueEntry {
   readonly segmentId: string
@@ -33,6 +34,7 @@ export interface GeometryPanelProps {
   readonly exportAllowed: boolean
   readonly activeSegmentationRef: ArtifactRef | null
   readonly segments: readonly CoreSegmentSummary[]
+  readonly segmentStats?: Readonly<Record<string, SegmentIntensityStats>> | undefined
   readonly surfaceQueue: Readonly<Record<string, SurfaceQueueEntry>>
   readonly volumeReport: CoreSpatialVolumeResult | null
   readonly volumeBusy: boolean
@@ -61,6 +63,7 @@ export function GeometryPanel({
   exportAllowed,
   activeSegmentationRef,
   segments,
+  segmentStats,
   surfaceQueue,
   volumeReport,
   volumeBusy,
@@ -144,6 +147,14 @@ export function GeometryPanel({
             const status = entry?.status ?? 'idle'
             const res = entry?.result
             const extent = formatBoundsExtentMm(res?.boundsLPS ?? null)
+            const stats = segmentStats?.[seg.segmentId]
+            const maxDiamMm = res?.boundsLPS
+              ? Math.hypot(
+                  res.boundsLPS[1] - res.boundsLPS[0],
+                  res.boundsLPS[3] - res.boundsLPS[2],
+                  res.boundsLPS[5] - res.boundsLPS[4],
+                )
+              : (stats?.maxDiameterMm ?? null)
 
             return (
               <div
@@ -230,15 +241,36 @@ export function GeometryPanel({
                         <dd className="inline text-foreground">{extent}</dd>
                       </div>
                     ) : null}
+                    {maxDiamMm !== null && Number.isFinite(maxDiamMm) ? (
+                      <div>
+                        <dt className="inline font-sans">{zh ? '最大径：' : 'Max D: '}</dt>
+                        <dd className="inline text-foreground">{maxDiamMm.toFixed(1)} mm</dd>
+                      </div>
+                    ) : null}
+                    {stats ? (
+                      <div className="col-span-2 truncate">
+                        <dt className="inline font-sans">{zh ? '灰度均值±SD：' : 'Mean ± SD: '}</dt>
+                        <dd className="inline text-foreground">
+                          {stats.meanHu.toFixed(1)} ± {stats.stdHu.toFixed(1)} HU
+                        </dd>
+                      </div>
+                    ) : null}
                   </dl>
                 ) : status === 'failed' ? (
                   <p className="text-[11px] text-destructive">
                     {entry?.errorMessage ?? (zh ? '3D 重建失败，请检查掩膜是否非空后重试。' : 'Reconstruction failed.')}
                   </p>
                 ) : (
-                  <p className="text-[11px] text-muted-foreground">
-                    {zh ? `体素 ${seg.voxelCount.toLocaleString()} · 尚未重建 3D 网格` : `${seg.voxelCount} voxels · Not built`}
-                  </p>
+                  <div className="space-y-0.5 text-[11px] text-muted-foreground">
+                    <p>{zh ? `体素 ${seg.voxelCount.toLocaleString()} · 尚未重建 3D 网格` : `${seg.voxelCount} voxels · Not built`}</p>
+                    {stats ? (
+                      <p className="font-mono text-[10px] tabular-nums">
+                        {zh
+                          ? `均值 ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${maxDiamMm !== null ? ` · 最大径 ${maxDiamMm.toFixed(1)} mm` : ''}`
+                          : `Mean ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${maxDiamMm !== null ? ` · Max D ${maxDiamMm.toFixed(1)} mm` : ''}`}
+                      </p>
+                    ) : null}
+                  </div>
                 )}
               </div>
             )
