@@ -629,5 +629,133 @@ describe('Issue #1148 后台病历整理可靠性（A2–A6、A8 与双轮端到
     releaseFactGate?.()
     await service.waitForIdle({ workspaceId: 'ws', epoch: 'ep' }, 'case-1')
     expect(draftCalls).toBe(1)
+
+    // 6. A1/A4/A6/A8 审查回归：损坏 run_json 行跳过不崩；混合 unchanged+filtered 报 all-rejected；12 条提案触发 truncatedProposals；propose 漏落盘报 partial-applied；单轮 retry 传 targetTurnId
+    db.driver.prepare('INSERT INTO ambient_trigger_run(scope_key, run_id, run_json) VALUES (?, ?, ?)').run(
+      'ws::ep::case-1', 'corrupt-row', '{"status":"running","broken":true}',
+    )
+    expect(runs.list('ws::ep::case-1').some(r => r.runId === 'corrupt-row')).toBe(false)
+
+    const seenTargetTurnIds: Array<string | undefined> = []
+    let customMode: 'mixed-rejected' | 'cap-12-partial-propose' = 'mixed-rejected'
+    const reviewService = new AmbientTriggerService({
+      runs,
+      readVisitFacts: () => ({
+        version: 1, clues: [],
+        facts: [{
+          factId: '00000000-0000-4000-8000-000000000002', version: 1, subject: 'self',
+          concept: 'symptom.chest-discomfort', status: 'present', q: {}, time: null, revisions: [],
+          sources: [{ kind: 'patient', sessionId: 'case-rev', turn: 1, quote: '活动后胸闷' }],
+        }],
+      }),
+      executeAmbientTurn: async input => input.invoke(),
+      collectFacts: async (_actor, _caseId, _detail, _signal, opts) => {
+        seenTargetTurnIds.push(opts?.targetTurnId)
+        return {
+          totalTurns: 2, completedTurns: 1, pendingTurns: 0, failedTurns: 1,
+          failedTurnIndices: [2], extractedTurnIds: [], failedInThisRun: [],
+          telemetry: [], latestFactVersion: 1, turnProgress: { completed: 1, total: 2, pending: 0, failed: 1, failedTurnIndices: [2] },
+        }
+      },
+      modelExecution: {
+        consultationModel: 'synthetic-rev',
+        bindModel: async (_ws, _task, model) => model,
+        createGenerationSignal: () => AbortSignal.timeout(5000),
+        hasPendingModelTaskStep: () => false,
+        hasPendingModelReplyWait: () => false,
+        deferOnError: () => undefined,
+        createMeteringUnavailableError: () => new Error('MODEL_METERING_UNAVAILABLE'),
+        isOutcomeUnknown: () => false,
+        usageControlFailure: () => undefined,
+        rawChatCompletions: {
+          supportsUsageAccounting: true,
+          async completeJson() {
+            if (customMode === 'mixed-rejected') {
+              return {
+                model: 'synthetic-rev',
+                content: JSON.stringify({
+                  summaryZh: '混合测试',
+                  proposals: [
+                    { field: 'chiefComplaint', value: '已有主诉', rationale: '未变化', sourceQuote: '活动后胸闷', sourceKind: 'consultation' },
+                    { field: 'menstrualHistory', value: '正常', rationale: '推断', sourceQuote: '活动后胸闷', sourceKind: 'consultation' },
+                  ],
+                }),
+              }
+            }
+            const twelveFields = [
+              'chiefComplaint', 'presentIllness', 'pastHistory', 'menstrualHistory',
+              'obstetricHistory', 'familyHistory', 'allergyHistory', 'physicalExamination',
+              'auxiliaryExamination', 'assessment', 'disposition', 'followUp',
+            ] as const
+            return {
+              model: 'synthetic-rev',
+              content: JSON.stringify({
+                summaryZh: '触及 12 条上限',
+                proposals: twelveFields.map(field => ({
+                  field,
+                  value: `${field} 新值`,
+                  rationale: '测试上限与回执漏落盘',
+                  sourceQuote: '活动后胸闷',
+                  sourceKind: 'consultation',
+                })),
+              }),
+            }
+          },
+        },
+      },
+      resolveOutpatient: () => ({
+        doctorCaseDetail: () => ({
+          caseId: 'case-rev', status: 'in-progress',
+          patient: { id: 'pat-r', name: '合成', gender: 'male', birthDate: '1980-01-01' },
+          encounter: { id: 'enc-r', status: 'in-progress', versionId: '1' },
+          clinicalDocument: { signed: [] },
+          consultation: { version: 1, turns: [] },
+        }),
+      } as never),
+      resolveClinicalProposal: () => ({
+        readChangeset: () => ({
+          subjectKind: 'outpatient',
+          subjectId: 'case-rev',
+          changeset: {
+            rev: 1, lastPreviewRev: null, lastPreviewAt: null,
+            groups: [{ groupKind: 'clinical-note', status: 'draft', payload: { chiefComplaint: '已有主诉' }, agentDrafts: [] }],
+          },
+        }),
+        propose: () => ({
+          data: {
+            appliedDraftIds: ['only-one'],
+            precheckByGroup: {},
+            changeset: {
+              groups: [{
+                groupKind: 'clinical-note', status: 'draft',
+                agentDrafts: [
+                  { draftId: 'only-one', fieldPath: 'clinicalNote.presentIllness' },
+                ],
+              }],
+            },
+          },
+        }),
+      } as never),
+      resolveClinicalEvidence: () => undefined,
+      resolveCds: () => undefined,
+      resolveVoice: () => undefined,
+    })
+
+    reviewService.retry(doctorActor, 'case-rev', { turnId: 'turn-specific-2' })
+    await reviewService.waitForIdle({ workspaceId: 'ws', epoch: 'ep' }, 'case-rev')
+    expect(seenTargetTurnIds).toEqual(['turn-specific-2'])
+    const mixedRun = runs.list('ws::ep::case-rev')[0]!
+    expect(mixedRun.status).toBe('failed')
+    expect(mixedRun.outcome).toBe('all-rejected')
+    expect(mixedRun.summary).toContain('未重复写入')
+
+    customMode = 'cap-12-partial-propose'
+    reviewService.retry(doctorActor, 'case-rev')
+    await reviewService.waitForIdle({ workspaceId: 'ws', epoch: 'ep' }, 'case-rev')
+    const capRun = runs.list('ws::ep::case-rev')[0]!
+    expect(capRun.coverage?.truncatedProposals).toBe(true)
+    expect(capRun.coverage?.truncated).toBe(true)
+    expect(capRun.outcome).toBe('partial-applied')
+    expect(capRun.summary).toContain('未写入待签批草稿')
   })
 })

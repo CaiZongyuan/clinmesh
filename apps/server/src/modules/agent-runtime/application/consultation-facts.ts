@@ -130,6 +130,7 @@ function emptyResult(latestFactVersion: number): ConsultationFactsCollectionResu
 export interface CollectConsultationFactsOptions {
   readonly turnStates?: AmbientRunRepository | undefined
   readonly isManualRetry?: boolean | undefined
+  readonly targetTurnId?: string | undefined
   readonly nowIso?: (() => string) | undefined
 }
 
@@ -162,6 +163,8 @@ export async function collectConsultationFacts(
   const ambientScope = { workspaceId: actor.workspaceId, epoch: actor.epoch }
   const turnStates = extra.turnStates
   const isManualRetry = extra.isManualRetry === true
+  const targetTurnId = extra.targetTurnId
+  let targetTurnRecovered = false
   const nowIso = extra.nowIso ?? (() => new Date().toISOString())
 
   const allTurns = detail.consultation?.turns ?? []
@@ -230,6 +233,24 @@ export async function collectConsultationFacts(
       if (legacyReceipt.data.version > latestFactVersion) latestFactVersion = legacyReceipt.data.version
       completedTurns += 1
       continue
+    }
+
+    // 单轮定向恢复：仅重试指定失败轮次及其恢复后可按序核对的下游依赖轮次，保留其余失败缺口。
+    if (targetTurnId !== undefined) {
+      const isTarget = turn.id === targetTurnId
+      const isUnlockedDependent = targetTurnRecovered
+        && existingState?.status === 'needs-reconciliation'
+        && existingState.dependsOnTurnId === targetTurnId
+      if (!isTarget && !isUnlockedDependent) {
+        if (existingState?.status === 'failed') {
+          failedTurns += 1
+          failedTurnIndices.push(turnIndex)
+          priorGapTurnId ??= turn.id
+        } else {
+          pendingTurns += 1
+        }
+        continue
+      }
     }
 
     // 同一失败轮次超过自动重试上限时保留可见缺口，等待人工重试，不阻塞后续独立轮次。
@@ -344,6 +365,9 @@ export async function collectConsultationFacts(
         return { data: { version: next.version }, effects: [] }
       })
       latestFactVersion = executed.data.version
+      if (targetTurnId !== undefined && turn.id === targetTurnId) {
+        targetTurnRecovered = true
+      }
       completedTurns += 1
       extractedTurnIds.push(turn.id)
     } catch (error) {

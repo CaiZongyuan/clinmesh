@@ -140,10 +140,13 @@ const EXTERNAL_FACT_BATCH_SIZE = 12
 const MAX_DRAFT_BATCHES = 3
 const MAX_COALESCE_PASSES = 3
 
+const MAX_PROPOSALS_PER_BATCH = 12
+
 interface PendingTrigger {
   readonly triggerKind: AmbientTriggerKind
   readonly doctorActor: ActorContext
   readonly force: boolean
+  readonly targetTurnId?: string | undefined
 }
 
 interface ActiveRunState {
@@ -170,7 +173,7 @@ export interface AmbientTriggerServiceOptions {
     caseId: string,
     detail: DoctorCaseDetail,
     signal: AbortSignal,
-    options?: { readonly isManualRetry?: boolean; readonly nowIso?: () => string },
+    options?: { readonly isManualRetry?: boolean; readonly targetTurnId?: string; readonly nowIso?: () => string },
   ): Promise<ConsultationFactsCollectionResult | void>
   readonly readVisitFacts: (actor: ActorContext, caseId: string) => import('@clinmesh/contracts/visit-facts').VisitFacts | undefined
   readonly executeAmbientTurn: (input: import('./previsit-agent.ts').AmbientTurn) => Promise<string>
@@ -641,13 +644,16 @@ export class AmbientTriggerService {
     }
   }
 
-  retry(actor: ActorContext, caseId: string): AmbientTriggerActionResponse {
+  retry(actor: ActorContext, caseId: string, options?: { readonly turnId?: string }): AmbientTriggerActionResponse {
     const outpatient = this.#options.resolveOutpatient()
     if (outpatient) {
       outpatient.doctorCaseDetail(actor, caseId)
     }
     this.#rememberDoctorActor(actor, caseId)
-    const run = this.schedule(actor, caseId, 'manual-retry', { force: true })
+    const run = this.schedule(actor, caseId, 'manual-retry', {
+      force: true,
+      ...(options?.turnId ? { turnId: options.turnId } : {}),
+    })
     return {
       caseId,
       paused: this.isPaused(actor, caseId),
@@ -690,7 +696,7 @@ export class AmbientTriggerService {
     actor: ActorContext,
     caseId: string,
     triggerKind: AmbientTriggerKind,
-    options: { readonly force?: boolean } = {},
+    options: { readonly force?: boolean; readonly turnId?: string } = {},
   ): AmbientTriggerRun | undefined {
     const scope = { workspaceId: actor.workspaceId, epoch: actor.epoch }
     const key = caseKey(scope, caseId)
@@ -714,10 +720,20 @@ export class AmbientTriggerService {
     const active = coordinator.active
     if (active) {
       // 重复点击手动重试且期间无新临床事件时复用当前运行，不触发重复模型请求。
-      if (triggerKind === 'manual-retry' && active.triggerKind === 'manual-retry' && !coordinator.pending) {
+      if (
+        triggerKind === 'manual-retry'
+        && active.triggerKind === 'manual-retry'
+        && !options.turnId
+        && !coordinator.pending
+      ) {
         return this.#options.runs.list(key).find(item => item.runId === active.runId)
       }
-      coordinator.pending = { triggerKind, doctorActor, force: Boolean(options.force) }
+      coordinator.pending = {
+        triggerKind,
+        doctorActor,
+        force: Boolean(options.force),
+        ...(options.turnId ? { targetTurnId: options.turnId } : {}),
+      }
       if (active.stage === 'drafting') {
         active.supersededByEvent = true
         const updated = this.#options.runs.update(key, active.runId, existing => existing.status === 'running'
@@ -737,7 +753,7 @@ export class AmbientTriggerService {
       return undefined
     }
 
-    return this.#startRun(key, scope, coordinator, triggerKind, doctorActor, caseId)
+    return this.#startRun(key, scope, coordinator, triggerKind, doctorActor, caseId, options.turnId)
   }
 
   #startRun(
@@ -747,6 +763,7 @@ export class AmbientTriggerService {
     triggerKind: AmbientTriggerKind,
     doctorActor: ActorContext,
     caseId: string,
+    targetTurnId?: string,
   ): AmbientTriggerRun {
     this.#stopped = false
     this.#ensureIdlePromise(coordinator)
@@ -795,20 +812,22 @@ export class AmbientTriggerService {
       triggerKind,
       doctorActor,
       caseId,
+      targetTurnId,
     })
       .catch(error => {
         const normalized = normalizeAmbientError(error)
+        const isSuperseded = normalized.outcome === 'superseded'
         console.warn('[ambient-trigger] uncaught run rejection:', normalized.code)
         const saved = this.#options.runs.markFailedSafe(key, runId, existing => ({
           ...existing,
-          status: 'failed',
+          status: isSuperseded ? 'superseded' : 'failed',
           stage: 'done',
           outcome: normalized.outcome,
           finishedAt: this.#nowIso(doctorActor),
           errorCode: normalized.code,
           errorMessage: normalized.errorMessage,
           summary: normalized.summary,
-          canRetry: normalized.retryable,
+          canRetry: isSuperseded ? false : normalized.retryable,
         }), {
           caseId,
           finishedAt: this.#nowIso(doctorActor),
@@ -827,7 +846,7 @@ export class AmbientTriggerService {
         if (pending && !this.#stopped && (pending.force || !this.#options.runs.readCaseState(scope, caseId).paused)) {
           coordinator.pending = undefined
           try {
-            this.#startRun(key, scope, coordinator, pending.triggerKind, pending.doctorActor, caseId)
+            this.#startRun(key, scope, coordinator, pending.triggerKind, pending.doctorActor, caseId, pending.targetTurnId)
             return
           } catch (startError) {
             const normalized = normalizeAmbientError(startError)
@@ -875,8 +894,10 @@ export class AmbientTriggerService {
     readonly triggerKind: AmbientTriggerKind
     readonly doctorActor: ActorContext
     readonly caseId: string
+    readonly targetTurnId?: string | undefined
   }): Promise<void> {
     const { key, scope, coordinator, activeState, generation, runId, triggerKind, doctorActor, caseId } = input
+    let activeTargetTurnId = input.targetTurnId
     const hardSignal = activeState.hardAbort.signal
     const outpatient = this.#options.resolveOutpatient()
     const clinicalProposal = this.#options.resolveClinicalProposal()
@@ -933,6 +954,7 @@ export class AmbientTriggerService {
       for (let pass = 0; pass < MAX_COALESCE_PASSES; pass += 1) {
         const factResult = await this.#options.collectFacts(doctorActor, caseId, detail, hardSignal, {
           isManualRetry: latestTriggerKind === 'manual-retry',
+          ...(activeTargetTurnId ? { targetTurnId: activeTargetTurnId } : {}),
           nowIso: () => this.#nowIso(doctorActor),
         })
         if (hardSignal.aborted) return
@@ -951,6 +973,7 @@ export class AmbientTriggerService {
         if (coordinator.pending) {
           const next = coordinator.pending
           coordinator.pending = undefined
+          activeTargetTurnId = next.targetTurnId
           if (next.triggerKind !== 'manual-retry') latestTriggerKind = next.triggerKind
           else if (latestTriggerKind === 'encounter-start') latestTriggerKind = next.triggerKind
           detail = outpatient.doctorCaseDetail(doctorActor, caseId)
@@ -1141,6 +1164,7 @@ export class AmbientTriggerService {
       const includedExternalIds = new Set<string>()
       let totalProposalsGenerated = 0
       let proposalsProcessed = 0
+      let truncatedProposals = false
       let lastSummaryZh = ''
       let lastBoundModel: string | undefined
 
@@ -1305,6 +1329,9 @@ export class AmbientTriggerService {
         lastSummaryZh = parsed.data.summaryZh
         totalProposalsGenerated += parsed.data.proposals.length
         proposalsProcessed += parsed.data.proposals.length
+        if (parsed.data.proposals.length >= MAX_PROPOSALS_PER_BATCH) {
+          truncatedProposals = true
+        }
 
         for (const item of parsed.data.proposals) {
           const evaluated = evaluateCandidate(item, currentFields, batchSources, examSegmentIndex)
@@ -1333,8 +1360,13 @@ export class AmbientTriggerService {
 
       const speechIncluded = includedSpeechKeys.size
       const extIncluded = includedExternalIds.size
-      const truncated = speechIncluded < allAmbientSpeechSegments.length || extIncluded < allAdoptedExternalFacts.length
+      const truncated = truncatedProposals
+        || speechIncluded < allAmbientSpeechSegments.length
+        || extIncluded < allAdoptedExternalFacts.length
       const coverageNoteParts: string[] = []
+      if (truncatedProposals) {
+        coverageNoteParts.push(`单批提案触及 ${MAX_PROPOSALS_PER_BATCH} 条上限，可能仍有未纳入字段`)
+      }
       if (speechIncluded < allAmbientSpeechSegments.length) {
         coverageNoteParts.push(`听写片段覆盖 ${speechIncluded}/${allAmbientSpeechSegments.length} 条`)
       }
@@ -1344,7 +1376,7 @@ export class AmbientTriggerService {
       const coverage: AmbientCoverage = {
         totalProposalsGenerated,
         proposalsProcessed,
-        truncatedProposals: false,
+        truncatedProposals,
         totalSpeechSegments: allAmbientSpeechSegments.length,
         speechSegmentsIncluded: speechIncluded,
         totalExternalFacts: allAdoptedExternalFacts.length,
@@ -1361,7 +1393,8 @@ export class AmbientTriggerService {
       const coverageSuffix = coverage.note ? `；${coverage.note}` : ''
 
       if (proposalEntries.length === 0) {
-        if (filteredCount > 0 && unchangedCount === 0) {
+        if (filteredCount > 0) {
+          const unchangedSuffix = unchangedCount > 0 ? `（另有 ${unchangedCount} 条与当前病历一致未重复写入）` : ''
           finishRun(run => ({
             ...run,
             status: 'failed',
@@ -1375,7 +1408,7 @@ export class AmbientTriggerService {
             coverage,
             ...(latestTurnProgress ? { turnProgress: latestTurnProgress } : {}),
             ...(allTelemetry.length > 0 ? { telemetry: allTelemetry } : {}),
-            summary: `模型提出的 ${filteredCount} 条病历建议均未通过来源校验，未写入病历${gapSuffix}${coverageSuffix}`.slice(0, 500),
+            summary: `模型提出的 ${filteredCount} 条病历建议均未通过来源校验，未写入病历${unchangedSuffix}${gapSuffix}${coverageSuffix}`.slice(0, 500),
             errorCode: 'AMBIENT_PROPOSALS_REJECTED',
             errorMessage: '模型提出的病历建议均未通过原话、查体专道或生殖史出处校验，未写入病历',
             canRetry: true,
@@ -1585,20 +1618,26 @@ export class AmbientTriggerService {
       }
 
       const appliedFieldSet = new Set(actualAppliedFields)
+      const droppedAtProposeCount = acceptedProposals.filter(item => !appliedFieldSet.has(item.field)).length
       const finalOutcomes: AmbientCandidateOutcome[] = [
         ...candidateOutcomes,
         ...acceptedProposals.map(item => appliedFieldSet.has(item.field)
           ? { field: item.field, status: 'submitted' as const, reason: 'submitted' as const }
           : { field: item.field, status: 'filtered' as const, reason: 'proposal-failed' as const }),
       ]
-      const outcome: AmbientTriggerRunOutcome = filteredCount > 0 ? 'partial-applied' : 'needs-review'
+      const outcome: AmbientTriggerRunOutcome = (filteredCount > 0 || droppedAtProposeCount > 0)
+        ? 'partial-applied'
+        : 'needs-review'
       const appliedLabels = actualAppliedFields.map(fieldLabel).join('、')
       toolCalls.push({
         name: 'clinical_changeset_propose',
         status: 'done',
         summary: `向待签批草稿提出 ${appliedLabels} 更新建议（不覆盖手写内容）`,
       })
-      const partialNote = filteredCount > 0 ? `（另有 ${filteredCount} 条未通过出处校验已过滤）` : ''
+      const partialParts: string[] = []
+      if (filteredCount > 0) partialParts.push(`${filteredCount} 条未通过出处校验已过滤`)
+      if (droppedAtProposeCount > 0) partialParts.push(`${droppedAtProposeCount} 条未写入待签批草稿`)
+      const partialNote = partialParts.length > 0 ? `（另有 ${partialParts.join('，')}）` : ''
       finishRun(run => ({
         ...run,
         status: 'needs-review',

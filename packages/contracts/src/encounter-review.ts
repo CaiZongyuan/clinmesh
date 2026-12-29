@@ -240,6 +240,11 @@ export const ambientTriggerPauseRequestSchema = z.strictObject({
 })
 export type AmbientTriggerPauseRequest = z.infer<typeof ambientTriggerPauseRequestSchema>
 
+export const ambientTriggerRetryRequestSchema = z.strictObject({
+  turnId: z.string().trim().min(1).max(128).optional(),
+})
+export type AmbientTriggerRetryRequest = z.infer<typeof ambientTriggerRetryRequestSchema>
+
 export const ambientTriggerActionResponseSchema = z.strictObject({
   caseId: z.string().min(1).max(128),
   paused: z.boolean(),

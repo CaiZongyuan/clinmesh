@@ -8,6 +8,7 @@ import { AmbientRepository } from './infra/ambient-repository.ts'
 import {
   PREVISIT_SERVICE_MODEL_RESOLVER_PORT,
   assertLiveModuleCredentialsReady,
+  type ActorContext,
   type DeploymentPolicyGuard,
   type ModuleDefinition,
   type PrevisitRuntimeVoiceTarget,
@@ -55,6 +56,26 @@ const VOICE_MODULE_METADATA = {
   consumesPorts: [IDENTITY_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
+function createAmbientReviewReader(ambient: AmbientScribeService) {
+  return {
+    readAmbientScribe: (actor: ActorContext, caseId: string) => {
+      try {
+        return ambient.readForEncounterReview(actor, caseId)
+      } catch (error) {
+        const status = error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+          ? error.status
+          : undefined
+        if (status !== 403 && status !== 404) {
+          console.warn('[voice] readForEncounterReview failed:', error instanceof Error ? error.name : 'UNKNOWN')
+        }
+        return undefined
+      }
+    },
+    onAmbientSegmentSaved: (listener: (payload: { readonly actor: ActorContext; readonly caseId: string }) => void) =>
+      ambient.onSegmentSaved(listener),
+  }
+}
+
 function bindVoicePort(
   voice: VoicePort,
   deploymentPolicy?: DeploymentPolicyGuard,
@@ -72,18 +93,7 @@ function bindVoicePort(
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
       attachVoiceSttWebSocket(server, { identity, voice, patientChannel, deploymentPolicy, ambient, resolvePrevisitVoice })
     ),
-    ...(ambient
-      ? {
-          readAmbientScribe: (actor, caseId) => {
-            try {
-              return ambient.readForEncounterReview(actor, caseId)
-            } catch {
-              return undefined
-            }
-          },
-          onAmbientSegmentSaved: listener => ambient.onSegmentSaved(listener),
-        }
-      : {}),
+    ...(ambient ? createAmbientReviewReader(ambient) : {}),
   }
 }
 
@@ -129,16 +139,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
           proposal = ports.tryResolve(CLINICAL_PROPOSAL_PORT)
           agentRuntime = ports.tryResolve(AGENT_RUNTIME_PORT)
           if (ambient && agentRuntime?.attachAmbientVoiceReader) {
-            agentRuntime.attachAmbientVoiceReader({
-              readAmbientScribe: (actor, caseId) => {
-                try {
-                  return ambient.readForEncounterReview(actor, caseId)
-                } catch {
-                  return undefined
-                }
-              },
-              onAmbientSegmentSaved: listener => ambient.onSegmentSaved(listener),
-            })
+            agentRuntime.attachAmbientVoiceReader(createAmbientReviewReader(ambient))
           }
           const facts = ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
           const cases = ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)

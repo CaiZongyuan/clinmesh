@@ -532,16 +532,20 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       }, 'run-409')
       expect(conflictHint).toContain('[RECOVERY:CONFLICT]')
       expect(guard.beforeCall(convId, 'clinical_changeset_propose', { subjectId: 'c1', expectedRev: 1 }, 'run-409').allowed).toBe(false)
+      // 无关读工具（如 read_vital_trends）不能解锁 409 冲突的变更集写工具
+      guard.afterCall(convId, 'read_vital_trends', {}, { isError: false, text: '{}' }, 'run-409')
+      expect(guard.beforeCall(convId, 'clinical_changeset_propose', { subjectId: 'c1', expectedRev: 1 }, 'run-409').allowed).toBe(false)
       guard.afterCall(convId, 'clinical_changeset_read', { subjectId: 'c1' }, { isError: false, text: '{}' }, 'run-409')
       expect(guard.beforeCall(convId, 'clinical_changeset_propose', { subjectId: 'c1', expectedRev: 1 }, 'run-409').allowed).toBe(true)
 
-      // 5xx 写操作不确定：要求先核查回执/读取
+      // 5xx 写操作不确定：要求先核查回执/读取，无关读工具同样不得解锁
       guard.startMessage(convId, 'run-5xx')
       const uncertainHint = guard.afterCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask' }, {
         isError: true,
         text: JSON.stringify({ status: 503, error: { code: 'UPSTREAM_TIMEOUT' } }),
       }, 'run-5xx')
       expect(uncertainHint).toContain('[RECOVERY:UNCERTAIN_WRITE]')
+      guard.afterCall(convId, 'read_vital_trends', {}, { isError: false, text: '{}' }, 'run-5xx')
       expect(guard.beforeCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask', x: 2 }, 'run-5xx').allowed).toBe(false)
       guard.afterCall(convId, 'command_receipt_get', { operationId: 'agent-action.propose', idempotencyKey: 'k1' }, { isError: false, text: '{}' }, 'run-5xx')
       expect(guard.beforeCall(convId, 'agent_action_propose', { operationId: 'encounter.consultation.ask' }, 'run-5xx').allowed).toBe(true)
@@ -1132,6 +1136,11 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       const missingQueries = results.find(r => r.name === 'macro_search_clinical_catalog' && r.isError)!
       expect(missingQueries.text).toContain('missing-queries')
 
+      const shortDx = results.find(r => r.name === 'macro_search_clinical_catalog' && !r.isError && r.text.includes('hospital-catalog-only'))
+      if (shortDx) {
+        expect(JSON.parse(shortDx.text)).toMatchObject({ scope: 'hospital-catalog-only', truncated: true })
+      }
+
       const pathServices = results.find(r => r.name === 'doctor_case_pathology_services_list')!
       expect(pathServices.isError).toBe(false)
       expect(Array.isArray(JSON.parse(pathServices.text).items)).toBe(true)
@@ -1253,6 +1262,65 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       }
       const revRead = seenTools.find(t => t.name === 'doctor_case_encounter_review_read')!
       expect(revRead.isError).toBe(false)
+    })
+
+    it('B1/C1 pre-dispatch 拦截 list-remove 带 value 与缺少 investigationKind，且短诊断关键词显式标注 hospital-catalog-only 与 truncated: true', async () => {
+      let dispatchCount = 0
+      const bundle = createProductionHisToolsBundle({
+        getDispatcher: () => ({
+          dispatch: async (req) => {
+            dispatchCount += 1
+            if (req.url.includes('/catalogs/clinical')) {
+              return new Response(JSON.stringify({ diagnoses: [{ id: 'd1', code: 'I20', nameZh: '心绞痛' }], laboratory: [], medications: [] }), { status: 200 })
+            }
+            return new Response(JSON.stringify({}), { status: 200 })
+          },
+        }),
+        getSessionScope: () => ({
+          workspaceId: 'ws-1', epoch: 'ep-1', roleCode: 'outpatient-doctor' as const,
+          caseId: 'case-a', encounterId: 'enc-a', patientId: 'pat-a', origin: ORIGIN,
+        }),
+        getDelegatedSessionContext: () => ({
+          actorId: 'actor-clinician-assistant', delegatedSessionId: 'del-1', delegatingActorId: 'doc-1',
+          epoch: 'ep-1', scenarioRunId: 'run-1', practitionerId: 'prac-1',
+          practitionerRoleId: 'practitioner-role-outpatient-doctor', organizationId: 'org-1',
+          locationId: 'loc-1', workspaceId: 'ws-1', roleCode: 'outpatient-doctor' as const,
+          origin: ORIGIN, caseId: 'case-a', encounterId: 'enc-a', patientId: 'pat-a',
+        }),
+        onMutationCommitted: async () => undefined,
+      })
+
+      await expect(bundle.executeHisOperation(1, 'clinical-changeset.propose', {
+        subjectKind: 'outpatient',
+        subjectId: 'case-a',
+        expectedRev: 0,
+        turnId: 't-rm',
+        proposals: [{
+          groupKind: 'diagnosis-set',
+          entries: [{ fieldPath: 'diagnosis.items[r1]', operation: 'list-remove', rowId: 'r1', value: 'bad' }],
+        }],
+      })).rejects.toThrow(/list-remove/)
+
+      await expect(bundle.executeHisOperation(1, 'clinical-changeset.propose', {
+        subjectKind: 'outpatient',
+        subjectId: 'case-a',
+        expectedRev: 0,
+        turnId: 't-inv',
+        proposals: [{
+          groupKind: 'investigation-batch',
+          entries: [{ fieldPath: 'investigation.items', operation: 'list-add', value: { rowId: 'r1', catalogItemId: 'lab-1', indicationCode: 'ind-1' } }],
+        }],
+      })).rejects.toThrow(/investigationKind/)
+      expect(dispatchCount).toBe(0)
+
+      const macro = bundle.macroTools.find(t => t.name === 'macro_search_clinical_catalog')!
+      const shortOut = await macro.execute({ kind: 'diagnosis', queries: ['胸痛'] }, buildToolCallApi(), undefined as never)
+      const parsed = JSON.parse(firstOutputText(shortOut)) as { results: Record<string, Record<string, unknown>> }
+      expect(parsed.results['胸痛']).toMatchObject({
+        scope: 'hospital-catalog-only',
+        truncated: true,
+        status: 'zero-match',
+      })
     })
   })
 })

@@ -214,31 +214,26 @@ export async function runStructuredTurn(harness: Harness, providers: ClinMeshPro
     providers.associateSubmission(providerSessionId, token, submission.id)
     providers.selectBindingForSubmissions(providerSessionId, [submission.id])
     signal.addEventListener('abort', abort, { once: true })
+    const rethrowInvocationOrAbort = (): void => {
+      if (hasInvocationError) throw invocationError
+      if (signal.aborted) {
+        const abortReason = classifyAbortReason(signal.reason) ?? 'cancelled'
+        throw new ChatCompletionsError(
+          'AI_TIMEOUT',
+          abortReason === 'timeout' ? 'The AI provider request timed out' : 'The AI provider request was cancelled',
+          { cancelled: abortReason !== 'timeout', abortReason, cause: signal.reason },
+        )
+      }
+    }
     let settled
     try {
       settled = await submission.wait(withAbortSignal(signal, ctx))
     } catch (waitError) {
-      if (hasInvocationError) throw invocationError
-      if (signal.aborted) {
-        const abortReason = classifyAbortReason(signal.reason) ?? 'cancelled'
-        throw new ChatCompletionsError(
-          'AI_TIMEOUT',
-          abortReason === 'timeout' ? 'The AI provider request timed out' : 'The AI provider request was cancelled',
-          { cancelled: abortReason !== 'timeout', abortReason, cause: signal.reason },
-        )
-      }
+      rethrowInvocationOrAbort()
       throw waitError
     }
     if (settled.status !== 'done') {
-      if (hasInvocationError) throw invocationError
-      if (signal.aborted) {
-        const abortReason = classifyAbortReason(signal.reason) ?? 'cancelled'
-        throw new ChatCompletionsError(
-          'AI_TIMEOUT',
-          abortReason === 'timeout' ? 'The AI provider request timed out' : 'The AI provider request was cancelled',
-          { cancelled: abortReason !== 'timeout', abortReason, cause: signal.reason },
-        )
-      }
+      rethrowInvocationOrAbort()
       const interrupted = new Error('结构化任务工具执行中断')
       ;(interrupted as Error & { code: string }).code = 'STRUCTURED_TURN_INTERRUPTED'
       throw interrupted

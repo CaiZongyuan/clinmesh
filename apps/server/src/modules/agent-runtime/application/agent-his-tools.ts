@@ -261,6 +261,29 @@ const proposalToolEntrySchema = z.object({
   }).strict()).max(32).optional(),
 }).strict()
 
+const httpErrorEnvelopeSchema = z.object({
+  status: z.number().optional(),
+  code: z.string().optional(),
+  error: z.union([
+    z.string(),
+    z.object({
+      code: z.string().optional(),
+      message: z.string().optional(),
+      clinicalQuality: z.unknown().optional(),
+      conflict: z.unknown().optional(),
+    }).passthrough(),
+  ]).optional(),
+}).passthrough()
+
+const uiBridgeDetailsSchema = z.union([
+  z.record(z.string(), z.unknown()),
+  z.array(z.unknown()),
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+])
+
 const proposalToolInput = proposeClinicalChangesetInputSchema.extend({
   subjectKind: proposeClinicalChangesetInputSchema.shape.subjectKind.describe(
     '主体类别：门诊病例用 "outpatient"，住院单用 "inpatient"；禁止探测其他主体类别。',
@@ -282,7 +305,51 @@ const proposalToolInput = proposeClinicalChangesetInputSchema.extend({
   }).strict()).min(1).max(16).describe(
     '示例：[{ "groupKind": "clinical-note", "entries": [{ "fieldPath": "clinicalNote.chiefComplaint", "operation": "set", "value": "阵发性胸闷 2 天" }] }]；pathology 须用目录返回的 sourceProcedures[].sourceReference 作为 sourceProcedureReference。',
   ),
-}).strict()
+}).strict().superRefine((data, ctx) => {
+  for (const [groupIndex, group] of data.proposals.entries()) {
+    if (group.groupKind === 'investigation-batch' && !group.investigationKind) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['proposals', groupIndex, 'investigationKind'],
+        message: 'groupKind 为 investigation-batch 时必须提供 investigationKind（laboratory | examination | imaging | pathology）',
+      })
+    }
+    if (group.groupKind === 'inpatient-order' && !group.orderAction) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['proposals', groupIndex, 'orderAction'],
+        message: 'groupKind 为 inpatient-order 时必须提供 orderAction（issue | request-stop | investigation-issue）',
+      })
+    }
+    for (const [entryIndex, entry] of group.entries.entries()) {
+      if (entry.operation === 'list-remove' && entry.value !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['proposals', groupIndex, 'entries', entryIndex, 'value'],
+          message: 'operation 为 list-remove 时必须省略 value',
+        })
+        continue
+      }
+      if (group.groupKind === 'investigation-batch' && group.investigationKind && entry.operation === 'list-add') {
+        const schema = group.investigationKind === 'laboratory'
+          ? laboratoryBatchItemSchema
+          : group.investigationKind === 'pathology'
+            ? pathologyBatchItemSchema
+            : serviceIndicationBatchItemSchema
+        const checked = schema.safeParse(entry.value)
+        if (!checked.success) {
+          for (const issue of checked.error.issues.slice(0, 6)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['proposals', groupIndex, 'entries', entryIndex, 'value', ...issue.path],
+              message: `${group.investigationKind} list-add 值不符合 schema：${issue.message}`,
+            })
+          }
+        }
+      }
+    }
+  }
+})
 
 function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(zodSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
@@ -1008,6 +1075,21 @@ function isReadOrReceiptTool(toolName: string): boolean {
   return op !== undefined && op.risk === 'read'
 }
 
+function doesReadToolSatisfyWriteTool(readToolName: string, writeToolName: string): boolean {
+  if (readToolName === 'command_receipt_get') return true
+  if (writeToolName === 'clinical_changeset_propose') {
+    return readToolName === 'clinical_changeset_read' || readToolName === 'macro_outpatient_write_preflight'
+  }
+  if (writeToolName === 'agent_action_propose') {
+    return readToolName === 'agent_action_list'
+      || readToolName === 'doctor_case_get'
+      || readToolName === 'macro_outpatient_write_preflight'
+  }
+  if (readToolName === 'doctor_case_get' || readToolName === 'macro_outpatient_write_preflight') return true
+  const writePrefix = writeToolName.split('_').slice(0, 2).join('_')
+  return writePrefix.length > 0 && readToolName.startsWith(`${writePrefix}_`)
+}
+
 export function classifyToolError(
   toolName: string,
   errorText: string,
@@ -1016,15 +1098,13 @@ export function classifyToolError(
   let code = diagnosticCode?.trim() || ''
   let status: number | undefined
   try {
-    const parsed = JSON.parse(errorText) as {
-      status?: unknown
-      code?: unknown
-      error?: { code?: unknown } | string
-    }
-    if (typeof parsed.status === 'number') status = parsed.status
-    if (!code && typeof parsed.code === 'string') code = parsed.code
-    if (!code && parsed.error && typeof parsed.error === 'object' && typeof parsed.error.code === 'string') {
-      code = parsed.error.code
+    const parsed = httpErrorEnvelopeSchema.safeParse(JSON.parse(errorText))
+    if (parsed.success) {
+      if (parsed.data.status !== undefined) status = parsed.data.status
+      if (!code && parsed.data.code) code = parsed.data.code
+      if (!code && parsed.data.error && typeof parsed.data.error === 'object' && parsed.data.error.code) {
+        code = parsed.data.error.code
+      }
     }
   } catch {
     // plain text fallback
@@ -1226,10 +1306,18 @@ export class ClinicianToolLoopGuard {
         if (key.startsWith(`${toolName}:`)) st.errorCountsByToolAndCode.delete(key)
       }
       if (isReadOrReceiptTool(toolName)) {
-        for (const key of st.awaitingReadBeforeRetry.keys()) st.lastArgsHashByTool.delete(key)
-        for (const key of st.awaitingReceiptCheck.keys()) st.lastArgsHashByTool.delete(key)
-        st.awaitingReadBeforeRetry.clear()
-        st.awaitingReceiptCheck.clear()
+        for (const key of st.awaitingReadBeforeRetry.keys()) {
+          if (doesReadToolSatisfyWriteTool(toolName, key)) {
+            st.awaitingReadBeforeRetry.delete(key)
+            st.lastArgsHashByTool.delete(key)
+          }
+        }
+        for (const key of st.awaitingReceiptCheck.keys()) {
+          if (doesReadToolSatisfyWriteTool(toolName, key)) {
+            st.awaitingReceiptCheck.delete(key)
+            st.lastArgsHashByTool.delete(key)
+          }
+        }
       }
       return null
     }
@@ -1440,9 +1528,9 @@ function delegatedSessionToScopeAuth(session: DelegatedHisSessionContext): Assis
 
 function formatHttpError(status: number, bodyText: string): string {
   try {
-    const parsed = JSON.parse(bodyText) as { error?: { code?: string; message?: string; clinicalQuality?: unknown; conflict?: unknown } }
-    if (parsed.error) {
-      return JSON.stringify({ status, error: parsed.error })
+    const parsed = httpErrorEnvelopeSchema.safeParse(JSON.parse(bodyText))
+    if (parsed.success && parsed.data.error) {
+      return JSON.stringify({ status, error: parsed.data.error })
     }
   } catch {
     // plain text fallback
@@ -1756,7 +1844,8 @@ export function createProductionHisToolsBundle(
         throw new Error(formatAuthContextExpiredError())
       }
       const scopeAuth = delegatedSessionToScopeAuth(delegatedSession)
-      const parsedRawInput = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
+      const validationSchema = op.id === 'clinical-changeset.propose' ? proposalToolInput : op.input
+      const parsedRawInput = validationSchema.parse(rawArgs ?? {}) as Record<string, unknown>
       let input: Record<string, unknown>
       try {
         const normalizedInput = normalizeAndAssertBoundPatientScope(options.scopeResolver, scopeAuth, operationId, parsedRawInput)
@@ -2343,7 +2432,9 @@ export function createProductionHisToolsBundle(
                   effectiveQuery: trimmedKw,
                   items: matched as Array<Record<string, unknown>>,
                   total: matched.length,
-                  truncated: false,
+                  truncated: true,
+                  scope: 'hospital-catalog-only' as const,
+                  note: '参考诊断库检索要求至少 3 个字符，短关键词仅检索院内常用诊断目录；如需全量国标诊断请补充至 3 字以上关键词',
                   unavailableCount: 0,
                   status: matched.length === 0 ? 'zero-match' : 'matched',
                 }
@@ -2373,6 +2464,8 @@ export function createProductionHisToolsBundle(
                 const { effectiveQuery, items, total, truncated, unavailableCount, status } = res.value
                 results[kw] = {
                   status,
+                  ...('scope' in res.value && res.value.scope ? { scope: res.value.scope } : {}),
+                  ...('note' in res.value && res.value.note ? { note: res.value.note } : {}),
                   effectiveQuery,
                   total,
                   truncated,
@@ -2524,7 +2617,8 @@ export function createProductionHisToolsBundle(
         let details: unknown
         if (signalState.value.resultJson) {
           try {
-            details = JSON.parse(signalState.value.resultJson) as unknown
+            const parsedDetails = uiBridgeDetailsSchema.safeParse(JSON.parse(signalState.value.resultJson))
+            details = parsedDetails.success ? parsedDetails.data : signalState.value.resultJson
           } catch {
             details = signalState.value.resultJson
           }

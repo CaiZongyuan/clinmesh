@@ -342,7 +342,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
 
   async completeJson(input: JsonChatCompletionInput): Promise<JsonChatCompletionResult> {
     const startedAtMs = Date.now()
-    const maxAttempts = input.maxAttempts ?? 3
+    const maxAttempts = input.maxAttempts ?? 2
     let lastUsage: ModelTokenUsage = unknownModelTokenUsage
     let lastFinishReason: string | null = null
     let lastValidationFeedback: string | undefined
@@ -617,8 +617,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         if (response.status === 400 && (meta.sentSuppressionReasoning || meta.sentMaxCompletionTokens)) {
           if (meta.sentSuppressionReasoning) rememberBounded(this.#rejectedReasoningModels, input.model)
           if (meta.sentMaxCompletionTokens) rememberBounded(this.#rejectedMaxCompletionTokensModels, input.model)
-          invokeChatCompletionRequestControl(input.onSchemaRejected)
-          attempts -= 1
+          attempts = Math.max(0, attempts - 1)
           console.warn(`[ai-chat-completions] model ${input.model} rejected optional budget params with HTTP 400; retrying with compatible params`)
           meta = buildCommonBody()
           response = await request({ ...meta.body, response_format: responseFormat }, meta)
@@ -627,7 +626,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           rememberBounded(this.#rejectedSchemas, schemaKey)
           // Capability rejection (HTTP 400 before inference) does not consume a structured-output attempt.
           invokeChatCompletionRequestControl(input.onSchemaRejected)
-          attempts -= 1
+          attempts = Math.max(0, attempts - 1)
           console.warn(`[ai-chat-completions] model ${input.model} rejected the JSON-schema request with HTTP 400 (schema ${input.schemaName}); skipping only this schema`)
         } else {
           parsed = await parseResponse(response)

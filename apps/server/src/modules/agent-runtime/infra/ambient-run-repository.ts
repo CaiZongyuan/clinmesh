@@ -243,8 +243,12 @@ export class AmbientRunRepository {
     const runs: AmbientTriggerRun[] = []
     for (const json of rows) {
       if (typeof json !== 'string') continue
-      const parsed = ambientTriggerRunSchema.safeParse(JSON.parse(json))
-      if (parsed.success) runs.push(parsed.data)
+      try {
+        const parsed = ambientTriggerRunSchema.safeParse(JSON.parse(json))
+        if (parsed.success) runs.push(parsed.data)
+      } catch {
+        console.warn('[ambient-trigger] skipping corrupt persisted run_json row')
+      }
     }
     return runs
   }

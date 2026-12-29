@@ -1017,9 +1017,9 @@ export interface AmbientRunStatusEvent {
 
 export interface AmbientTriggerPort {
   readEncounterReview(actor: ActorContext, caseId: string): Promise<EncounterReviewResponse>
-  retry(actor: ActorContext, caseId: string): AmbientTriggerActionResponse
+  retry(actor: ActorContext, caseId: string, options?: { readonly turnId?: string }): AmbientTriggerActionResponse
   setPaused(actor: ActorContext, caseId: string, paused: boolean): AmbientTriggerActionResponse
-  schedule(actor: ActorContext, caseId: string, triggerKind: AmbientTriggerKind, options?: { readonly force?: boolean }): AmbientTriggerRun | undefined
+  schedule(actor: ActorContext, caseId: string, triggerKind: AmbientTriggerKind, options?: { readonly force?: boolean; readonly turnId?: string }): AmbientTriggerRun | undefined
   onRunUpdated?(listener: (event: AmbientRunStatusEvent) => void): () => void
   attachAmbientVoiceReader?(reader: AmbientVoiceReaderPort | undefined): void
   waitForIdle(scope: { workspaceId: string; epoch: string }, caseId: string): Promise<void>

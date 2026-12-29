@@ -682,6 +682,7 @@ export function createAgentRuntimeModule(
             return collectConsultationFacts(this, commands, resolver, facts, actor, caseId, detail, signal, {
               turnStates: ambientRuns,
               isManualRetry: collectOptions?.isManualRetry,
+              targetTurnId: collectOptions?.targetTurnId,
               nowIso: collectOptions?.nowIso,
             })
           }

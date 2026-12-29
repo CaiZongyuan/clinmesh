@@ -664,4 +664,39 @@ describe('OpenAI-compatible Chat Completions client', () => {
     expect(superseded).toMatchObject({ code: 'AI_TIMEOUT', cancelled: true, abortReason: 'superseded' })
     expect(events).toEqual(['timeout', 'superseded'])
   })
+
+  it('counts sequential budget-param HTTP 400 and json_schema HTTP 400 without firing onSchemaRejected twice or looping past maxAttempts', async () => {
+    let fetchCalls = 0
+    let schemaRejectedCalls = 0
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret,
+      baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => {
+        fetchCalls += 1
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        if (body.reasoning_effort !== undefined || body.max_completion_tokens !== undefined) {
+          return new Response(JSON.stringify({ error: { message: 'unsupported optional param' } }), { status: 400 })
+        }
+        if (body.response_format !== undefined) {
+          return new Response(JSON.stringify({ error: { message: 'unsupported json_schema' } }), { status: 400 })
+        }
+        return Response.json({
+          choices: [{ message: { tool_calls: [{ type: 'function', function: { name: 'patient_brief', arguments: '{"chiefComplaint":"头晕"}' } }] } }],
+        })
+      },
+      timeoutMs: 1000,
+    })
+
+    const res = await client.completeJson({
+      ...completionInput,
+      model: 'gpt-5.6-luna',
+      maxAttempts: 1,
+      maxOutputTokens: 256,
+      reasoningEffort: 'none',
+      onSchemaRejected: () => { schemaRejectedCalls += 1 },
+    })
+    expect(JSON.parse(res.content)).toEqual({ chiefComplaint: '头晕' })
+    expect(schemaRejectedCalls).toBe(1)
+    expect(fetchCalls).toBe(3)
+  })
 })
