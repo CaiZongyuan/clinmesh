@@ -18,6 +18,7 @@ import {
   type ClinicalResearchSpaceProps,
   type ImagingViewerSlotProps,
   type MedicalSpatialClinicalViewerProps,
+  type MedicalSpatialSettingsProps,
   type MedicalSpatialWorkbenchProps,
   type OpenArtifactCardProps,
   type OpenArtifactFrameProps,
@@ -36,6 +37,7 @@ export {
   type ImagingViewerSlotProps,
   type ImagingViewerSource,
   type MedicalSpatialClinicalViewerProps,
+  type MedicalSpatialSettingsProps,
   type MedicalSpatialWorkbenchProps,
   type OpenArtifactCardProps,
   type OpenArtifactCardTarget,
@@ -181,6 +183,8 @@ const LazyCollaborationCanvasFrame = createPluginLazyComponent('collaboration-ca
 const LazyCollaborationCanvasPersonalTab = createPluginLazyComponent('collaboration-canvas', mod => mod.PersonalAgentCanvasTab)
 const LazyMedicalSpatialWorkbench = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialWorkbench)
 const LazyMedicalSpatialClinicalViewer = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialClinicalViewer)
+const LazyMedicalSpatialEngineSettings = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialEngineSettings ?? (() => null))
+const LazyMedicalSpatialViewerPreferencesSettings = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialViewerPreferencesSettings ?? (() => null))
 
 function PluginDisabledNotice({
   locale,
@@ -290,6 +294,26 @@ export function MedicalSpatialClinicalViewerSlot(props: MedicalSpatialClinicalVi
       )}
     >
       <LazyMedicalSpatialClinicalViewer {...props} />
+    </Suspense>
+  )
+}
+
+export function MedicalSpatialEngineSettingsSlot(props: MedicalSpatialSettingsProps): React.JSX.Element | null {
+  const registry = usePluginRegistry()
+  if (!registry.isEnabled('medical-spatial')) return null
+  return (
+    <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+      <LazyMedicalSpatialEngineSettings {...props} />
+    </Suspense>
+  )
+}
+
+export function MedicalSpatialViewerPreferencesSettingsSlot(props: MedicalSpatialSettingsProps): React.JSX.Element | null {
+  const registry = usePluginRegistry()
+  if (!registry.isEnabled('medical-spatial')) return null
+  return (
+    <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+      <LazyMedicalSpatialViewerPreferencesSettings {...props} />
     </Suspense>
   )
 }

@@ -25,6 +25,14 @@ import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 import { SegmentationPanel } from './workbench/segmentation-panel.tsx'
 import { GeometryPanel } from './workbench/geometry-panel.tsx'
+import {
+  MedicalSpatialEngineSettings,
+  MedicalSpatialViewerPreferencesSettings,
+} from './settings/medical-spatial-settings.tsx'
+import {
+  getMedicalSpatialViewerPreferences,
+  resetMedicalSpatialViewerPreferences,
+} from './core/viewer-preferences.ts'
 
 function makeSessionContext(overrides: Partial<SessionContext['actor']> = {}): SessionContext {
   return {
@@ -849,5 +857,85 @@ describe('Medical Spatial native web plugin (M1)', () => {
     fireEvent.click(screen.getByTestId('ms-compute-volume-btn'))
     expect(onReconstruct).toHaveBeenCalledWith('nodule-1', 10)
     expect(onComputeVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('persists 3D viewer preferences and manages local AI model config in ClinMesh Settings (M5)', async () => {
+    resetMedicalSpatialViewerPreferences()
+    render(<MedicalSpatialViewerPreferencesSettings locale="zh-CN" />)
+    expect(screen.getByTestId('ms-pref-layout-toggle')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('ms-pref-contour-switch'))
+    expect(getMedicalSpatialViewerPreferences().contourOnly).toBe(true)
+    resetMedicalSpatialViewerPreferences()
+    cleanup()
+
+    let configureCalled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/medical-spatial/v1/status')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          state: 'ready',
+          available: true,
+          clinicalBridgeAvailable: true,
+          pythonWorkerAvailable: true,
+          pythonWorkerStatus: 'ready',
+          degradedReasonCode: null,
+          degradedMessage: null,
+          writeAllowed: true,
+          exportAllowed: true,
+          assistantEnabled: false,
+          activeLeaseCount: 1,
+          allowedEmbedOrigins: [],
+          workspaceIsolation: 'zone-2-medical-spatial',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/sessions')) {
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: 'lease-settings-ai', readOnly: false })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/v1/operations/ai.listModels')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            config: { defaultModelId: 'lung_nodules', backend: 'heuristic-smoke', device: 'cpu', autoReconstruct3d: false, gpuConcurrencyLimit: 1 },
+            runtime: { torchInstalled: false, totalsegmentatorInstalled: false, cudaAvailable: false, gpuName: null, installAiHint: '' },
+            backends: [{ id: 'heuristic-smoke', label: 'Heuristic Smoke', available: true }],
+            models: [{ id: 'lung_nodules', displayName: '肺结节分割', organLabel: '肺', modality: 'CT', category: 'thorax', enabled: true, isDefault: true, weightsReady: true, runtimeReady: true, description: '' }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/ai.configureModels')) {
+        configureCalled = true
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            config: { defaultModelId: 'lung_nodules', backend: 'heuristic-smoke', device: 'cpu', autoReconstruct3d: true, gpuConcurrencyLimit: 1 },
+            runtime: { torchInstalled: false, totalsegmentatorInstalled: false, cudaAvailable: false, gpuName: null, installAiHint: '' },
+            backends: [{ id: 'heuristic-smoke', label: 'Heuristic Smoke', available: true }],
+            models: [{ id: 'lung_nodules', displayName: '肺结节分割', organLabel: '肺', modality: 'CT', category: 'thorax', enabled: true, isDefault: true, weightsReady: true, runtimeReady: true, description: '' }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ leaseId: 'lease-settings-ai', released: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const view = renderWithQuery(<MedicalSpatialEngineSettings locale="zh-CN" />)
+    await waitFor(() => {
+      expect((screen.getByTestId('ms-settings-load-ai-btn') as HTMLButtonElement).disabled).toBe(false)
+    })
+    fireEvent.click(screen.getByTestId('ms-settings-load-ai-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('ms-settings-ai-config-panel')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByTestId('ms-settings-save-ai-btn'))
+    await waitFor(() => {
+      expect(configureCalled).toBe(true)
+    })
+    view.unmount()
   })
 })

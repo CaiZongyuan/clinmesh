@@ -152,9 +152,15 @@ export interface MedicalSpatialClinicalViewerProps {
   readonly onStatusChange?: (status: 'loading' | 'ready' | 'degraded' | 'failed') => void
 }
 
+export interface MedicalSpatialSettingsProps {
+  readonly locale: WorkspaceLocale
+}
+
 export interface MedicalSpatialPluginModule {
   readonly MedicalSpatialWorkbench: ComponentType<MedicalSpatialWorkbenchProps>
   readonly MedicalSpatialClinicalViewer: ComponentType<MedicalSpatialClinicalViewerProps>
+  readonly MedicalSpatialEngineSettings?: ComponentType<MedicalSpatialSettingsProps> | undefined
+  readonly MedicalSpatialViewerPreferencesSettings?: ComponentType<MedicalSpatialSettingsProps> | undefined
   readonly probeClinicalBridgeAvailable: (signal?: AbortSignal) => Promise<boolean>
 }
 

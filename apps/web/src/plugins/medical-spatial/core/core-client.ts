@@ -257,6 +257,48 @@ export interface CoreSpatialVolumeResult {
   }>
 }
 
+export interface CoreAiModelEntry {
+  readonly id: string
+  readonly displayName: string
+  readonly organLabel: string
+  readonly modality: string
+  readonly category: string
+  readonly enabled: boolean
+  readonly isDefault: boolean
+  readonly weightsReady: boolean
+  readonly runtimeReady: boolean
+  readonly description: string
+}
+
+export interface CoreAiModelsState {
+  readonly config: {
+    readonly defaultModelId: string
+    readonly backend: 'totalsegmentator' | 'heuristic-smoke' | 'http' | 'external-cli' | 'interactive-prompt'
+    readonly device: 'auto' | 'gpu' | 'cpu'
+    readonly autoReconstruct3d: boolean
+    readonly gpuConcurrencyLimit: number
+  }
+  readonly runtime: {
+    readonly torchInstalled: boolean
+    readonly totalsegmentatorInstalled: boolean
+    readonly cudaAvailable: boolean
+    readonly gpuName: string | null
+    readonly installAiHint: string
+  }
+  readonly backends: ReadonlyArray<{ readonly id: string; readonly label: string; readonly available: boolean }>
+  readonly models: readonly CoreAiModelEntry[]
+}
+
+export interface CoreAiRunSegmentationResult {
+  readonly segmentation: ArtifactRef | null
+  readonly modelId: string
+  readonly displayName: string
+  readonly deviceUsed: string
+  readonly segmentCount: number
+  readonly nonEmptySegmentCount: number
+  readonly durationMs: number
+}
+
 export interface CoreReadMaskOutput {
   readonly empty: boolean
   readonly encoding: 'u8-base64' | 'bitpack-base64'
@@ -289,6 +331,67 @@ export function extractArtifactRefFromUnknown(raw: unknown): ArtifactRef | null 
     return { id: rec.id, revision: rec.revision }
   }
   return null
+}
+
+function parseAiModelsState(data: Record<string, unknown>): CoreAiModelsState {
+  const cfg = asRecord(data.config) ?? {}
+  const rt = asRecord(data.runtime) ?? {}
+  const rawBackends = Array.isArray(data.backends) ? data.backends : []
+  const rawModels = Array.isArray(data.models) ? data.models : []
+  const backendVal = cfg.backend
+  const backend = backendVal === 'totalsegmentator' || backendVal === 'heuristic-smoke' || backendVal === 'http' || backendVal === 'external-cli' || backendVal === 'interactive-prompt'
+    ? backendVal
+    : 'totalsegmentator'
+  const deviceVal = cfg.device
+  const device = deviceVal === 'gpu' || deviceVal === 'cpu' ? deviceVal : 'auto'
+
+  const backends: Array<{ readonly id: string; readonly label: string; readonly available: boolean }> = []
+  for (const item of rawBackends) {
+    const rec = asRecord(item)
+    if (!rec || typeof rec.id !== 'string') continue
+    backends.push({
+      id: rec.id,
+      label: typeof rec.label === 'string' ? rec.label : rec.id,
+      available: Boolean(rec.available),
+    })
+  }
+
+  const models: CoreAiModelEntry[] = []
+  for (const item of rawModels) {
+    const rec = asRecord(item)
+    if (!rec || typeof rec.id !== 'string') continue
+    models.push({
+      id: rec.id,
+      displayName: typeof rec.displayName === 'string' ? rec.displayName : (typeof rec.label === 'string' ? rec.label : rec.id),
+      organLabel: typeof rec.organLabel === 'string' ? rec.organLabel : '',
+      modality: typeof rec.modality === 'string' ? rec.modality : 'CT',
+      category: typeof rec.category === 'string' ? rec.category : 'general',
+      enabled: rec.enabled !== false,
+      isDefault: Boolean(rec.isDefault),
+      weightsReady: Boolean(rec.weightsReady),
+      runtimeReady: Boolean(rec.runtimeReady),
+      description: typeof rec.description === 'string' ? rec.description : '',
+    })
+  }
+
+  return {
+    config: {
+      defaultModelId: typeof cfg.defaultModelId === 'string' ? cfg.defaultModelId : (models[0]?.id ?? ''),
+      backend,
+      device,
+      autoReconstruct3d: Boolean(cfg.autoReconstruct3d),
+      gpuConcurrencyLimit: typeof cfg.gpuConcurrencyLimit === 'number' ? cfg.gpuConcurrencyLimit : 1,
+    },
+    runtime: {
+      torchInstalled: Boolean(rt.torchInstalled),
+      totalsegmentatorInstalled: Boolean(rt.totalsegmentatorInstalled),
+      cudaAvailable: Boolean(rt.cudaAvailable),
+      gpuName: typeof rt.gpuName === 'string' ? rt.gpuName : null,
+      installAiHint: typeof rt.installAiHint === 'string' ? rt.installAiHint : '',
+    },
+    backends,
+    models,
+  }
 }
 
 export class MedicalSpatialCoreClient {
@@ -1220,6 +1323,73 @@ export class MedicalSpatialCoreClient {
     return {
       measurement: extractArtifactRefFromUnknown(data.measurement),
       segments,
+    }
+  }
+
+  async listAiModels(signal?: AbortSignal): Promise<CoreAiModelsState> {
+    const env = await this.execOp('ai.listModels', {
+      input: { includeDisabled: true },
+      signal,
+    })
+    return parseAiModelsState(asRecord(env.data) ?? {})
+  }
+
+  async configureAiModels(patch: {
+    readonly defaultModelId?: string | undefined
+    readonly backend?: 'totalsegmentator' | 'heuristic-smoke' | 'http' | 'external-cli' | 'interactive-prompt' | undefined
+    readonly device?: 'auto' | 'gpu' | 'cpu' | undefined
+    readonly autoReconstruct3d?: boolean | undefined
+  }): Promise<CoreAiModelsState> {
+    const env = await this.execOp('ai.configureModels', {
+      idempotencyKey: `clinmesh-ai-cfg-${Date.now()}`,
+      input: {
+        ...(patch.defaultModelId ? { defaultModelId: patch.defaultModelId } : {}),
+        ...(patch.backend ? { backend: patch.backend } : {}),
+        ...(patch.device ? { device: patch.device } : {}),
+        ...(patch.autoReconstruct3d !== undefined ? { autoReconstruct3d: patch.autoReconstruct3d } : {}),
+      },
+    })
+    return parseAiModelsState(asRecord(env.data) ?? {})
+  }
+
+  async runAiSegmentation(options: {
+    readonly projectId: string
+    readonly volume: ArtifactRef
+    readonly modelId: string
+    readonly backend?: string | undefined
+    readonly device?: 'auto' | 'gpu' | 'cpu' | undefined
+    readonly autoReconstruct3d?: boolean | undefined
+    readonly name?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+  }): Promise<CoreAiRunSegmentationResult> {
+    const data = await this.runOpAndWait('ai.runSegmentation', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-ai-seg-${options.volume.id}-${options.modelId}-${Date.now()}`,
+      input: {
+        volume: options.volume,
+        modelId: options.modelId,
+        ...(options.backend ? { backend: options.backend } : {}),
+        ...(options.device ? { device: options.device } : {}),
+        fallbackToCpu: true,
+        resultMode: 'derived-segmentation-set',
+        autoReconstruct3d: options.autoReconstruct3d === true,
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+      },
+      signal: options.signal,
+      timeoutMs: 300_000,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
+    })
+    return {
+      segmentation: extractArtifactRefFromUnknown(data.segmentation),
+      modelId: typeof data.modelId === 'string' ? data.modelId : options.modelId,
+      displayName: typeof data.displayName === 'string' ? data.displayName : options.modelId,
+      deviceUsed: typeof data.deviceUsed === 'string' ? data.deviceUsed : 'cpu',
+      segmentCount: typeof data.segmentCount === 'number' ? data.segmentCount : 0,
+      nonEmptySegmentCount: typeof data.nonEmptySegmentCount === 'number' ? data.nonEmptySegmentCount : 0,
+      durationMs: typeof data.durationMs === 'number' ? data.durationMs : 0,
     }
   }
 

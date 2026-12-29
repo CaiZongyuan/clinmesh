@@ -60,6 +60,7 @@ import {
 } from '../core/msbg-surface.ts'
 import { SequentialMutationQueue } from '../core/stroke-queue.ts'
 import { NativeVolumeStore } from '../core/volume-store.ts'
+import { AiSegmentationDialog } from './ai-segmentation-dialog.tsx'
 import { GeometryPanel, type SurfaceQueueEntry } from './geometry-panel.tsx'
 import { ImportImagingDialog } from './import-dialog.tsx'
 import { CreateProjectDialog, ImportProjectArchiveDialog } from './project-dialogs.tsx'
@@ -107,6 +108,7 @@ export function ResearchWorkbench({
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [importArchiveOpen, setImportArchiveOpen] = useState(false)
+  const [aiDialogOpen, setAiDialogOpen] = useState(false)
   const [exportingProjectId, setExportingProjectId] = useState<string | null>(null)
   const [actionBanner, setActionBanner] = useState<{ readonly kind: 'info' | 'error'; readonly message: string } | null>(null)
 
@@ -1127,6 +1129,7 @@ export function ResearchWorkbench({
                         onChangeSegmentOpacity={(segId, op) => setSegmentOpacity(prev => ({ ...prev, [segId]: op }))}
                         onCompactCheckpoint={handleCompactCheckpoint}
                         onCreateBlankSegmentation={label => void handleCreateBlankSegmentation(label)}
+                        onOpenAiSheet={readOnly ? undefined : () => setAiDialogOpen(true)}
                         onOpenDraft={() => void handleOpenDraft()}
                         onRedo={handleRedo}
                         onRenameSegment={handleRenameSegment}
@@ -1478,6 +1481,22 @@ export function ResearchWorkbench({
           open={importDialogOpen}
           projectId={activeProject.projectId}
           volumeArtifacts={activeVolumes}
+        />
+      ) : null}
+
+      {openStudy && !readOnly ? (
+        <AiSegmentationDialog
+          client={client}
+          locale={locale}
+          onCompleted={(segRef, summary) => {
+            setActiveSegmentationRef(segRef)
+            setActionBanner({ kind: 'info', message: summary })
+            void refreshWorkspace(openStudy.projectId)
+          }}
+          onOpenChange={setAiDialogOpen}
+          open={aiDialogOpen}
+          projectId={openStudy.projectId}
+          volumeRef={openStudy.volumeRef}
         />
       ) : null}
 

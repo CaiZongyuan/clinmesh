@@ -45,6 +45,7 @@ import {
   runtimeBootedModulesQueryKey,
   sessionQueryKey,
 } from '../../shell/api-client.ts'
+import { MedicalSpatialEngineSettingsSlot } from '../../shell/plugin-registry.tsx'
 import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
 import { getRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
 import {
@@ -1795,6 +1796,9 @@ export function ModulesAndPacksSettingsPage({
             )}
           </div>
         </SettingsSection>
+
+        {/* Optional Medical Spatial 3D Engine & Local AI Model Settings (lazy-loaded only when enabled) */}
+        <MedicalSpatialEngineSettingsSlot locale={locale} />
 
         {/* Section 3: Runtime Capability Matrix (Ports, Plugins, Policy, Launch Signature) */}
         <SettingsSection
