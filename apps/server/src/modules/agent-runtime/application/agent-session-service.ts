@@ -128,6 +128,7 @@ import {
   ClinicianApprovalSignal,
   ClinicianToolLoopGuard,
   UiBridgeResultSignal,
+  appendRecoveryHintToToolOutput,
   createProductionHisToolsBundle,
   hisOpToToolName,
   type AssistantSessionScope,
@@ -2082,7 +2083,7 @@ export class AgentSessionService {
             if (isError && hint !== null && !outputText.includes(hint)) {
               return {
                 ...result,
-                output: [...(result.output ?? []), { type: 'text', text: `\n${hint}` }],
+                output: appendRecoveryHintToToolOutput(result.output, hint),
               }
             }
             return undefined

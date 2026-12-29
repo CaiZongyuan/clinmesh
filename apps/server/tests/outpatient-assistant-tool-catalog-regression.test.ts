@@ -14,6 +14,7 @@ import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-op
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ClinicianToolLoopGuard,
+  appendRecoveryHintToToolOutput,
   classifyToolError,
   compactHisOperationOutput,
   createProductionHisToolsBundle,
@@ -565,6 +566,36 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       }
       expect(guard.beforeCall(convId, 'doctor_case_get', { i: 25 }, 'run-max').allowed).toBe(false)
       expect(classifyToolError('doctor_case_get', 'Tool unavailable', 'tool_unavailable').kind).toBe('permission-refusal')
+    })
+
+    it('appendRecoveryHintToToolOutput 保持 JSON 错误信封合法并避免重复拼接', () => {
+      const hint = '[LOOP-GUARD:STOP] 触发权限拒绝'
+      const wrapped = appendRecoveryHintToToolOutput(
+        [{
+          type: 'text',
+          text: JSON.stringify({
+            status: 401,
+            error: { code: 'AGENT_AUTH_CONTEXT_EXPIRED', message: '缺少委托会话' },
+          }),
+        }],
+        hint,
+      )
+      expect(wrapped).toHaveLength(1)
+      const parsed = JSON.parse(wrapped[0]!.text ?? '') as Record<string, unknown>
+      expect(parsed).toMatchObject({
+        status: 401,
+        error: { code: 'AGENT_AUTH_CONTEXT_EXPIRED', message: '缺少委托会话' },
+        recoveryHint: hint,
+      })
+
+      const deduped = appendRecoveryHintToToolOutput(wrapped, hint)
+      expect((JSON.parse(deduped[0]!.text ?? '') as { recoveryHint?: string }).recoveryHint).toBe(hint)
+
+      const plain = appendRecoveryHintToToolOutput([{ type: 'text', text: '普通文本错误' }], hint)
+      expect(plain).toEqual([
+        { type: 'text', text: '普通文本错误' },
+        { type: 'text', text: `\n${hint}` },
+      ])
     })
 
     it('C3 绑定会话省略自动补齐 vs 显式冲突拒绝，且无 scopeResolver 回退 fail-closed', async () => {

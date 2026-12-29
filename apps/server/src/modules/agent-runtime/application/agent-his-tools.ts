@@ -1380,6 +1380,43 @@ export class ClinicianToolLoopGuard {
   }
 }
 
+const jsonRecordSchema = z.record(z.string(), z.unknown())
+
+export function appendRecoveryHintToToolOutput<
+  T extends { readonly type: string; readonly text?: string },
+>(
+  output: readonly T[] | undefined,
+  hint: string,
+): Array<T | { type: 'text'; text: string }> {
+  const items = output ?? []
+  const textItems = items.filter(
+    (item): item is T & { readonly type: 'text'; readonly text: string } =>
+      item.type === 'text' && typeof item.text === 'string',
+  )
+  const nonTextItems = items.filter(item => !(item.type === 'text' && typeof item.text === 'string'))
+  const joined = textItems.map(item => item.text).join('\n').trim()
+  if (joined.startsWith('{') && joined.endsWith('}')) {
+    try {
+      const parsed = jsonRecordSchema.safeParse(JSON.parse(joined))
+      if (parsed.success) {
+        const existingHint = typeof parsed.data.recoveryHint === 'string' && parsed.data.recoveryHint.trim().length > 0
+          ? parsed.data.recoveryHint
+          : undefined
+        const nextHint = existingHint
+          ? (existingHint.includes(hint) ? existingHint : `${existingHint}\n${hint}`)
+          : hint
+        return [
+          { type: 'text' as const, text: JSON.stringify({ ...parsed.data, recoveryHint: nextHint }) },
+          ...nonTextItems,
+        ]
+      }
+    } catch {
+      // Non-JSON text falls through to plain-text append.
+    }
+  }
+  return [...items, { type: 'text' as const, text: `\n${hint}` }]
+}
+
 export interface HisToolsBundleOptions {
   readonly getDispatcher: () => OperationClient | undefined
   readonly getSessionScope: (conversationId: number) => AssistantSessionScope | undefined

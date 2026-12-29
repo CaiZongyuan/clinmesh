@@ -220,7 +220,7 @@ export interface JsonChatCompletionInput {
   onSchemaRejected?: () => void
   /** A complete transport outcome arrived and its usage settlement committed, when accounting is enabled. */
   onRequestComplete?: () => void
-  maxAttempts?: 1 | 2
+  maxAttempts?: 1 | 2 | 3
   /** Serialized request limit, including schema and every format-repair prompt. */
   maxInputBytes?: number
   /** Optional bounded output token cap (`max_completion_tokens` for o1/o3/o4/gpt-5, `max_tokens` otherwise). */
@@ -342,7 +342,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
 
   async completeJson(input: JsonChatCompletionInput): Promise<JsonChatCompletionResult> {
     const startedAtMs = Date.now()
-    const maxAttempts = input.maxAttempts ?? 2
+    const maxAttempts = input.maxAttempts ?? 3
     let lastUsage: ModelTokenUsage = unknownModelTokenUsage
     let lastFinishReason: string | null = null
     let lastValidationFeedback: string | undefined

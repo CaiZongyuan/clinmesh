@@ -950,7 +950,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
 
     const otherMirage = await execMirageSummary(otherDoctorCookie)
     expect(otherMirage.exitCode).toBe(0)
-    expect(otherMirage.stdout).toContain('无法读取当前病例的医生可见摘要')
+    expect(otherMirage.stdout).toContain('当前角色或委托会话无权读取该病例资料。')
     expect(otherMirage.stdout).not.toContain(patientName)
     expect(otherMirage.stdout).not.toContain(chiefComplaint)
 
