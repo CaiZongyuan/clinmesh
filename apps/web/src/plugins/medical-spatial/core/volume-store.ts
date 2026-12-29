@@ -352,6 +352,10 @@ export class NativeVolumeStore {
     this.#emit()
   }
 
+  getSegmentMask3D(segRef: ArtifactRef, segmentId: string): Uint8Array | null {
+    return this.#masks3D.get(this.#maskCacheKey(segRef, segmentId)) ?? null
+  }
+
   async hydrateSegmentMask(segRef: ArtifactRef, segmentId: string, force = false): Promise<void> {
     if (this.#disposed || this.#slicePixels === 0 || this.#nz === 0) return
     const key = this.#maskCacheKey(segRef, segmentId)

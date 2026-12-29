@@ -37,7 +37,11 @@ import type {
   CoreArtifactSummary,
   CoreDraftSummary,
   CoreProjectSummary,
+  CoreResearchRunItem,
+  CoreReviewRequestItem,
+  CoreRunReplaySnapshot,
   CoreSegmentSummary,
+  CoreSpatialCommentItem,
   CoreSpatialVolumeResult,
   MedicalSpatialCoreClient,
 } from '../core/core-client.ts'
@@ -61,9 +65,11 @@ import {
 import { SequentialMutationQueue } from '../core/stroke-queue.ts'
 import { NativeVolumeStore } from '../core/volume-store.ts'
 import { AiSegmentationDialog } from './ai-segmentation-dialog.tsx'
+import { CommentsReviewPanel } from './comments-review-panel.tsx'
 import { GeometryPanel, type SurfaceQueueEntry } from './geometry-panel.tsx'
 import { ImportImagingDialog } from './import-dialog.tsx'
 import { CreateProjectDialog, ImportProjectArchiveDialog } from './project-dialogs.tsx'
+import { ResearchHistoryPanel } from './research-history-panel.tsx'
 import { SegmentationPanel } from './segmentation-panel.tsx'
 
 type NavSection = 'directory' | 'projects' | 'library'
@@ -137,10 +143,30 @@ export function ResearchWorkbench({
   const [geomErrorMessage, setGeomErrorMessage] = useState<string | null>(null)
   const [measurements, setMeasurements] = useState<DistanceMeasurementRecord[]>([])
 
-  // M6 state slots
-  const [commentPins] = useState<readonly MprSpatialCommentPin[]>([])
-  const [reviewDiff] = useState<MprReviewDiffOverlay | null>(null)
+  // M6 spatial comments, review queue diff & read-only run replay state
+  const [comments, setComments] = useState<CoreSpatialCommentItem[]>([])
+  const [pendingAnchorLps, setPendingAnchorLps] = useState<Vec3 | null>(null)
+  const [reviews, setReviews] = useState<CoreReviewRequestItem[]>([])
+  const [activeDiffReviewId, setActiveDiffReviewId] = useState<string | null>(null)
+  const [reviewDiff, setReviewDiff] = useState<MprReviewDiffOverlay | null>(null)
+  const [reviewBusyAction, setReviewBusyAction] = useState<string | null>(null)
+  const [reviewErrorMessage, setReviewErrorMessage] = useState<string | null>(null)
+  const [runs, setRuns] = useState<CoreResearchRunItem[]>([])
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [replayingRunId, setReplayingRunId] = useState<string | null>(null)
+  const [activeReplay, setActiveReplay] = useState<CoreRunReplaySnapshot | null>(null)
+  const [historyErrorMessage, setHistoryErrorMessage] = useState<string | null>(null)
   const [crosshairOverride, setCrosshairOverride] = useState<readonly [number, number, number] | null>(null)
+
+  const commentPins = useMemo<MprSpatialCommentPin[]>(() => (
+    comments.map(c => ({
+      id: c.commentId,
+      body: c.message,
+      author: c.authorId,
+      status: c.status,
+      anchorLps: c.pointLPS,
+    }))
+  ), [comments])
 
   const surfaceLayers = useMemo<SurfaceMeshLayer[]>(() => {
     const out: SurfaceMeshLayer[] = []
@@ -782,9 +808,217 @@ export function ResearchWorkbench({
     setCrosshairOverride(clampVoxel(volumeStore.grid, worldLPSToVoxel(volumeStore.grid, mid)))
   }, [volumeStore])
 
-  const handleCommentPointPick = useCallback((_pointLps: Vec3, _plane: MprPlane, _sliceIndex: number) => {
-    // Wired in M6 spatial comment controller
-  }, [])
+  const refreshCollaborationState = useCallback(async (projectId: string, volumeId?: string, signal?: AbortSignal) => {
+    setRunsLoading(true)
+    try {
+      const [commentList, reviewList, runList] = await Promise.all([
+        client.listComments(projectId, volumeId, signal).catch(() => []),
+        client.listReviews(projectId, signal).catch(() => []),
+        client.listRuns(projectId, signal).catch(() => []),
+      ])
+      if (signal?.aborted) return
+      setComments(commentList)
+      setReviews(reviewList)
+      setRuns(runList)
+    } finally {
+      setRunsLoading(false)
+    }
+  }, [client])
+
+  useEffect(() => {
+    if (!openStudy) {
+      setComments([])
+      setReviews([])
+      setRuns([])
+      setActiveDiffReviewId(null)
+      setReviewDiff(null)
+      setActiveReplay(null)
+      setPendingAnchorLps(null)
+      return
+    }
+    const controller = new AbortController()
+    void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id, controller.signal)
+    return () => {
+      controller.abort()
+    }
+  }, [openStudy?.projectId, openStudy?.volumeRef.id, refreshCollaborationState])
+
+  const handleCommentPointPick = useCallback((pointLps: Vec3, _plane: MprPlane, _sliceIndex: number) => {
+    if (readOnly) return
+    setPendingAnchorLps(pointLps)
+    setInspectorOpen(true)
+    setInspectorTab('review')
+  }, [readOnly])
+
+  const handleCreateComment = useCallback(async (message: string) => {
+    if (readOnly || !openStudy || !pendingAnchorLps) return
+    setReviewBusyAction('create-comment')
+    setReviewErrorMessage(null)
+    try {
+      const frameId = volumeStore?.descriptor?.frameId ?? 'patient-lps'
+      await client.createComment({
+        projectId: openStudy.projectId,
+        volume: openStudy.volumeRef,
+        target: activeSegmentationRef,
+        segmentId: activeSegmentId,
+        frameId,
+        pointLPS: pendingAnchorLps,
+        message,
+      })
+      setPendingAnchorLps(null)
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [activeSegmentId, activeSegmentationRef, client, openStudy, pendingAnchorLps, readOnly, refreshCollaborationState, volumeStore])
+
+  const handleJumpToComment = useCallback((comment: CoreSpatialCommentItem) => {
+    if (!volumeStore?.grid) return
+    setCrosshairOverride(clampVoxel(volumeStore.grid, worldLPSToVoxel(volumeStore.grid, comment.pointLPS)))
+  }, [volumeStore])
+
+  const handleResolveComment = useCallback(async (commentId: string, nextStatus: 'resolved' | 'open') => {
+    if (readOnly || !openStudy) return
+    setReviewBusyAction('resolve-comment')
+    setReviewErrorMessage(null)
+    try {
+      await client.resolveComment(openStudy.projectId, commentId, nextStatus)
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState])
+
+  const handleSubmitReview = useCallback(async (note: string) => {
+    if (readOnly || !openStudy || !activeDraftRef.current) return
+    setReviewBusyAction('submit-review')
+    setReviewErrorMessage(null)
+    try {
+      const draft = activeDraftRef.current
+      const head = draftHeadRef.current ?? draft.head
+      await client.submitDraftForReview({
+        projectId: openStudy.projectId,
+        draftId: draft.draftId,
+        expectedCandidate: head,
+        note: note || undefined,
+      })
+      setActiveDraft(null)
+      setDraftEditCount(0)
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      void refreshWorkspace(openStudy.projectId)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? '已提交草稿至审核队列，可进行差异对比与批准。' : 'Submitted draft to the review queue.',
+      })
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState, refreshWorkspace, zh])
+
+  const handleToggleReviewDiff = useCallback(async (review: CoreReviewRequestItem) => {
+    if (activeDiffReviewId === review.reviewId) {
+      setActiveDiffReviewId(null)
+      setReviewDiff(null)
+      return
+    }
+    if (!openStudy || !volumeStore?.grid) return
+    setReviewBusyAction('diff')
+    setReviewErrorMessage(null)
+    try {
+      const [nx, ny, nz] = volumeStore.grid.dimensionsXYZ
+      const totalVoxels = nx * ny * nz
+      const segId = activeSegmentId ?? segmentSummaries[0]?.segmentId
+      if (!segId) {
+        setActiveDiffReviewId(review.reviewId)
+        setReviewDiff(null)
+        return
+      }
+      await Promise.all([
+        volumeStore.hydrateSegmentMask(review.comparisonBaseline, segId),
+        volumeStore.hydrateSegmentMask(review.candidate, segId),
+      ])
+      const baseMask = volumeStore.getSegmentMask3D(review.comparisonBaseline, segId)
+      const candMask = volumeStore.getSegmentMask3D(review.candidate, segId)
+      const added = new Uint8Array(totalVoxels)
+      const removed = new Uint8Array(totalVoxels)
+      if (baseMask && candMask) {
+        for (let i = 0; i < totalVoxels; i += 1) {
+          const b = baseMask[i]! > 0
+          const c = candMask[i]! > 0
+          if (c && !b) added[i] = 1
+          else if (b && !c) removed[i] = 1
+        }
+      }
+      setActiveDiffReviewId(review.reviewId)
+      setReviewDiff({ addedMask3D: added, removedMask3D: removed })
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [activeDiffReviewId, activeSegmentId, openStudy, segmentSummaries, volumeStore])
+
+  const handleApproveReview = useCallback(async (review: CoreReviewRequestItem) => {
+    if (readOnly || !openStudy) return
+    setReviewBusyAction('approve')
+    setReviewErrorMessage(null)
+    try {
+      const approvedHead = await client.approveReview({
+        projectId: openStudy.projectId,
+        review,
+        reason: zh ? '科研工作台审核通过' : 'Approved in research workbench',
+      })
+      setActiveSegmentationRef(approvedHead)
+      setActiveDiffReviewId(null)
+      setReviewDiff(null)
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      void refreshWorkspace(openStudy.projectId)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已批准修订 ${approvedHead.id}@${approvedHead.revision}` : `Approved revision ${approvedHead.id}@${approvedHead.revision}`,
+      })
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState, refreshWorkspace, zh])
+
+  const handleRejectReview = useCallback(async (review: CoreReviewRequestItem, reason: string) => {
+    if (readOnly || !openStudy) return
+    setReviewBusyAction('reject')
+    setReviewErrorMessage(null)
+    try {
+      await client.rejectReview({ projectId: openStudy.projectId, review, reason })
+      setActiveDiffReviewId(null)
+      setReviewDiff(null)
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState])
+
+  const handleReplayRun = useCallback(async (runId: string) => {
+    if (!openStudy) return
+    setReplayingRunId(runId)
+    setHistoryErrorMessage(null)
+    try {
+      const replay = await client.replayRunOp(openStudy.projectId, runId)
+      setActiveReplay(replay)
+    } catch (error) {
+      setHistoryErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReplayingRunId(null)
+    }
+  }, [client, openStudy])
 
   const queryLower = searchText.trim().toLowerCase()
   const filteredProjects = useMemo(
@@ -1089,6 +1323,14 @@ export function ResearchWorkbench({
                 onCommentPointPick={readOnly ? undefined : handleCommentPointPick}
                 onDistanceMeasured={handleDistanceMeasured}
                 onPolygonComplete={handlePolygonComplete}
+                onSelectCommentPin={(commentId) => {
+                  const found = comments.find(c => c.commentId === commentId)
+                  if (found) {
+                    handleJumpToComment(found)
+                    setInspectorOpen(true)
+                    setInspectorTab('review')
+                  }
+                }}
                 onStrokeComplete={handleStrokeComplete}
                 readOnly={readOnly}
                 reviewDiff={reviewDiff}
@@ -1171,14 +1413,39 @@ export function ResearchWorkbench({
                       />
                     </TabsContent>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="review">
-                      <p className="text-[11px] text-muted-foreground">
-                        {zh ? '空间批注锚点与审核队列差异对比面板。' : 'Spatial comments and review diff queue.'}
-                      </p>
+                      <CommentsReviewPanel
+                        activeDiffReviewId={activeDiffReviewId}
+                        activeDraft={activeDraft}
+                        busyAction={reviewBusyAction}
+                        comments={comments}
+                        errorMessage={reviewErrorMessage}
+                        locale={locale}
+                        onApproveReview={r => void handleApproveReview(r)}
+                        onClearPendingAnchor={() => setPendingAnchorLps(null)}
+                        onCreateComment={msg => void handleCreateComment(msg)}
+                        onJumpToComment={handleJumpToComment}
+                        onRejectReview={(r, reason) => void handleRejectReview(r, reason)}
+                        onResolveComment={(id, status) => void handleResolveComment(id, status)}
+                        onSubmitReview={note => void handleSubmitReview(note)}
+                        onToggleReviewDiff={r => void handleToggleReviewDiff(r)}
+                        pendingAnchorLps={pendingAnchorLps}
+                        readOnly={readOnly}
+                        reviews={reviews}
+                      />
                     </TabsContent>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="history">
-                      <p className="text-[11px] text-muted-foreground">
-                        {zh ? '研究执行记录与只读回放面板。' : 'Research run provenance and read-only replay.'}
-                      </p>
+                      <ResearchHistoryPanel
+                        activeReplay={activeReplay}
+                        artifacts={activeArtifacts}
+                        errorMessage={historyErrorMessage}
+                        loading={runsLoading}
+                        locale={locale}
+                        onCloseReplay={() => setActiveReplay(null)}
+                        onRefresh={() => openStudy && void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)}
+                        onReplayRun={runId => void handleReplayRun(runId)}
+                        replayingRunId={replayingRunId}
+                        runs={runs}
+                      />
                     </TabsContent>
                   </Tabs>
                 </aside>

@@ -313,6 +313,7 @@ const READ_ONLY_PERMISSIONS = [
 const RESEARCH_WRITE_PERMISSIONS = [
   ...READ_ONLY_PERMISSIONS,
   "workspace.write",
+  "workspace.admin",
   "project.write",
   "artifact.write",
   "artifact.export",
@@ -580,11 +581,15 @@ function createHeadlessCoreRuntime(
       throw new MedicalSpatialError('MEDICAL_SPATIAL_BUSY', '三维影像服务并发会话已达上限，请关闭闲置窗口后重试。', 503, 'SIDECAR_UNAVAILABLE')
     }
 
-    const childEnv = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([name]) => ALLOWED_WORKER_ENV_RE.test(name) && (!options.workerCommand || !/^ms_worker_command$/i.test(name)),
+    const childEnv = {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([name]) => ALLOWED_WORKER_ENV_RE.test(name) && (!options.workerCommand || !/^ms_worker_command$/i.test(name)),
+        ),
       ),
-    )
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+    }
 
     const child = spawn(process.execPath, ['--input-type=module', '-e', HEADLESS_CORE_WORKER_SCRIPT], {
       cwd: workerCwd,

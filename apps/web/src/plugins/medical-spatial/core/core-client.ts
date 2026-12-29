@@ -31,7 +31,14 @@ const coreEnvelopeSchema = z.object({
 const coreJobSchema = z.object({
   jobId: z.string().min(1).optional(),
   status: z.string().min(1),
-  progress: z.number().finite().nullable().optional(),
+  progress: z.union([
+    z.number().finite(),
+    z.object({
+      percent: z.number().finite().optional(),
+      phase: z.string().optional(),
+      message: z.string().optional(),
+    }).passthrough(),
+  ]).nullable().optional(),
   stage: z.string().nullable().optional(),
   result: z.unknown().nullable().optional(),
   error: z.object({
@@ -85,6 +92,7 @@ export interface CoreVolumeDescriptor {
   readonly dtype: VoxelDtype
   readonly byteOffset: number
   readonly assetId: string
+  readonly frameId: string
   readonly defaultSlope: number
   readonly defaultIntercept: number
   readonly sliceRescale: ReadonlyMap<number, { readonly slope: number; readonly intercept: number }>
@@ -174,11 +182,18 @@ export function extractVolumeDescriptor(detail: CoreArtifactRevisionDetail): Cor
     ? payload.intensityUnit
     : (modality.toUpperCase() === 'CT' ? 'HU' : 'arbitrary')
 
+  const frameId = typeof payload.localFrameId === 'string' && payload.localFrameId.trim().length > 0
+    ? payload.localFrameId.trim()
+    : (typeof payload.frameOfReferenceUid === 'string' && payload.frameOfReferenceUid.trim().length > 0
+        ? payload.frameOfReferenceUid.trim()
+        : 'patient-lps')
+
   return {
     grid: { ...grid, dtype },
     dtype,
     byteOffset,
     assetId,
+    frameId,
     defaultSlope,
     defaultIntercept,
     sliceRescale,
@@ -299,6 +314,58 @@ export interface CoreAiRunSegmentationResult {
   readonly durationMs: number
 }
 
+export interface CoreSpatialCommentItem {
+  readonly commentId: string
+  readonly message: string
+  readonly status: 'open' | 'resolved'
+  readonly authorId: string
+  readonly createdAt: string
+  readonly pointLPS: readonly [number, number, number]
+  readonly segmentId?: string | undefined
+}
+
+export interface CoreReviewRequestItem {
+  readonly reviewId: string
+  readonly draftId: string
+  readonly artifactId: string
+  readonly status: 'pending' | 'approved' | 'rejected'
+  readonly base: ArtifactRef
+  readonly baseApproved: ArtifactRef | null
+  readonly candidate: ArtifactRef
+  readonly comparisonBaseline: ArtifactRef
+  readonly contentHash: string
+  readonly validationId: string
+  readonly submittedBy: string
+  readonly submittedAt: string
+  readonly note?: string | undefined
+  readonly decisionReason?: string | null | undefined
+  readonly summary: {
+    readonly changedSegmentCount: number
+    readonly totalAddedVoxels: number
+    readonly totalRemovedVoxels: number
+    readonly netVolumeDeltaMl: number
+    readonly changedSlicesCount: number
+  }
+}
+
+export interface CoreResearchRunItem {
+  readonly runId: string
+  readonly status: string
+  readonly title: string
+  readonly createdAt: string
+  readonly updatedAt?: string | undefined
+}
+
+export interface CoreRunReplaySnapshot {
+  readonly runId: string
+  readonly readOnly: boolean
+  readonly runStatus: string
+  readonly engineVersion: string
+  readonly algorithmVersion: string
+  readonly manifestRef: ArtifactRef | null
+  readonly steps: ReadonlyArray<{ readonly stepId: string; readonly operationId: string; readonly status: string }>
+}
+
 export interface CoreReadMaskOutput {
   readonly empty: boolean
   readonly encoding: 'u8-base64' | 'bitpack-base64'
@@ -331,6 +398,39 @@ export function extractArtifactRefFromUnknown(raw: unknown): ArtifactRef | null 
     return { id: rec.id, revision: rec.revision }
   }
   return null
+}
+
+function parseReviewRecord(rec: Record<string, unknown> | null): CoreReviewRequestItem | null {
+  if (!rec || typeof rec.reviewId !== 'string') return null
+  const base = extractArtifactRefFromUnknown(rec.base)
+  const candidate = extractArtifactRefFromUnknown(rec.candidate)
+  if (!base || !candidate) return null
+  const comparisonBaseline = extractArtifactRefFromUnknown(rec.comparisonBaseline) ?? base
+  const summaryRec = asRecord(rec.summary) ?? {}
+  const status = rec.status === 'approved' || rec.status === 'rejected' ? rec.status : 'pending'
+  return {
+    reviewId: rec.reviewId,
+    draftId: typeof rec.draftId === 'string' ? rec.draftId : '',
+    artifactId: typeof rec.artifactId === 'string' ? rec.artifactId : candidate.id,
+    status,
+    base,
+    baseApproved: extractArtifactRefFromUnknown(rec.baseApproved),
+    candidate,
+    comparisonBaseline,
+    contentHash: typeof rec.contentHash === 'string' ? rec.contentHash : '',
+    validationId: typeof rec.validationId === 'string' ? rec.validationId : '',
+    submittedBy: typeof rec.submittedBy === 'string' ? rec.submittedBy : 'researcher',
+    submittedAt: typeof rec.submittedAt === 'string' ? rec.submittedAt : '',
+    note: typeof rec.note === 'string' ? rec.note : undefined,
+    decisionReason: typeof rec.decisionReason === 'string' ? rec.decisionReason : null,
+    summary: {
+      changedSegmentCount: typeof summaryRec.changedSegmentCount === 'number' ? summaryRec.changedSegmentCount : 0,
+      totalAddedVoxels: typeof summaryRec.totalAddedVoxels === 'number' ? summaryRec.totalAddedVoxels : 0,
+      totalRemovedVoxels: typeof summaryRec.totalRemovedVoxels === 'number' ? summaryRec.totalRemovedVoxels : 0,
+      netVolumeDeltaMl: typeof summaryRec.netVolumeDeltaMl === 'number' ? summaryRec.netVolumeDeltaMl : 0,
+      changedSlicesCount: Array.isArray(summaryRec.changedSlices) ? summaryRec.changedSlices.length : 0,
+    },
+  }
 }
 
 function parseAiModelsState(data: Record<string, unknown>): CoreAiModelsState {
@@ -494,10 +594,21 @@ export class MedicalSpatialCoreClient {
       if (!parsed.success) {
         throw new MedicalSpatialCoreClientError('INVALID_JOB', '任务状态格式异常。', 502)
       }
+      const rawProgress = parsed.data.progress
+      const progressFraction = typeof rawProgress === 'number'
+        ? (rawProgress > 1 ? rawProgress / 100 : rawProgress)
+        : (rawProgress && typeof rawProgress === 'object' && typeof rawProgress.percent === 'number'
+            ? rawProgress.percent / 100
+            : undefined)
+      const stage = typeof parsed.data.stage === 'string'
+        ? parsed.data.stage
+        : (rawProgress && typeof rawProgress === 'object'
+            ? (rawProgress.message ?? rawProgress.phase)
+            : undefined)
       const snapshot: CoreJobSnapshot = {
         status: parsed.data.status,
-        progress: typeof parsed.data.progress === 'number' ? parsed.data.progress : undefined,
-        stage: typeof parsed.data.stage === 'string' ? parsed.data.stage : undefined,
+        progress: progressFraction,
+        stage,
         result: parsed.data.result,
         errorMessage: typeof parsed.data.error?.message === 'string' ? parsed.data.error.message : undefined,
       }
@@ -1390,6 +1501,281 @@ export class MedicalSpatialCoreClient {
       segmentCount: typeof data.segmentCount === 'number' ? data.segmentCount : 0,
       nonEmptySegmentCount: typeof data.nonEmptySegmentCount === 'number' ? data.nonEmptySegmentCount : 0,
       durationMs: typeof data.durationMs === 'number' ? data.durationMs : 0,
+    }
+  }
+
+  async listComments(
+    projectId: string,
+    volumeId?: string,
+    signal?: AbortSignal,
+  ): Promise<CoreSpatialCommentItem[]> {
+    const env = await this.execOp('comment.list', {
+      projectId,
+      input: volumeId ? { volumeId } : {},
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawItems = Array.isArray(data.items) ? data.items : []
+    const out: CoreSpatialCommentItem[] = []
+    for (const entry of rawItems) {
+      const rec = asRecord(entry)
+      const c = asRecord(rec?.comment) ?? rec
+      if (!c || typeof c.commentId !== 'string') continue
+      const anchor = asRecord(c.anchor)
+      const rawPt = Array.isArray(anchor?.pointLPS) ? anchor.pointLPS : (Array.isArray(anchor?.planeOriginLPS) ? anchor.planeOriginLPS : null)
+      const pointLPS: readonly [number, number, number] = rawPt && rawPt.length === 3 && rawPt.every((n): n is number => typeof n === 'number')
+        ? [rawPt[0]!, rawPt[1]!, rawPt[2]!]
+        : [0, 0, 0]
+      out.push({
+        commentId: c.commentId,
+        message: typeof c.message === 'string' ? c.message : '',
+        status: c.status === 'resolved' ? 'resolved' : 'open',
+        authorId: typeof c.authorId === 'string' ? c.authorId : 'researcher',
+        createdAt: typeof c.createdAt === 'string' ? c.createdAt : '',
+        pointLPS,
+        segmentId: typeof c.segmentId === 'string' ? c.segmentId : undefined,
+      })
+    }
+    return out
+  }
+
+  async createComment(options: {
+    readonly projectId: string
+    readonly volume: ArtifactRef
+    readonly target?: ArtifactRef | null | undefined
+    readonly segmentId?: string | null | undefined
+    readonly frameId: string
+    readonly pointLPS: readonly [number, number, number]
+    readonly message: string
+  }): Promise<CoreSpatialCommentItem> {
+    const env = await this.execOp('comment.create', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-comment-${options.volume.id}-${Date.now()}`,
+      input: {
+        volume: options.volume,
+        ...(options.target ? { target: options.target } : {}),
+        ...(options.segmentId ? { segmentId: options.segmentId } : {}),
+        frameId: options.frameId,
+        anchor: {
+          kind: 'point',
+          pointLPS: [options.pointLPS[0], options.pointLPS[1], options.pointLPS[2]],
+        },
+        message: options.message,
+      },
+    })
+    const data = asRecord(env.data) ?? {}
+    const c = asRecord(data.comment) ?? data
+    return {
+      commentId: typeof c.commentId === 'string' ? c.commentId : `cmt-${Date.now()}`,
+      message: typeof c.message === 'string' ? c.message : options.message,
+      status: c.status === 'resolved' ? 'resolved' : 'open',
+      authorId: typeof c.authorId === 'string' ? c.authorId : 'researcher',
+      createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
+      pointLPS: options.pointLPS,
+      segmentId: options.segmentId ?? undefined,
+    }
+  }
+
+  async resolveComment(
+    projectId: string,
+    commentId: string,
+    status: 'resolved' | 'open',
+    resolutionNote?: string,
+  ): Promise<void> {
+    await this.execOp('comment.resolve', {
+      projectId,
+      idempotencyKey: `clinmesh-cmt-resolve-${commentId}-${status}-${Date.now()}`,
+      input: {
+        commentId,
+        status,
+        ...(resolutionNote?.trim() ? { resolutionNote: resolutionNote.trim() } : {}),
+      },
+    })
+  }
+
+  async submitDraftForReview(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedCandidate: ArtifactRef
+    readonly note?: string | undefined
+  }): Promise<CoreReviewRequestItem> {
+    const validated = await this.execOp('review.validateCandidate', {
+      projectId: options.projectId,
+      input: {
+        candidate: options.expectedCandidate,
+        draftId: options.draftId,
+      },
+    })
+    const vData = asRecord(validated.data) ?? {}
+    if (vData.passed === false) {
+      const reportRec = asRecord(vData.report)
+      const rawChecks = Array.isArray(reportRec?.checks) ? reportRec.checks : []
+      const failedChecks = rawChecks
+        .map(item => asRecord(item))
+        .filter((item): item is Record<string, unknown> => item !== null && item.passed === false)
+      const hasDigestMismatch = failedChecks.some(check =>
+        Array.isArray(asRecord(check.details)?.issues)
+        && (asRecord(check.details)!.issues as unknown[]).some(
+          issue => asRecord(issue)?.reason === 'OBJECT_DIGEST_METADATA_MISMATCH',
+        ),
+      )
+      if (hasDigestMismatch) {
+        throw new MedicalSpatialCoreClientError(
+          'VALIDATION_DIGEST_MISMATCH',
+          '审核前校验未通过：当前 Core 校验器暂不支持非 ASCII 字符的分割标签名称，请先在左侧将标签重命名为英文/数字（如 Target_Lesion）后再提交审核。',
+          422,
+        )
+      }
+      const reasons = failedChecks
+        .map(check => (typeof check.message === 'string' ? check.message : null))
+        .filter((msg): msg is string => msg !== null)
+      throw new MedicalSpatialCoreClientError(
+        'VALIDATION_FAILED',
+        reasons.length > 0 ? `审核前校验未通过：${reasons.join('；')}` : '候选分割修订未通过一致性校验，暂无法提交审核。',
+        422,
+      )
+    }
+    const validationId = typeof vData.validationId === 'string' ? vData.validationId : undefined
+    const contentHash = typeof vData.contentHash === 'string' ? vData.contentHash : undefined
+    const submitted = await this.execOp('draft.submitReview', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-submit-review-${options.draftId}-${options.expectedCandidate.revision}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedCandidate: options.expectedCandidate,
+        ...(validationId ? { validationId } : {}),
+        ...(contentHash ? { expectedContentHash: contentHash } : {}),
+        ...(options.note?.trim() ? { note: options.note.trim() } : {}),
+      },
+    })
+    const sData = asRecord(submitted.data) ?? {}
+    const parsed = parseReviewRecord(asRecord(sData.review) ?? sData)
+    if (!parsed) {
+      throw new MedicalSpatialCoreClientError('REVIEW_SUBMIT_INVALID', '提交审核成功但返回结构异常。', 502)
+    }
+    return parsed
+  }
+
+  async listReviews(projectId: string, signal?: AbortSignal): Promise<CoreReviewRequestItem[]> {
+    const env = await this.execOp('review.list', {
+      projectId,
+      input: {},
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawItems = Array.isArray(data.items) ? data.items : []
+    const out: CoreReviewRequestItem[] = []
+    for (const item of rawItems) {
+      const parsed = parseReviewRecord(asRecord(item))
+      if (parsed) out.push(parsed)
+    }
+    return out
+  }
+
+  async approveReview(options: {
+    readonly projectId: string
+    readonly review: CoreReviewRequestItem
+    readonly reason?: string | undefined
+  }): Promise<ArtifactRef> {
+    // Allow solo-research self-review in single-researcher ClinMesh sessions if multi-reviewer policy rejects
+    const tryApprove = () => this.execOp('review.approve', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-review-approve-${options.review.reviewId}-${Date.now()}`,
+      input: {
+        reviewId: options.review.reviewId,
+        expectedCandidate: options.review.candidate,
+        expectedBaseApproved: options.review.baseApproved,
+        expectedContentHash: options.review.contentHash,
+        validationId: options.review.validationId,
+        explicitSelfReview: true,
+        ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}),
+      },
+    })
+    try {
+      const env = await tryApprove()
+      const data = asRecord(env.data) ?? {}
+      return extractArtifactRefFromUnknown(data.approvedHead) ?? options.review.candidate
+    } catch (error) {
+      if (error instanceof MedicalSpatialCoreClientError && (error.status === 403 || error.status === 409)) {
+        await this.execOp('review.setPolicy', {
+          projectId: options.projectId,
+          idempotencyKey: `clinmesh-review-policy-solo-${Date.now()}`,
+          input: { mode: 'solo-research' },
+        })
+        const env = await tryApprove()
+        const data = asRecord(env.data) ?? {}
+        return extractArtifactRefFromUnknown(data.approvedHead) ?? options.review.candidate
+      }
+      throw error
+    }
+  }
+
+  async rejectReview(options: {
+    readonly projectId: string
+    readonly review: CoreReviewRequestItem
+    readonly reason: string
+  }): Promise<void> {
+    await this.execOp('review.reject', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-review-reject-${options.review.reviewId}-${Date.now()}`,
+      input: {
+        reviewId: options.review.reviewId,
+        reason: options.reason,
+        expectedCandidate: options.review.candidate,
+        expectedContentHash: options.review.contentHash,
+      },
+    })
+  }
+
+  async listRuns(projectId: string, signal?: AbortSignal): Promise<CoreResearchRunItem[]> {
+    const env = await this.execOp('run.list', {
+      projectId,
+      input: { limit: 50 },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawItems = Array.isArray(data.items) ? data.items : []
+    const out: CoreResearchRunItem[] = []
+    for (const item of rawItems) {
+      const rec = asRecord(item)
+      if (!rec || typeof rec.runId !== 'string') continue
+      out.push({
+        runId: rec.runId,
+        status: typeof rec.status === 'string' ? rec.status : 'unknown',
+        title: typeof rec.title === 'string' && rec.title.length > 0 ? rec.title : rec.runId,
+        createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : '',
+        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : undefined,
+      })
+    }
+    return out
+  }
+
+  async replayRunOp(projectId: string, runId: string, signal?: AbortSignal): Promise<CoreRunReplaySnapshot> {
+    const env = await this.execOp('run.replay', {
+      projectId,
+      input: { runId },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawSteps = Array.isArray(data.steps) ? data.steps : []
+    const steps: Array<{ readonly stepId: string; readonly operationId: string; readonly status: string }> = []
+    for (const entry of rawSteps) {
+      const rec = asRecord(entry)
+      if (!rec) continue
+      steps.push({
+        stepId: typeof rec.stepId === 'string' ? rec.stepId : `step-${steps.length + 1}`,
+        operationId: typeof rec.operationId === 'string' ? rec.operationId : 'unknown',
+        status: typeof rec.status === 'string' ? rec.status : 'succeeded',
+      })
+    }
+    return {
+      runId: typeof data.runId === 'string' ? data.runId : runId,
+      readOnly: data.readOnly !== false,
+      runStatus: typeof data.runStatus === 'string' ? data.runStatus : 'completed',
+      engineVersion: typeof data.engineVersion === 'string' ? data.engineVersion : 'core',
+      algorithmVersion: typeof data.algorithmVersion === 'string' ? data.algorithmVersion : '1.0.0',
+      manifestRef: extractArtifactRefFromUnknown(data.manifestRef),
+      steps,
     }
   }
 

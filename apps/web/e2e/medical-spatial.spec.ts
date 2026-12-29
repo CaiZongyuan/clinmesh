@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,6 +42,44 @@ import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 const REPO_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const DEFAULT_LOCAL_IMAGING_ASSETS = join(REPO_ROOT, '.data', 'imaging-assets')
 const DEFAULT_LOCAL_IMAGING_CATALOG = join(REPO_ROOT, 'data', 'imaging')
+
+function makeSyntheticNifti1Bytes(nx = 16, ny = 16, nz = 12): Uint8Array {
+  const voxOffset = 352
+  const out = new Uint8Array(voxOffset + nx * ny * nz * 2)
+  const view = new DataView(out.buffer)
+  view.setInt32(0, 348, true)
+  view.setInt16(40, 3, true)
+  view.setInt16(42, nx, true)
+  view.setInt16(44, ny, true)
+  view.setInt16(46, nz, true)
+  view.setInt16(48, 1, true)
+  view.setInt16(70, 4, true)
+  view.setInt16(72, 16, true)
+  view.setFloat32(76, 1, true)
+  view.setFloat32(80, 1, true)
+  view.setFloat32(84, 1, true)
+  view.setFloat32(88, 1.5, true)
+  view.setFloat32(108, voxOffset, true)
+  view.setFloat32(112, 1, true)
+  view.setFloat32(116, 0, true)
+  out[123] = 2
+  view.setInt16(254, 1, true)
+  view.setFloat32(280, -1, true); view.setFloat32(292, nx / 2, true)
+  view.setFloat32(300, -1, true); view.setFloat32(308, ny / 2, true)
+  view.setFloat32(320, 1.5, true); view.setFloat32(324, -(nz * 1.5) / 2, true)
+  out.set([0x6e, 0x2b, 0x31, 0x00], 344)
+  let ptr = voxOffset
+  for (let z = 0; z < nz; z += 1) {
+    for (let y = 0; y < ny; y += 1) {
+      for (let x = 0; x < nx; x += 1) {
+        const d = Math.hypot(x - nx / 2, y - ny / 2, (z - nz / 2) * 1.2)
+        view.setInt16(ptr, d < 3.5 ? 60 : d < 6.5 ? -550 : -1000, true)
+        ptr += 2
+      }
+    }
+  }
+  return out
+}
 
 type BrowserServer = Awaited<ReturnType<typeof startBrowserServer>>
 
@@ -273,6 +311,11 @@ test('Medical Spatial plugin exposes module toggle in settings and degrades clea
     const msSwitch = page.getByTestId('module-switch-medical-spatial')
     await expect(msSwitch).toBeVisible()
     await expect(msSwitch).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('ms-settings-load-ai-btn')).toBeVisible()
+
+    // M5: Settings -> Appearance (/settings) renders lazy-loaded 3D imaging viewer preferences
+    await page.goto(`${server.origin}/settings`)
+    await expect(page.getByTestId('ms-pref-layout-toggle')).toBeVisible({ timeout: 15_000 })
 
     const statusPromise = page.waitForResponse(response => response.url().includes('/api/medical-spatial/v1/status'))
     await page.goto(`${server.origin}/research`)
@@ -420,6 +463,69 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     await expect(page.locator('iframe')).toHaveCount(0)
     await expect(page.getByTestId('medical-spatial-native-workbench')).toBeVisible()
     await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible({ timeout: 60_000 })
+
+    // M2: Create a brand-new research project and upload a synthetic NIfTI-1 volume
+    await page.getByTestId('ms-hub-new-project-btn').click()
+    await page.getByTestId('ms-new-project-name-input').fill('肺结节全流程研究')
+    await page.getByTestId('ms-new-project-id-input').fill('e2e-nodule-study')
+    await page.getByTestId('ms-create-project-submit-btn').click()
+    await expect(page.getByTestId('ms-project-card-e2e-nodule-study')).toBeVisible({ timeout: 20_000 })
+
+    const synthDir = await mkdtemp(join(tmpdir(), 'clinmesh-ms-nifti-'))
+    const synthFilePath = join(synthDir, 'phantom-chest.nii')
+    await writeFile(synthFilePath, makeSyntheticNifti1Bytes(16, 16, 12))
+    try {
+      await page.getByTestId('ms-sidebar-import-btn').click()
+      await expect(page.getByTestId('medical-spatial-import-dialog')).toBeVisible()
+      await page.getByTestId('medical-spatial-import-dialog').locator('input[type="file"]').setInputFiles(synthFilePath)
+      await page.getByTestId('ms-import-submit-btn').click()
+      await expect(page.getByTestId('native-mpr-viewer')).toBeVisible({ timeout: 60_000 })
+      await expect(page.getByTestId('mpr-canvas-axial')).toBeVisible()
+      await expect(page.getByTestId('mpr-edit-tools')).toBeVisible()
+
+      // M3: Create blank segmentation, paint a real brush stroke on axial canvas -> voxel count > 0
+      await expect(page.getByTestId('ms-create-blank-seg-btn')).toBeEnabled({ timeout: 20_000 })
+      await page.getByTestId('ms-create-blank-seg-btn').click()
+      await expect(page.getByTestId('ms-draft-undo-btn')).toBeVisible({ timeout: 45_000 })
+
+      await page.getByTestId('mpr-tool-brush').click()
+      const resAxial = page.getByTestId('mpr-canvas-axial')
+      const box = await resAxial.boundingBox()
+      expect(box).not.toBeNull()
+      const cx = box!.x + box!.width / 2
+      const cy = box!.y + box!.height / 2
+      await page.mouse.move(cx - 12, cy)
+      await page.mouse.down()
+      await page.mouse.move(cx + 12, cy, { steps: 4 })
+      await page.mouse.up()
+      // Wait for real Core annotation.applyStroke to commit and update non-zero voxel count
+      await expect(page.getByTestId('ms-segmentation-panel')).toContainText('1 次编辑', { timeout: 45_000 })
+      await expect(page.getByTestId('ms-segmentation-panel')).toContainText(/[1-9]\d*\s+vox/, { timeout: 10_000 })
+
+      // M4: Real Python 3.12 VTK 3D surface reconstruction + authoritative spatial.volume
+      await page.getByRole('tab', { name: '3D/几何' }).click()
+      await page.getByTestId('ms-reconstruct-all-btn').click()
+      await expect(page.getByTestId('ms-geometry-panel')).toContainText('三角面', { timeout: 60_000 })
+      await page.getByTestId('ms-compute-volume-btn').click()
+      await expect(page.getByTestId('ms-volume-report')).toBeVisible({ timeout: 30_000 })
+
+      // M6: Spatial comment pin + review submit & approve
+      await page.getByTestId('mpr-tool-comment').click()
+      await page.mouse.click(cx, cy)
+      await expect(page.getByTestId('ms-comment-composer')).toBeVisible()
+      await page.getByTestId('ms-comment-textarea').fill('结节中心空间锚点批注')
+      await page.getByTestId('ms-comment-submit-btn').click()
+      await expect(page.getByTestId('ms-comments-review-panel')).toContainText('结节中心空间锚点批注', { timeout: 20_000 })
+
+      await page.getByTestId('ms-review-note-input').fill('E2E 首次分割提交')
+      await page.getByTestId('ms-submit-review-btn').click()
+      await expect(page.getByTestId('ms-comments-review-panel')).toContainText('待审核', { timeout: 30_000 })
+      const approveBtn = page.locator('[data-testid^="ms-review-approve-btn-"]').first()
+      await approveBtn.click()
+      await expect(page.getByTestId('ms-comments-review-panel')).toContainText('已批准', { timeout: 30_000 })
+    } finally {
+      await rm(synthDir, { recursive: true, force: true })
+    }
 
     // Option 3 keep-alive: switching to /chat and back to /research within the same scope keeps the native workbench & lease alive
     await page.getByRole('button', { name: /聊天/ }).first().click()

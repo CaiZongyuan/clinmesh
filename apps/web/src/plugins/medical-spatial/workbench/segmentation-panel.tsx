@@ -74,7 +74,7 @@ export function SegmentationPanel({
   onOpenAiSheet,
 }: SegmentationPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const [newLabel, setNewLabel] = useState(zh ? '目标病灶' : 'Target Lesion')
+  const [newLabel, setNewLabel] = useState('Target_Lesion')
   const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
 
@@ -216,7 +216,7 @@ export function SegmentationPanel({
               className="h-7 flex-1 text-xs"
               data-testid="ms-new-seg-label-input"
               onChange={e => setNewLabel(e.target.value)}
-              placeholder={zh ? '如：右肺结节 / 肝脏' : 'e.g. Lung Nodule'}
+              placeholder={zh ? '如：Target_Lesion / Lung_Nodule' : 'e.g. Target_Lesion / Lung_Nodule'}
               value={newLabel}
             />
             <Button

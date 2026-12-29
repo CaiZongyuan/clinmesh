@@ -25,6 +25,8 @@ import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 import { SegmentationPanel } from './workbench/segmentation-panel.tsx'
 import { GeometryPanel } from './workbench/geometry-panel.tsx'
+import { CommentsReviewPanel } from './workbench/comments-review-panel.tsx'
+import { ResearchHistoryPanel } from './workbench/research-history-panel.tsx'
 import {
   MedicalSpatialEngineSettings,
   MedicalSpatialViewerPreferencesSettings,
@@ -789,7 +791,7 @@ describe('Medical Spatial native web plugin (M1)', () => {
     expect(onUndo).toHaveBeenCalledTimes(1)
     expect(onRedo).toHaveBeenCalledTimes(1)
     expect(onCompact).toHaveBeenCalledTimes(1)
-    expect(onCreateBlank).toHaveBeenCalledWith('目标病灶')
+    expect(onCreateBlank).toHaveBeenCalledWith('Target_Lesion')
   })
 
   it('triggers 3D surface reconstruction and authoritative volume calculation in GeometryPanel (M4)', () => {
@@ -937,5 +939,107 @@ describe('Medical Spatial native web plugin (M1)', () => {
       expect(configureCalled).toBe(true)
     })
     view.unmount()
+  })
+
+  it('supports spatial comments, review queue diff/approve, and read-only run replay (M6)', () => {
+    const onCreateComment = vi.fn()
+    const onJump = vi.fn()
+    const onToggleDiff = vi.fn()
+    const onApprove = vi.fn()
+    const onReplay = vi.fn()
+
+    render(
+      <CommentsReviewPanel
+        activeDiffReviewId={null}
+        activeDraft={{
+          draftId: 'd-1',
+          artifactId: 'seg-1',
+          base: { id: 'seg-1', revision: 1 },
+          baseApproved: null,
+          head: { id: 'seg-1', revision: 2 },
+          status: 'open',
+        }}
+        busyAction={null}
+        comments={[{
+          commentId: 'cmt-1',
+          message: '右肺下叶磨玻璃结节边缘需进一步细化',
+          status: 'open',
+          authorId: 'doc-1',
+          createdAt: '2026-12-29T10:00:00.000Z',
+          pointLPS: [12.5, -40.2, 85.0],
+        }]}
+        errorMessage={null}
+        locale="zh-CN"
+        onApproveReview={onApprove}
+        onClearPendingAnchor={vi.fn()}
+        onCreateComment={onCreateComment}
+        onJumpToComment={onJump}
+        onRejectReview={vi.fn()}
+        onResolveComment={vi.fn()}
+        onSubmitReview={vi.fn()}
+        onToggleReviewDiff={onToggleDiff}
+        pendingAnchorLps={[10, -20, 30]}
+        readOnly={false}
+        reviews={[{
+          reviewId: 'rev-1',
+          draftId: 'd-1',
+          artifactId: 'seg-1',
+          status: 'pending',
+          base: { id: 'seg-1', revision: 1 },
+          baseApproved: null,
+          candidate: { id: 'seg-1', revision: 2 },
+          comparisonBaseline: { id: 'seg-1', revision: 1 },
+          contentHash: 'a'.repeat(64),
+          validationId: 'val-1',
+          submittedBy: 'doc-1',
+          submittedAt: '2026-12-29T10:05:00.000Z',
+          summary: {
+            changedSegmentCount: 1,
+            totalAddedVoxels: 150,
+            totalRemovedVoxels: 20,
+            netVolumeDeltaMl: 0.13,
+            changedSlicesCount: 4,
+          },
+        }]}
+      />,
+    )
+
+    fireEvent.change(screen.getByTestId('ms-comment-textarea'), { target: { value: '建议复核第 120 层边缘' } })
+    fireEvent.click(screen.getByTestId('ms-comment-submit-btn'))
+    expect(onCreateComment).toHaveBeenCalledWith('建议复核第 120 层边缘')
+
+    fireEvent.click(screen.getByTestId('ms-comment-jump-cmt-1'))
+    expect(onJump).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId('ms-review-diff-btn-rev-1'))
+    expect(onToggleDiff).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId('ms-review-approve-btn-rev-1'))
+    expect(onApprove).toHaveBeenCalledTimes(1)
+    cleanup()
+
+    render(
+      <ResearchHistoryPanel
+        activeReplay={{
+          runId: 'run-1',
+          readOnly: true,
+          runStatus: 'completed',
+          engineVersion: '0.9.0',
+          algorithmVersion: '1.0.0',
+          manifestRef: { id: 'run-manifest-1', revision: 1 },
+          steps: [{ stepId: 's-1', operationId: 'ai.runSegmentation', status: 'succeeded' }],
+        }}
+        artifacts={[{ id: 'vol-1', kind: 'volume', name: '胸部 CT', latestRevision: 1, pinnedRef: { id: 'vol-1', revision: 1 } }]}
+        errorMessage={null}
+        loading={false}
+        locale="zh-CN"
+        onCloseReplay={vi.fn()}
+        onRefresh={vi.fn()}
+        onReplayRun={onReplay}
+        replayingRunId={null}
+        runs={[{ runId: 'run-1', status: 'completed', title: '肺结节自动分割任务', createdAt: '2026-12-29T10:00:00.000Z' }]}
+      />,
+    )
+    expect(screen.getByTestId('ms-run-replay-card').textContent).toContain('只读无副作用回放')
+    fireEvent.click(screen.getByTestId('ms-run-replay-btn-run-1'))
+    expect(onReplay).toHaveBeenCalledWith('run-1')
   })
 })
