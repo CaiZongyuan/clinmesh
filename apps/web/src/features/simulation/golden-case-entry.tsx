@@ -6,11 +6,11 @@ import {
   type CoronaryActiveRun, type CoronarySelection,
 } from '@clinmesh/contracts/inpatient-pci-data'
 import { Badge } from '@clinmesh/ui/components/badge'
-import { Button } from '@clinmesh/ui/components/button'
+import { Button, buttonVariants } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckIcon, HeartPulseIcon, PlayIcon, RotateCcwIcon, SquareIcon } from 'lucide-react'
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { CheckIcon, ExternalLinkIcon, HeartPulseIcon, PlayIcon, RotateCcwIcon, SquareIcon } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { apiGet, apiMutation, getRegistrationCatalog, newIdempotencyKey } from '../../shell/api-client.ts'
 import { ApiClientError } from '../../shell/api-transport.ts'
 import { WorkspaceCard } from '../../shell/workspace-card-layout.tsx'
@@ -121,6 +121,55 @@ type PrepareMutationInput = {
   selection: CoronarySelection
   restart?: boolean | undefined
   confirmPending?: boolean | undefined
+  previsitTab?: Window | null | undefined
+}
+
+type BlockedPrevisitState = {
+  readonly entryPath: string
+  readonly outpatientCaseId?: string | undefined
+}
+
+function resolveSafePrevisitUrl(entryPath: string | undefined): string | null {
+  if (!entryPath?.startsWith('/p/previsit#')) return null
+  try {
+    const resolved = new URL(entryPath, window.location.origin)
+    if (resolved.origin !== window.location.origin || resolved.pathname !== '/p/previsit') return null
+    return resolved.href
+  } catch {
+    return null
+  }
+}
+
+function closePrevisitPlaceholderTab(tab: Window | null | undefined): void {
+  if (!tab) return
+  try {
+    if (!tab.closed) tab.close()
+  } catch { /* ignore cross-context or already closed tab */ }
+}
+
+function deliverPrevisitInNewTab(tab: Window | null | undefined, targetUrl: string): boolean {
+  if (tab) {
+    if (tab.closed) {
+      return false
+    }
+    try {
+      try { tab.opener = null } catch { /* ignore */ }
+      tab.location.replace(targetUrl)
+      try { tab.focus() } catch { /* ignore */ }
+      return true
+    } catch {
+      closePrevisitPlaceholderTab(tab)
+      return false
+    }
+  }
+  try {
+    const fallbackTab = window.open(targetUrl, '_blank', 'noopener,noreferrer')
+    if (fallbackTab) {
+      try { fallbackTab.focus() } catch { /* ignore */ }
+      return true
+    }
+  } catch { /* ignore */ }
+  return false
 }
 
 type PromptState = {
@@ -176,6 +225,9 @@ function CaseSelection({
   )
   const [requestedPrompt, setPrompt] = useState<PromptState | null>(null)
   const [dismissedConflict, setDismissedConflict] = useState(false)
+  const [blockedPrevisit, setBlockedPrevisit] = useState<BlockedPrevisitState | null>(null)
+  const pendingPrevisitTabRef = useRef<Window | null>(null)
+  const mountedRef = useRef(true)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
   const bridge = session.actor.roleCode === 'administrator' && external
   const selected = run?.draftId === draftId
@@ -232,9 +284,45 @@ function CaseSelection({
       },
       { idempotencyKey: selection.runId, practitionerRoleId },
     ),
-    onSuccess: async (response, { selection }) => {
+    onSuccess: async (response, { selection, previsitTab }) => {
+      if (pendingPrevisitTabRef.current === previsitTab) {
+        pendingPrevisitTabRef.current = null
+      }
+      if (!mountedRef.current) {
+        closePrevisitPlaceholderTab(previsitTab)
+        await Promise.all([
+          ['golden-case-active'],
+          ['golden-case-pack', scope, selection],
+          ['synthetic-patient-profiles'],
+          ['registration-catalog', workspaceId, epoch],
+          ['doctor-queue'],
+          ['registration-synthetic-cases', workspaceId, epoch],
+        ].map(key => client.invalidateQueries({ queryKey: key })))
+        return
+      }
       setPrompt(null)
       choose(selection)
+
+      const effectivePrevisit = selection.previsitMode ?? selection.participation
+      const handoff = response.data.handoff
+      const rawEntryPath = effectivePrevisit === 'human' ? handoff?.patientEntryPath : undefined
+      const safePrevisitUrl = resolveSafePrevisitUrl(rawEntryPath)
+
+      let previsitOpened = false
+      if (safePrevisitUrl && rawEntryPath) {
+        if (onNavigate) {
+          closePrevisitPlaceholderTab(previsitTab)
+          onNavigate(rawEntryPath)
+          previsitOpened = true
+        } else if (deliverPrevisitInNewTab(previsitTab, safePrevisitUrl)) {
+          previsitOpened = true
+        } else {
+          setBlockedPrevisit({ entryPath: rawEntryPath, outpatientCaseId: handoff?.outpatientCaseId ?? undefined })
+        }
+      } else {
+        closePrevisitPlaceholderTab(previsitTab)
+      }
+
       await Promise.all([
         ['golden-case-active'],
         ['golden-case-pack', scope, selection],
@@ -243,18 +331,18 @@ function CaseSelection({
         ['doctor-queue'],
         ['registration-synthetic-cases', workspaceId, epoch],
       ].map(key => client.invalidateQueries({ queryKey: key })))
-      const effectivePrevisit = selection.previsitMode ?? selection.participation
-      const handoff = response.data.handoff
-      if (effectivePrevisit === 'human' && handoff?.patientEntryPath) {
-        const navigate = onNavigate ?? ((target: string) => window.location.assign(target))
-        navigate(handoff.patientEntryPath)
-        return
-      }
-      if (effectivePrevisit === 'ai' && handoff?.outpatientCaseId) {
+
+      if (!mountedRef.current) return
+      if ((previsitOpened || effectivePrevisit === 'ai') && handoff?.outpatientCaseId) {
         onContinue?.(handoff.outpatientCaseId)
       }
     },
-    onError: (err) => {
+    onError: (err, { previsitTab }) => {
+      if (pendingPrevisitTabRef.current === previsitTab) {
+        pendingPrevisitTabRef.current = null
+      }
+      closePrevisitPlaceholderTab(previsitTab)
+      if (!mountedRef.current) return
       if (!(err instanceof ApiClientError)) return
       const parsedRun = coronaryActiveRunSchema.safeParse(err.details?.activeRun)
       if (err.code === 'GOLDEN_CASE_ALREADY_ACTIVE' && parsedRun.success) {
@@ -296,6 +384,34 @@ function CaseSelection({
     onPendingChange?.(prepare.isPending || end.isPending)
   }, [end.isPending, onPendingChange, prepare.isPending])
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      closePrevisitPlaceholderTab(pendingPrevisitTabRef.current)
+      pendingPrevisitTabRef.current = null
+    }
+  }, [])
+
+  function openPrevisitPlaceholderTab(selection: CoronarySelection): Window | null {
+    const effectivePrevisit = selection.previsitMode ?? selection.participation
+    if (onNavigate || effectivePrevisit !== 'human' || selection.handoff !== 'automatic') {
+      return null
+    }
+    closePrevisitPlaceholderTab(pendingPrevisitTabRef.current)
+    pendingPrevisitTabRef.current = null
+    try {
+      const tab = window.open('about:blank', '_blank')
+      if (tab) {
+        try { tab.opener = null } catch { /* ignore */ }
+        pendingPrevisitTabRef.current = tab
+      }
+      return tab
+    } catch {
+      return null
+    }
+  }
+
   function buildFreshSelection(targetDraftId: CoronarySelection['draftId']): CoronarySelection {
     return {
       draftId: targetDraftId,
@@ -310,6 +426,7 @@ function CaseSelection({
   function choose(next: CoronarySelection) {
     end.reset()
     prepare.reset()
+    setBlockedPrevisit(null)
     setDraftId(next.draftId)
     const nextPrevisit = next.previsitMode ?? next.participation
     const nextHandoff = next.handoff ?? 'manual'
@@ -370,7 +487,9 @@ function CaseSelection({
 
   function handleConfirmRestart(target: CoronaryActiveRun) {
     const next = buildFreshSelection(target.draftId)
-    prepare.mutate({ selection: next, restart: true, confirmPending: target.pendingItems.length > 0 })
+    setBlockedPrevisit(null)
+    const previsitTab = openPrevisitPlaceholderTab(next)
+    prepare.mutate({ selection: next, restart: true, confirmPending: target.pendingItems.length > 0, previsitTab })
   }
 
   function start() {
@@ -381,7 +500,8 @@ function CaseSelection({
     }
     const next: CoronarySelection = selected && !status ? selected : buildFreshSelection(draftId)
     choose(next)
-    prepare.mutate({ selection: next })
+    const previsitTab = openPrevisitPlaceholderTab(next)
+    prepare.mutate({ selection: next, previsitTab })
   }
 
   const ready = status === 'brief-ready' && (session.actor.roleCode === 'outpatient-doctor' || catalog.data?.visitTypes.some(item => item.id === 'visit-specialist-cad'))
@@ -700,6 +820,35 @@ function CaseSelection({
         ) : null}
         {(previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
           ? renderPrevisit(progress.registrationId) : null}
+
+        {blockedPrevisit ? (
+          <div
+            role="alert"
+            data-agent-hidden=""
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
+          >
+            <span>
+              {zh
+                ? '浏览器拦截了新标签页，请点击右侧按钮在新标签页打开预问诊（原工作台页面将保持不变）。'
+                : 'Your browser blocked the new tab. Click to open pre-visit in a new tab while keeping this workbench open.'}
+            </span>
+            <a
+              data-agent-secret=""
+              href={blockedPrevisit.entryPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonVariants({ variant: 'default', size: 'sm' })}
+              onClick={() => {
+                const caseId = blockedPrevisit.outpatientCaseId
+                setBlockedPrevisit(null)
+                if (caseId) onContinue?.(caseId)
+              }}
+            >
+              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '在新标签页打开预问诊' : 'Open pre-visit in new tab'}</span>
+            </a>
+          </div>
+        ) : null}
 
         {bridge ? <JourneyControl zh={zh} /> : null}
         {errorText ? <p role="alert" className="w-full text-sm text-destructive">{errorText}</p> : null}
