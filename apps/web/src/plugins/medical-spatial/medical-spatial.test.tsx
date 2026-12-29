@@ -19,9 +19,11 @@ import {
 import { parseMsbgBinarySurface } from './core/msbg-surface.ts'
 import { createBlankNiftiMaskBytes, createSyntheticNifti1VolumeBytes } from './core/blank-mask.ts'
 import { MedicalSpatialCoreClient } from './core/core-client.ts'
+import { SequentialMutationQueue } from './core/stroke-queue.ts'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 import { ResearchWorkbench } from './workbench/research-workbench.tsx'
+import { SegmentationPanel } from './workbench/segmentation-panel.tsx'
 
 function makeSessionContext(overrides: Partial<SessionContext['actor']> = {}): SessionContext {
   return {
@@ -677,5 +679,107 @@ describe('Medical Spatial native web plugin (M1)', () => {
       dtype: 'uint8',
     })
     expect(blankMask.byteLength).toBeGreaterThan(20)
+  })
+
+  it('serializes segmentation mutations in FIFO order and gates draft controls by readOnly in SegmentationPanel (M3)', async () => {
+    const queue = new SequentialMutationQueue()
+    const order: string[] = []
+    let releaseFirst!: () => void
+    const p1 = queue.enqueue(async () => {
+      order.push('start-1')
+      await new Promise<void>(resolve => { releaseFirst = resolve })
+      order.push('end-1')
+      return 1
+    })
+    const p2 = queue.enqueue(async () => {
+      order.push('start-2')
+      order.push('end-2')
+      return 2
+    })
+    expect(queue.pendingCount).toBe(2)
+    await Promise.resolve()
+    releaseFirst()
+    expect(await Promise.all([p1, p2])).toEqual([1, 2])
+    expect(order).toEqual(['start-1', 'end-1', 'start-2', 'end-2'])
+    expect(queue.pendingCount).toBe(0)
+    queue.dispose()
+
+    const onUndo = vi.fn()
+    const onRedo = vi.fn()
+    const onCompact = vi.fn()
+    const onCreateBlank = vi.fn()
+
+    // Read-only mode hides draft edit & blank creation controls
+    render(
+      <SegmentationPanel
+        activeDraft={null}
+        activeSegmentId="seg-1"
+        activeSegmentationRef={{ id: 'seg-art', revision: 2 }}
+        busyAction={null}
+        canCreateBlank
+        editCount={0}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={onCompact}
+        onCreateBlankSegmentation={onCreateBlank}
+        onOpenDraft={vi.fn()}
+        onRedo={onRedo}
+        onRenameSegment={vi.fn()}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={onUndo}
+        overlays={[{ id: 'seg-1', name: '右肺结节', colorRgb: [56, 189, 248], visible: true, opacity: 1 }]}
+        pendingEdits={0}
+        readOnly
+        segments={[{ segmentId: 'seg-1', segmentNumber: 1, label: '右肺结节', voxelCount: 420, volumeMm3: 210, volumeMl: 0.21 }]}
+      />,
+    )
+    expect(screen.queryByTestId('ms-create-blank-seg-btn')).toBeNull()
+    expect(screen.queryByTestId('ms-draft-undo-btn')).toBeNull()
+    expect(screen.getByTestId('ms-segment-volume-seg-1').textContent).toContain('0.21 mL')
+    cleanup()
+
+    // Writable mode renders create, undo, redo, checkpoint controls
+    render(
+      <SegmentationPanel
+        activeDraft={{
+          draftId: 'draft-1',
+          artifactId: 'seg-art',
+          base: { id: 'seg-art', revision: 1 },
+          baseApproved: null,
+          head: { id: 'seg-art', revision: 3 },
+          status: 'open',
+        }}
+        activeSegmentId="seg-1"
+        activeSegmentationRef={{ id: 'seg-art', revision: 3 }}
+        busyAction={null}
+        canCreateBlank
+        editCount={2}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={onCompact}
+        onCreateBlankSegmentation={onCreateBlank}
+        onOpenDraft={vi.fn()}
+        onRedo={onRedo}
+        onRenameSegment={vi.fn()}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={onUndo}
+        overlays={[{ id: 'seg-1', name: '右肺结节', colorRgb: [56, 189, 248], visible: true, opacity: 1 }]}
+        pendingEdits={0}
+        readOnly={false}
+        segments={[{ segmentId: 'seg-1', segmentNumber: 1, label: '右肺结节', voxelCount: 420, volumeMm3: 210, volumeMl: 0.21 }]}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-draft-undo-btn'))
+    fireEvent.click(screen.getByTestId('ms-draft-redo-btn'))
+    fireEvent.click(screen.getByTestId('ms-draft-compact-btn'))
+    fireEvent.click(screen.getByTestId('ms-create-blank-seg-btn'))
+    expect(onUndo).toHaveBeenCalledTimes(1)
+    expect(onRedo).toHaveBeenCalledTimes(1)
+    expect(onCompact).toHaveBeenCalledTimes(1)
+    expect(onCreateBlank).toHaveBeenCalledWith('目标病灶')
   })
 })

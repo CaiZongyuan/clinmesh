@@ -346,35 +346,65 @@ export class NativeVolumeStore {
     this.#emit()
   }
 
-  async hydrateSegmentMask(segRef: ArtifactRef, segmentId: string): Promise<void> {
+  invalidateSegmentMask(segRef: ArtifactRef, segmentId: string): void {
+    this.#masks3D.delete(this.#maskCacheKey(segRef, segmentId))
+    this.#maskVersion += 1
+    this.#emit()
+  }
+
+  async hydrateSegmentMask(segRef: ArtifactRef, segmentId: string, force = false): Promise<void> {
     if (this.#disposed || this.#slicePixels === 0 || this.#nz === 0) return
     const key = this.#maskCacheKey(segRef, segmentId)
-    if (this.#masks3D.has(key) || this.#inFlightMasks.has(key)) return
+    if (!force && (this.#masks3D.has(key) || this.#inFlightMasks.has(key))) return
     const signal = this.#abortController.signal
 
     const promise = (async () => {
       try {
-        const res = await this.#client.execOp('segmentation.readMask', {
-          projectId: this.projectId,
-          input: {
-            segmentationRef: segRef,
-            segmentId,
-            encoding: 'asset',
-          },
-          signal,
-        })
-        const data = res.data as Record<string, unknown> | undefined
-        const assetId = typeof data?.assetId === 'string' ? data.assetId : undefined
-        if (assetId) {
-          const asset = await this.#client.readAsset(assetId, { projectId: this.projectId, signal })
+        const totalVoxels = this.#slicePixels * this.#nz
+        const full = new Uint8Array(totalVoxels)
+        const batchSlices = Math.min(32, Math.max(8, this.#nz))
+        let hasAny = false
+
+        for (let zStart = 0; zStart < this.#nz; zStart += batchSlices) {
           if (this.#disposed || signal.aborted) return
-          const totalVoxels = this.#slicePixels * this.#nz
-          if (asset.bytes.byteLength >= totalVoxels) {
-            this.#masks3D.set(key, asset.bytes.slice(0, totalVoxels))
-            this.#maskVersion += 1
-            this.#emit()
+          const zEnd = Math.min(this.#nz, zStart + batchSlices)
+          const res = await this.#client.readSegmentationMask({
+            projectId: this.projectId,
+            segmentation: segRef,
+            segmentId,
+            zRange: [zStart, zEnd],
+            signal,
+          })
+          if (this.#disposed || signal.aborted) return
+          if (res.empty || res.rawBytes.byteLength === 0) continue
+          hasAny = true
+          const dz = zEnd - zStart
+          for (let localZ = 0; localZ < dz; localZ += 1) {
+            const z = zStart + localZ
+            const dstOffset = z * this.#slicePixels
+            if (res.encoding === 'u8-base64') {
+              const srcStart = localZ * this.#slicePixels
+              const slice = res.rawBytes.subarray(srcStart, srcStart + this.#slicePixels)
+              full.set(slice, dstOffset)
+            } else {
+              const stride = res.rowStrideBytes
+              const sliceOffset = localZ * this.#ny * stride
+              for (let y = 0; y < this.#ny; y += 1) {
+                const rowByteOffset = sliceOffset + y * stride
+                const rowDst = dstOffset + y * this.#nx
+                for (let x = 0; x < this.#nx; x += 1) {
+                  const byteVal = res.rawBytes[rowByteOffset + (x >> 3)] ?? 0
+                  full[rowDst + x] = (byteVal >> (x & 7)) & 1
+                }
+              }
+            }
           }
         }
+
+        if (this.#disposed || signal.aborted) return
+        this.#masks3D.set(key, hasAny ? full : new Uint8Array(totalVoxels))
+        this.#maskVersion += 1
+        this.#emit()
       } catch {
         // Non-fatal: mask overlay can still be refreshed after next commit.
       } finally {

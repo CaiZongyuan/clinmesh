@@ -23,7 +23,7 @@ import {
   SparklesIcon,
   UploadIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
 import { NativeMprViewer } from '../components/native-mpr-viewer.tsx'
 import type {
@@ -33,12 +33,29 @@ import type {
   MprSpatialCommentPin,
   MprStrokeEvent,
 } from '../components/mpr-viewport.tsx'
-import type { CoreArtifactSummary, CoreProjectSummary, MedicalSpatialCoreClient } from '../core/core-client.ts'
-import type { ArtifactRef, DistanceMeasurementRecord, MprPlane, Vec3 } from '../core/mpr-geometry.ts'
+import type {
+  CoreArtifactSummary,
+  CoreDraftSummary,
+  CoreProjectSummary,
+  CoreSegmentSummary,
+  MedicalSpatialCoreClient,
+} from '../core/core-client.ts'
+import { createBlankNiftiMaskBytes } from '../core/blank-mask.ts'
+import {
+  SEGMENT_PALETTE_RGB,
+  describePlaneGeometry,
+  planePixelToWorldLPS,
+  type ArtifactRef,
+  type DistanceMeasurementRecord,
+  type MprPlane,
+  type Vec3,
+} from '../core/mpr-geometry.ts'
 import type { SurfaceMeshLayer } from '../core/msbg-surface.ts'
+import { SequentialMutationQueue } from '../core/stroke-queue.ts'
 import { NativeVolumeStore } from '../core/volume-store.ts'
 import { ImportImagingDialog } from './import-dialog.tsx'
 import { CreateProjectDialog, ImportProjectArchiveDialog } from './project-dialogs.tsx'
+import { SegmentationPanel } from './segmentation-panel.tsx'
 
 type NavSection = 'directory' | 'projects' | 'library'
 
@@ -63,6 +80,7 @@ export function ResearchWorkbench({
   spatialSession,
   client,
   readOnly,
+  onDirtyChange,
 }: ResearchWorkbenchProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
@@ -84,14 +102,54 @@ export function ResearchWorkbench({
   const [exportingProjectId, setExportingProjectId] = useState<string | null>(null)
   const [actionBanner, setActionBanner] = useState<{ readonly kind: 'info' | 'error'; readonly message: string } | null>(null)
 
-  // Extension state wired cleanly for M3/M4/M5/M6
-  const [segments] = useState<readonly MprSegmentOverlay[]>([])
-  const [activeSegmentId] = useState<string | null>(null)
+  // M3 interactive segmentation & draft state
+  const [segmentSummaries, setSegmentSummaries] = useState<CoreSegmentSummary[]>([])
+  const [segmentVisibility, setSegmentVisibility] = useState<Record<string, boolean>>({})
+  const [segmentOpacity, setSegmentOpacity] = useState<Record<string, number>>({})
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null)
+  const [activeDraft, setActiveDraft] = useState<CoreDraftSummary | null>(null)
+  const [draftEditCount, setDraftEditCount] = useState(0)
+  const [pendingEdits, setPendingEdits] = useState(0)
+  const [segBusyAction, setSegBusyAction] = useState<string | null>(null)
+  const [segErrorMessage, setSegErrorMessage] = useState<string | null>(null)
+
+  const mutationQueueRef = useRef<SequentialMutationQueue | null>(null)
+  const draftHeadRef = useRef<ArtifactRef | null>(null)
+  const activeDraftRef = useRef<CoreDraftSummary | null>(null)
+  draftHeadRef.current = activeDraft?.head ?? activeSegmentationRef
+  activeDraftRef.current = activeDraft
+
+  // M4/M5/M6 state slots
   const [surfaceLayers] = useState<readonly SurfaceMeshLayer[]>([])
   const [measurements, setMeasurements] = useState<DistanceMeasurementRecord[]>([])
   const [commentPins] = useState<readonly MprSpatialCommentPin[]>([])
   const [reviewDiff] = useState<MprReviewDiffOverlay | null>(null)
   const [crosshairOverride] = useState<readonly [number, number, number] | null>(null)
+
+  const segments = useMemo<MprSegmentOverlay[]>(() => (
+    segmentSummaries.map((seg, idx) => ({
+      id: seg.segmentId,
+      name: seg.label,
+      colorRgb: SEGMENT_PALETTE_RGB[idx % SEGMENT_PALETTE_RGB.length]!,
+      visible: segmentVisibility[seg.segmentId] ?? true,
+      opacity: segmentOpacity[seg.segmentId] ?? 1,
+    }))
+  ), [segmentOpacity, segmentSummaries, segmentVisibility])
+
+  useEffect(() => {
+    const queue = new SequentialMutationQueue()
+    mutationQueueRef.current = queue
+    const unsub = queue.subscribe(() => setPendingEdits(queue.pendingCount))
+    return () => {
+      unsub()
+      queue.dispose()
+      mutationQueueRef.current = null
+    }
+  }, [openStudy?.projectId, openStudy?.volumeRef.id])
+
+  useEffect(() => {
+    onDirtyChange?.(draftEditCount > 0 && activeDraft?.status === 'open')
+  }, [activeDraft?.status, draftEditCount, onDirtyChange])
 
   const projectsQuery = useQuery({
     queryKey: ['ms-projects', spatialSession.leaseId],
@@ -166,10 +224,17 @@ export function ResearchWorkbench({
     })
   }, [client, openStudy])
 
+  const [volumeHasGrid, setVolumeHasGrid] = useState(false)
+
   useEffect(() => {
+    setVolumeHasGrid(false)
     if (!volumeStore) return
+    const unsub = volumeStore.subscribe(() => {
+      if (volumeStore.grid !== null) setVolumeHasGrid(true)
+    })
     void volumeStore.startHydration(0.5)
     return () => {
+      unsub()
       volumeStore.dispose()
     }
   }, [volumeStore])
@@ -237,13 +302,338 @@ export function ResearchWorkbench({
     ])
   }, [])
 
-  const handleStrokeComplete = useCallback((_event: MprStrokeEvent) => {
-    // Wired in M3 segmentation controller
-  }, [])
+  // Inspect active segmentation, discover open draft, and hydrate visible 3D segment masks
+  useEffect(() => {
+    if (!openStudy || !activeSegmentationRef || !volumeStore) {
+      setSegmentSummaries([])
+      setActiveDraft(null)
+      setDraftEditCount(0)
+      setActiveSegmentId(null)
+      return
+    }
+    const controller = new AbortController()
+    const projectId = openStudy.projectId
+    const segRef = activeSegmentationRef
 
-  const handlePolygonComplete = useCallback((_event: MprPolygonEvent) => {
-    // Wired in M3 segmentation controller
-  }, [])
+    void (async () => {
+      try {
+        setSegErrorMessage(null)
+        const drafts = await client.listDrafts(projectId, segRef.id, controller.signal).catch(() => [])
+        const openDraft = drafts.find(d => d.status === 'open') ?? null
+        const effectiveRef = openDraft ? openDraft.head : segRef
+        if (controller.signal.aborted) return
+
+        if (openDraft) {
+          setActiveDraft(openDraft)
+          const inspectedDraft = await client.inspectDraft(projectId, openDraft.draftId, controller.signal)
+          if (controller.signal.aborted) return
+          setSegmentSummaries(inspectedDraft.segments)
+          setDraftEditCount(inspectedDraft.editCount)
+          setActiveSegmentId(prev => (
+            prev && inspectedDraft.segments.some(s => s.segmentId === prev)
+              ? prev
+              : (inspectedDraft.segments[0]?.segmentId ?? null)
+          ))
+          if (effectiveRef.revision !== segRef.revision) {
+            setActiveSegmentationRef(effectiveRef)
+          }
+          for (const seg of inspectedDraft.segments) {
+            void volumeStore.hydrateSegmentMask(effectiveRef, seg.segmentId)
+          }
+        } else {
+          setActiveDraft(null)
+          setDraftEditCount(0)
+          const inspected = await client.inspectSegmentation(projectId, segRef, controller.signal)
+          if (controller.signal.aborted) return
+          setSegmentSummaries(inspected.segments)
+          setActiveSegmentId(prev => (
+            prev && inspected.segments.some(s => s.segmentId === prev)
+              ? prev
+              : (inspected.segments[0]?.segmentId ?? null)
+          ))
+          for (const seg of inspected.segments) {
+            void volumeStore.hydrateSegmentMask(segRef, seg.segmentId)
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setSegErrorMessage(error instanceof Error ? error.message : String(error))
+        }
+      }
+    })()
+
+    return () => {
+      controller.abort()
+    }
+  }, [activeSegmentationRef?.id, activeSegmentationRef?.revision, client, openStudy?.projectId, openStudy?.volumeRef.id, volumeStore])
+
+  const ensureOpenDraft = useCallback(async (projectId: string, baseRef: ArtifactRef): Promise<CoreDraftSummary> => {
+    const existing = activeDraftRef.current
+    if (existing && existing.status === 'open' && existing.artifactId === baseRef.id) {
+      return existing
+    }
+    const created = await client.createDraft(projectId, baseRef)
+    activeDraftRef.current = created
+    draftHeadRef.current = created.head
+    setActiveDraft(created)
+    return created
+  }, [client])
+
+  const syncAfterDraftMutation = useCallback(async (
+    projectId: string,
+    draftId: string,
+    nextHead: ArtifactRef,
+    segmentIdToRefresh?: string,
+  ) => {
+    draftHeadRef.current = nextHead
+    setActiveSegmentationRef(nextHead)
+    const inspected = await client.inspectDraft(projectId, draftId)
+    activeDraftRef.current = inspected.draft
+    setActiveDraft(inspected.draft)
+    setSegmentSummaries(inspected.segments)
+    setDraftEditCount(inspected.editCount)
+    if (volumeStore) {
+      if (segmentIdToRefresh) {
+        await volumeStore.hydrateSegmentMask(nextHead, segmentIdToRefresh, true)
+      } else {
+        for (const seg of inspected.segments) {
+          await volumeStore.hydrateSegmentMask(nextHead, seg.segmentId, true)
+        }
+      }
+    }
+    void refreshWorkspace(projectId)
+  }, [client, refreshWorkspace, volumeStore])
+
+  const handleCreateBlankSegmentation = useCallback(async (label: string) => {
+    if (!openStudy || !volumeStore?.grid || readOnly) return
+    setSegBusyAction('create-blank')
+    setSegErrorMessage(null)
+    try {
+      const maskBytes = await createBlankNiftiMaskBytes(volumeStore.grid)
+      const segId = `seg-${Date.now().toString(36)}`
+      const imported = await client.importNiftiMask({
+        projectId: openStudy.projectId,
+        referenceVolume: openStudy.volumeRef,
+        fileName: 'blank.nii.gz',
+        bytes: maskBytes,
+        segmentId: segId,
+        segmentLabel: label,
+        segmentationName: label,
+      })
+      if (!imported.segmentationRef) {
+        throw new Error(zh ? '创建空白分割失败：未返回分割工件引用。' : 'Failed to create blank segmentation.')
+      }
+      const draft = await client.createDraft(openStudy.projectId, imported.segmentationRef)
+      activeDraftRef.current = draft
+      draftHeadRef.current = draft.head
+      setActiveDraft(draft)
+      setActiveSegmentationRef(draft.head)
+      setActiveSegmentId(segId)
+      await syncAfterDraftMutation(openStudy.projectId, draft.draftId, draft.head, segId)
+    } catch (error) {
+      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSegBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, syncAfterDraftMutation, volumeStore, zh])
+
+  const handleOpenDraft = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef || readOnly) return
+    setSegBusyAction('open-draft')
+    setSegErrorMessage(null)
+    try {
+      const draft = await ensureOpenDraft(openStudy.projectId, activeSegmentationRef)
+      await syncAfterDraftMutation(openStudy.projectId, draft.draftId, draft.head)
+    } catch (error) {
+      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSegBusyAction(null)
+    }
+  }, [activeSegmentationRef, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation])
+
+  const handleStrokeComplete = useCallback((event: MprStrokeEvent) => {
+    if (readOnly || !openStudy || !volumeStore?.grid || !activeSegmentationRef || !activeSegmentId) {
+      if (!readOnly && !activeSegmentationRef) {
+        setSegErrorMessage(zh ? '请先在右侧「分割」面板新建或选择一个分割图层后再涂抹。' : 'Create or select a segmentation layer before painting.')
+      }
+      return
+    }
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const grid = volumeStore.grid
+    const projectId = openStudy.projectId
+    const segId = activeSegmentId
+    const pointsLPS = event.pointsPixel.map(([u, v]) =>
+      planePixelToWorldLPS(grid, event.plane, event.sliceIndex, u, v),
+    )
+
+    void queue.enqueue(async () => {
+      try {
+        setSegErrorMessage(null)
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.applyStroke({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          segmentId: segId,
+          operation: event.operation,
+          plane: event.plane,
+          sliceIndex: event.sliceIndex,
+          pointsLPS,
+          radiusMm: event.radiusMm,
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, segId)
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      }
+    })
+  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, volumeStore, zh])
+
+  const handlePolygonComplete = useCallback((event: MprPolygonEvent) => {
+    if (readOnly || !openStudy || !volumeStore?.grid || !activeSegmentationRef || !activeSegmentId) {
+      if (!readOnly && !activeSegmentationRef) {
+        setSegErrorMessage(zh ? '请先在右侧「分割」面板新建或选择一个分割图层后再闭合轮廓。' : 'Create or select a segmentation layer first.')
+      }
+      return
+    }
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const grid = volumeStore.grid
+    const desc = describePlaneGeometry(grid, event.plane)
+    const projectId = openStudy.projectId
+    const segId = activeSegmentId
+    const polygonLPS = event.pointsPixel.map(([u, v]) =>
+      planePixelToWorldLPS(grid, event.plane, event.sliceIndex, u, v),
+    )
+    const action = event.tool === 'contour-fill'
+      ? 'fill'
+      : event.tool === 'scissors-cut'
+        ? 'scissors-cut-inside'
+        : 'scissors-keep-inside'
+
+    void queue.enqueue(async () => {
+      try {
+        setSegErrorMessage(null)
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.applyContour({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          segmentId: segId,
+          action,
+          plane: event.plane,
+          sliceIndex: event.sliceIndex,
+          polygonLPS,
+          normalLPS: desc.normalLPS,
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, segId)
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      }
+    })
+  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, volumeStore, zh])
+
+  const handleUndo = useCallback(() => {
+    if (readOnly || !openStudy || !activeDraftRef.current) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    void queue.enqueue(async () => {
+      setSegBusyAction('undo')
+      setSegErrorMessage(null)
+      try {
+        const draft = activeDraftRef.current
+        const head = draftHeadRef.current
+        if (!draft || !head) return
+        const res = await client.undoDraft(projectId, draft.draftId, head)
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head)
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [client, openStudy, readOnly, syncAfterDraftMutation])
+
+  const handleRedo = useCallback(() => {
+    if (readOnly || !openStudy || !activeDraftRef.current) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    void queue.enqueue(async () => {
+      setSegBusyAction('redo')
+      setSegErrorMessage(null)
+      try {
+        const draft = activeDraftRef.current
+        const head = draftHeadRef.current
+        if (!draft || !head) return
+        const res = await client.redoDraft(projectId, draft.draftId, head)
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head)
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [client, openStudy, readOnly, syncAfterDraftMutation])
+
+  const handleCompactCheckpoint = useCallback(() => {
+    if (readOnly || !openStudy || !activeDraftRef.current) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    void queue.enqueue(async () => {
+      setSegBusyAction('compact')
+      setSegErrorMessage(null)
+      try {
+        const draft = activeDraftRef.current
+        const head = draftHeadRef.current
+        if (!draft || !head) return
+        const nextHead = await client.compactDraftCheckpoint(projectId, draft.draftId, head)
+        await syncAfterDraftMutation(projectId, draft.draftId, nextHead)
+        setActionBanner({
+          kind: 'info',
+          message: zh ? `已保存紧凑修订检查点（${nextHead.id}@${nextHead.revision}）` : `Checkpoint compacted (${nextHead.id}@${nextHead.revision})`,
+        })
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [client, openStudy, readOnly, syncAfterDraftMutation, zh])
+
+  const handleRenameSegment = useCallback((segmentId: string, nextLabel: string) => {
+    if (readOnly || !openStudy || !activeDraftRef.current) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    void queue.enqueue(async () => {
+      setSegBusyAction('rename')
+      setSegErrorMessage(null)
+      try {
+        const draft = activeDraftRef.current
+        const head = draftHeadRef.current
+        if (!draft || !head) return
+        const nextHead = await client.updateSegmentSemantics({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead: head,
+          segmentId,
+          label: nextLabel,
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, nextHead, segmentId)
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [client, openStudy, readOnly, syncAfterDraftMutation])
 
   const handleCommentPointPick = useCallback((_pointLps: Vec3, _plane: MprPlane, _sliceIndex: number) => {
     // Wired in M6 spatial comment controller
@@ -580,16 +970,30 @@ export function ResearchWorkbench({
                       <TabsTrigger className="text-xs" value="history">{zh ? '记录' : 'Runs'}</TabsTrigger>
                     </TabsList>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="segmentation">
-                      <div className="space-y-2 text-muted-foreground">
-                        <p className="font-medium text-foreground">{zh ? '分割图层与草稿修订' : 'Segmentation & Drafts'}</p>
-                        <p className="text-[11px] leading-relaxed">
-                          {zh
-                            ? '当前项目共有 '
-                            : 'Active project has '}
-                          <span className="font-mono font-medium text-foreground">{activeSegmentations.length}</span>
-                          {zh ? ' 个分割修订。交互式笔刷/多边形/剪刀与草稿修订将在 M3 接入此面板。' : ' segmentations.'}
-                        </p>
-                      </div>
+                      <SegmentationPanel
+                        activeDraft={activeDraft}
+                        activeSegmentId={activeSegmentId}
+                        activeSegmentationRef={activeSegmentationRef}
+                        busyAction={segBusyAction}
+                        canCreateBlank={volumeHasGrid}
+                        editCount={draftEditCount}
+                        errorMessage={segErrorMessage}
+                        locale={locale}
+                        onChangeSegmentOpacity={(segId, op) => setSegmentOpacity(prev => ({ ...prev, [segId]: op }))}
+                        onCompactCheckpoint={handleCompactCheckpoint}
+                        onCreateBlankSegmentation={label => void handleCreateBlankSegmentation(label)}
+                        onOpenDraft={() => void handleOpenDraft()}
+                        onRedo={handleRedo}
+                        onRenameSegment={handleRenameSegment}
+                        onRequestSubmitReview={() => setInspectorTab('review')}
+                        onSelectSegment={setActiveSegmentId}
+                        onToggleSegmentVisible={segId => setSegmentVisibility(prev => ({ ...prev, [segId]: !(prev[segId] ?? true) }))}
+                        onUndo={handleUndo}
+                        overlays={segments}
+                        pendingEdits={pendingEdits}
+                        readOnly={readOnly}
+                        segments={segmentSummaries}
+                      />
                     </TabsContent>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="geometry">
                       <div className="space-y-2 text-muted-foreground">

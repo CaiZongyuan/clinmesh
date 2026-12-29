@@ -199,6 +199,42 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+export function base64ToBytes(encoded: string): Uint8Array {
+  if (!encoded) return new Uint8Array(0)
+  const binary = atob(encoded)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i)
+  }
+  return out
+}
+
+export interface CoreSegmentSummary {
+  readonly segmentId: string
+  readonly segmentNumber: number
+  readonly label: string
+  readonly voxelCount: number
+  readonly volumeMm3: number
+  readonly volumeMl: number
+}
+
+export interface CoreDraftSummary {
+  readonly draftId: string
+  readonly artifactId: string
+  readonly base: ArtifactRef
+  readonly baseApproved: ArtifactRef | null
+  readonly head: ArtifactRef
+  readonly status: 'open' | 'submitted' | 'closed'
+  readonly updatedAt?: string | undefined
+}
+
+export interface CoreReadMaskOutput {
+  readonly empty: boolean
+  readonly encoding: 'u8-base64' | 'bitpack-base64'
+  readonly rowStrideBytes: number
+  readonly rawBytes: Uint8Array
+}
+
 export function sanitizeUploadFileName(rawName: string, fallback = 'file.bin'): string {
   const base = rawName.split(/[/\\]/).pop()?.trim() ?? ''
   let filtered = ''
@@ -777,6 +813,300 @@ export class MedicalSpatialCoreClient {
       projectName: typeof raw.projectName === 'string' ? raw.projectName : (options.projectName ?? '导入项目'),
       raw,
     }
+  }
+
+  async readSegmentationMask(options: {
+    readonly projectId: string
+    readonly segmentation: ArtifactRef
+    readonly segmentId: string
+    readonly zSlice?: number | undefined
+    readonly zRange?: readonly [number, number] | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<CoreReadMaskOutput> {
+    const env = await this.execOp('segmentation.readMask', {
+      projectId: options.projectId,
+      input: {
+        segmentation: options.segmentation,
+        segmentId: options.segmentId,
+        ...(options.zSlice !== undefined ? { zSlice: options.zSlice } : {}),
+        ...(options.zRange !== undefined ? { zRange: [options.zRange[0], options.zRange[1]] } : {}),
+      },
+      signal: options.signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const empty = Boolean(data.empty)
+    const encoding = data.encoding === 'u8-base64' ? 'u8-base64' : 'bitpack-base64'
+    const rowStrideBytes = typeof data.rowStrideBytes === 'number' ? data.rowStrideBytes : 0
+    const dataBase64 = typeof data.dataBase64 === 'string' ? data.dataBase64 : ''
+    return {
+      empty,
+      encoding,
+      rowStrideBytes,
+      rawBytes: empty ? new Uint8Array(0) : base64ToBytes(dataBase64),
+    }
+  }
+
+  async inspectSegmentation(
+    projectId: string,
+    segmentation: ArtifactRef,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly targetVolume: ArtifactRef | null
+    readonly approvedHead: ArtifactRef | null
+    readonly segments: CoreSegmentSummary[]
+  }> {
+    const env = await this.execOp('segmentation.inspect', {
+      projectId,
+      input: { segmentation },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawSegs = Array.isArray(data.segments) ? data.segments : []
+    const segments: CoreSegmentSummary[] = []
+    for (const entry of rawSegs) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.segmentId !== 'string') continue
+      segments.push({
+        segmentId: rec.segmentId,
+        segmentNumber: typeof rec.segmentNumber === 'number' ? rec.segmentNumber : segments.length + 1,
+        label: typeof rec.label === 'string' && rec.label.length > 0 ? rec.label : rec.segmentId,
+        voxelCount: typeof rec.voxelCount === 'number' ? rec.voxelCount : 0,
+        volumeMm3: typeof rec.volumeMm3 === 'number' ? rec.volumeMm3 : 0,
+        volumeMl: typeof rec.volumeMl === 'number' ? rec.volumeMl : 0,
+      })
+    }
+    return {
+      targetVolume: extractArtifactRefFromUnknown(data.targetVolume) ?? extractArtifactRefFromUnknown(data.referenceVolume),
+      approvedHead: extractArtifactRefFromUnknown(data.approvedHead),
+      segments,
+    }
+  }
+
+  async listDrafts(projectId: string, artifactId?: string, signal?: AbortSignal): Promise<CoreDraftSummary[]> {
+    const env = await this.execOp('draft.list', {
+      projectId,
+      input: artifactId ? { artifactId } : {},
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const items = Array.isArray(data.items) ? data.items : []
+    const drafts: CoreDraftSummary[] = []
+    for (const entry of items) {
+      const rec = asRecord(entry)
+      const base = extractArtifactRefFromUnknown(rec?.base)
+      const head = extractArtifactRefFromUnknown(rec?.head)
+      if (!rec || typeof rec.draftId !== 'string' || typeof rec.artifactId !== 'string' || !base || !head) continue
+      const status = rec.status === 'submitted' || rec.status === 'closed' ? rec.status : 'open'
+      drafts.push({
+        draftId: rec.draftId,
+        artifactId: rec.artifactId,
+        base,
+        baseApproved: extractArtifactRefFromUnknown(rec.baseApproved),
+        head,
+        status,
+        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : undefined,
+      })
+    }
+    return drafts
+  }
+
+  async createDraft(projectId: string, base: ArtifactRef): Promise<CoreDraftSummary> {
+    const env = await this.execOp('draft.create', {
+      projectId,
+      idempotencyKey: `clinmesh-draft-create-${base.id}-${base.revision}-${Date.now()}`,
+      input: { base },
+    })
+    const data = asRecord(env.data) ?? {}
+    const draftRec = asRecord(data.draft) ?? data
+    const draftId = typeof draftRec.draftId === 'string' ? draftRec.draftId : `draft-${Date.now()}`
+    const head = extractArtifactRefFromUnknown(data.head) ?? extractArtifactRefFromUnknown(draftRec.head) ?? base
+    const resolvedBase = extractArtifactRefFromUnknown(data.base) ?? extractArtifactRefFromUnknown(draftRec.base) ?? base
+    return {
+      draftId,
+      artifactId: typeof draftRec.artifactId === 'string' ? draftRec.artifactId : base.id,
+      base: resolvedBase,
+      baseApproved: extractArtifactRefFromUnknown(data.baseApproved) ?? extractArtifactRefFromUnknown(draftRec.baseApproved),
+      head,
+      status: 'open',
+      updatedAt: typeof draftRec.updatedAt === 'string' ? draftRec.updatedAt : undefined,
+    }
+  }
+
+  async inspectDraft(projectId: string, draftId: string, signal?: AbortSignal): Promise<{
+    readonly draft: CoreDraftSummary
+    readonly segments: CoreSegmentSummary[]
+    readonly editCount: number
+  }> {
+    const env = await this.execOp('draft.inspect', {
+      projectId,
+      input: { draftId },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const draftRec = asRecord(data.draft) ?? {}
+    const base = extractArtifactRefFromUnknown(draftRec.base) ?? { id: String(draftRec.artifactId ?? ''), revision: 1 }
+    const head = extractArtifactRefFromUnknown(draftRec.head) ?? base
+    const status = draftRec.status === 'submitted' || draftRec.status === 'closed' ? draftRec.status : 'open'
+    const rawSegs = Array.isArray(data.segmentSummary) ? data.segmentSummary : []
+    const segments: CoreSegmentSummary[] = []
+    for (const entry of rawSegs) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.segmentId !== 'string') continue
+      segments.push({
+        segmentId: rec.segmentId,
+        segmentNumber: typeof rec.segmentNumber === 'number' ? rec.segmentNumber : segments.length + 1,
+        label: typeof rec.label === 'string' && rec.label.length > 0 ? rec.label : rec.segmentId,
+        voxelCount: typeof rec.voxelCount === 'number' ? rec.voxelCount : 0,
+        volumeMm3: typeof rec.volumeMm3 === 'number' ? rec.volumeMm3 : 0,
+        volumeMl: typeof rec.volumeMl === 'number' ? rec.volumeMl : 0,
+      })
+    }
+    const totals = asRecord(data.totals)
+    return {
+      draft: {
+        draftId: typeof draftRec.draftId === 'string' ? draftRec.draftId : draftId,
+        artifactId: typeof draftRec.artifactId === 'string' ? draftRec.artifactId : head.id,
+        base,
+        baseApproved: extractArtifactRefFromUnknown(draftRec.baseApproved),
+        head,
+        status,
+        updatedAt: typeof draftRec.updatedAt === 'string' ? draftRec.updatedAt : undefined,
+      },
+      segments,
+      editCount: typeof totals?.editCount === 'number' ? totals.editCount : 0,
+    }
+  }
+
+  async applyStroke(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly segmentId: string
+    readonly operation: 'paint' | 'erase'
+    readonly plane: 'axial' | 'coronal' | 'sagittal'
+    readonly sliceIndex: number
+    readonly pointsLPS: ReadonlyArray<readonly [number, number, number]>
+    readonly radiusMm: number
+  }): Promise<{ readonly head: ArtifactRef; readonly changed: boolean; readonly addedVoxels: number; readonly removedVoxels: number }> {
+    const data = await this.runOpAndWait('annotation.applyStroke', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-stroke-${options.draftId}-${options.expectedHead.revision}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        segmentId: options.segmentId,
+        operation: options.operation,
+        plane: options.plane,
+        sliceIndex: options.sliceIndex,
+        pointsLPS: options.pointsLPS.map(p => [p[0], p[1], p[2]]),
+        radiusMm: options.radiusMm,
+        unit: 'mm',
+      },
+    })
+    return {
+      head: extractArtifactRefFromUnknown(data.head) ?? options.expectedHead,
+      changed: Boolean(data.changed),
+      addedVoxels: typeof data.addedVoxels === 'number' ? data.addedVoxels : 0,
+      removedVoxels: typeof data.removedVoxels === 'number' ? data.removedVoxels : 0,
+    }
+  }
+
+  async applyContour(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly segmentId: string
+    readonly action: 'fill' | 'erase' | 'scissors-keep-inside' | 'scissors-cut-inside'
+    readonly plane: 'axial' | 'coronal' | 'sagittal'
+    readonly sliceIndex: number
+    readonly polygonLPS: ReadonlyArray<readonly [number, number, number]>
+    readonly normalLPS: readonly [number, number, number]
+  }): Promise<{ readonly head: ArtifactRef; readonly changed: boolean }> {
+    const data = await this.runOpAndWait('annotation.applyContour', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-contour-${options.draftId}-${options.expectedHead.revision}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        segmentId: options.segmentId,
+        action: options.action,
+        plane: options.plane,
+        sliceIndex: options.sliceIndex,
+        polygonLPS: options.polygonLPS.map(p => [p[0], p[1], p[2]]),
+        normalLPS: [options.normalLPS[0], options.normalLPS[1], options.normalLPS[2]],
+      },
+    })
+    return {
+      head: extractArtifactRefFromUnknown(data.head) ?? options.expectedHead,
+      changed: Boolean(data.changed),
+    }
+  }
+
+  async undoDraft(projectId: string, draftId: string, expectedHead: ArtifactRef): Promise<{
+    readonly head: ArtifactRef
+    readonly changed: boolean
+    readonly undoDepthRemaining: number
+    readonly redoDepthAvailable: number
+  }> {
+    const data = await this.runOpAndWait('draft.undo', {
+      projectId,
+      idempotencyKey: `clinmesh-undo-${draftId}-${expectedHead.revision}-${Date.now()}`,
+      input: { draftId, expectedHead },
+    })
+    return {
+      head: extractArtifactRefFromUnknown(data.head) ?? expectedHead,
+      changed: Boolean(data.changed),
+      undoDepthRemaining: typeof data.undoDepthRemaining === 'number' ? data.undoDepthRemaining : 0,
+      redoDepthAvailable: typeof data.redoDepthAvailable === 'number' ? data.redoDepthAvailable : 0,
+    }
+  }
+
+  async redoDraft(projectId: string, draftId: string, expectedHead: ArtifactRef): Promise<{
+    readonly head: ArtifactRef
+    readonly changed: boolean
+    readonly undoDepthRemaining: number
+    readonly redoDepthAvailable: number
+  }> {
+    const data = await this.runOpAndWait('draft.redo', {
+      projectId,
+      idempotencyKey: `clinmesh-redo-${draftId}-${expectedHead.revision}-${Date.now()}`,
+      input: { draftId, expectedHead },
+    })
+    return {
+      head: extractArtifactRefFromUnknown(data.head) ?? expectedHead,
+      changed: Boolean(data.changed),
+      undoDepthRemaining: typeof data.undoDepthRemaining === 'number' ? data.undoDepthRemaining : 0,
+      redoDepthAvailable: typeof data.redoDepthAvailable === 'number' ? data.redoDepthAvailable : 0,
+    }
+  }
+
+  async compactDraftCheckpoint(projectId: string, draftId: string, expectedHead: ArtifactRef): Promise<ArtifactRef> {
+    const data = await this.runOpAndWait('checkpoint.compact', {
+      projectId,
+      idempotencyKey: `clinmesh-compact-${draftId}-${expectedHead.revision}-${Date.now()}`,
+      input: { draftId, expectedHead },
+    })
+    return extractArtifactRefFromUnknown(data.head) ?? expectedHead
+  }
+
+  async updateSegmentSemantics(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly segmentId: string
+    readonly label: string
+  }): Promise<ArtifactRef> {
+    const data = await this.runOpAndWait('segmentation.updateSegmentSemantics', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-seg-rename-${options.draftId}-${options.segmentId}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        segmentId: options.segmentId,
+        label: options.label,
+      },
+    })
+    return extractArtifactRefFromUnknown(data.head) ?? options.expectedHead
   }
 
   async replayRun(runId: string, projectId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
