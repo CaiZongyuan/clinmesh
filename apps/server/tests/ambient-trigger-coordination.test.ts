@@ -295,6 +295,7 @@ describe('后台病历整理调度与分批起草', () => {
     expect(h.proposed).toEqual([['clinicalNote.presentIllness']])
     expect(h.latest()).toMatchObject({
       status: 'needs-review',
+      outcome: 'partial-applied',
       coverage: { batchesRun: 1, speechSegmentsIncluded: 20, totalSpeechSegments: 45, truncated: true },
     })
     expect(h.latest().summary).toContain('第 2/3 批')

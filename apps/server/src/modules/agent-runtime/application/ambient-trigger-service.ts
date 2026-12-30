@@ -1726,7 +1726,8 @@ export class AmbientTriggerService {
           ? { field: item.field, status: 'submitted' as const, reason: 'submitted' as const }
           : { field: item.field, status: 'filtered' as const, reason: 'proposal-failed' as const }),
       ]
-      const outcome: AmbientTriggerRunOutcome = (filteredCount > 0 || unmergedFields.size > 0 || droppedAtProposeCount > 0)
+      // 批次未完成可重试补齐；超出批次上限重试也只覆盖最近内容，仅由 coverage 披露。
+      const outcome: AmbientTriggerRunOutcome = (incompleteBatchNote !== undefined || filteredCount > 0 || unmergedFields.size > 0 || droppedAtProposeCount > 0)
         ? 'partial-applied'
         : 'needs-review'
       const appliedLabels = actualAppliedFields.map(fieldLabel).join('、')

@@ -80,12 +80,10 @@ export function useAmbientRecordControls(caseId: string, options: {
   const showRetry = !reviewQuery.isError && isRecoverableRun(status, latestAmbient, turnProgress)
 
   const progressText = formatTurnProgress(turnProgress, zh)
+  const countLabel = zh ? `已整理 ${count} 个字段` : `${count} fields updated`
   const isCleanResult = (status === 'idle')
     && !hasGaps
-    && latestAmbient?.outcome !== 'all-rejected'
-    && latestAmbient?.outcome !== 'proposal-failed'
-    && latestAmbient?.outcome !== 'no-changes'
-    && latestAmbient?.outcome !== 'partial-applied'
+    && !['all-rejected', 'proposal-failed', 'no-changes', 'partial-applied'].includes(latestAmbient?.outcome ?? '')
     && !latestAmbient?.coverage?.truncated
 
   const summary = reviewQuery.isError
@@ -97,7 +95,7 @@ export function useAmbientRecordControls(caseId: string, options: {
         : status === 'deferred'
           ? (latestAmbient?.summary || (zh ? '已暂缓后台病历写入，可点击重试整理' : 'Draft update deferred'))
           : isCleanResult && latestAmbient
-            ? (zh ? `已整理 ${count} 个字段` : `${count} fields updated`)
+            ? countLabel
             : latestAmbient?.summary || (zh ? '核对完毕，无新增病历字段建议' : 'No new draft suggestions')
 
   const stateLabel = reviewQuery.isError
@@ -113,8 +111,8 @@ export function useAmbientRecordControls(caseId: string, options: {
             : hasGaps
               ? (zh ? '存在待补齐轮次' : 'Pending turns')
               : latestAmbient?.outcome === 'partial-applied'
-                ? (zh ? '部分建议未写入' : 'Partially updated')
-                : (zh ? `已整理 ${count} 个字段` : `${count} fields updated`)
+                ? (zh ? '部分内容未写入' : 'Partially updated')
+                : countLabel
 
   const mutationErrorMessage = retryMutation.isError
     ? (zh ? '重试整理失败，请稍后重试' : 'Retry failed')

@@ -656,7 +656,7 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
     expect(screen.queryByTestId('ambient-retry-btn')).toBeNull()
   })
 
-  it('A7 部分建议未写入时保留后端说明，不显示成全部整理完成', async () => {
+  it('A7 部分内容未写入时保留后端说明，不显示成全部整理完成', async () => {
     const user = userEvent.setup()
     const base = sampleEncounterReview()
     const summary = '已提出 现病史 待审病历建议（另有 1 条未通过出处校验已过滤）'
@@ -672,9 +672,10 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
       return useAmbientRecordControls(base.caseId, { enabled: true, zh: true }).toolbar
     }
     wrap(<Probe />)
-    await user.click(await screen.findByLabelText('部分建议未写入'))
+    await user.click(await screen.findByLabelText('部分内容未写入'))
     expect(screen.getByText(summary)).toBeTruthy()
     expect(screen.queryByText('已整理 1 个字段')).toBeNull()
+    expect(screen.getByTestId('ambient-retry-btn')).toBeTruthy()
   })
 
   it('A7 fieldSource 按 draftId 精确匹配多条同字段草稿来源', async () => {
