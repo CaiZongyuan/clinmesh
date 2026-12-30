@@ -148,13 +148,13 @@ export function GeometryPanel({
             const res = entry?.result
             const extent = formatBoundsExtentMm(res?.boundsLPS ?? null)
             const stats = segmentStats?.[seg.segmentId]
-            const maxDiamMm = res?.boundsLPS
+            const bboxDiagMm = res?.boundsLPS
               ? Math.hypot(
                   res.boundsLPS[1] - res.boundsLPS[0],
                   res.boundsLPS[3] - res.boundsLPS[2],
                   res.boundsLPS[5] - res.boundsLPS[4],
                 )
-              : (stats?.maxDiameterMm ?? null)
+              : (stats?.boundingDiagonalMm ?? stats?.maxDiameterMm ?? null)
 
             return (
               <div
@@ -241,10 +241,10 @@ export function GeometryPanel({
                         <dd className="inline text-foreground">{extent}</dd>
                       </div>
                     ) : null}
-                    {maxDiamMm !== null && Number.isFinite(maxDiamMm) ? (
+                    {bboxDiagMm !== null && Number.isFinite(bboxDiagMm) ? (
                       <div>
-                        <dt className="inline font-sans">{zh ? '最大径：' : 'Max D: '}</dt>
-                        <dd className="inline text-foreground">{maxDiamMm.toFixed(1)} mm</dd>
+                        <dt className="inline font-sans">{zh ? '外包对角线：' : 'BBox Diag: '}</dt>
+                        <dd className="inline text-foreground">{bboxDiagMm.toFixed(1)} mm</dd>
                       </div>
                     ) : null}
                     {stats ? (
@@ -266,8 +266,8 @@ export function GeometryPanel({
                     {stats ? (
                       <p className="font-mono text-[10px] tabular-nums">
                         {zh
-                          ? `均值 ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${maxDiamMm !== null ? ` · 最大径 ${maxDiamMm.toFixed(1)} mm` : ''}`
-                          : `Mean ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${maxDiamMm !== null ? ` · Max D ${maxDiamMm.toFixed(1)} mm` : ''}`}
+                          ? `均值 ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${bboxDiagMm !== null ? ` · 外包对角线 ${bboxDiagMm.toFixed(1)} mm` : ''}`
+                          : `Mean ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${bboxDiagMm !== null ? ` · BBox Diag ${bboxDiagMm.toFixed(1)} mm` : ''}`}
                       </p>
                     ) : null}
                   </div>

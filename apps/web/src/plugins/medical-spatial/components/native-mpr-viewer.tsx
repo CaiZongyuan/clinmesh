@@ -4,6 +4,7 @@ import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/
 import { Slider } from '@clinmesh/ui/components/slider'
 import {
   BrushIcon,
+  CropIcon,
   CrosshairIcon,
   EraserIcon,
   HandIcon,
@@ -65,17 +66,22 @@ export interface NativeMprViewerProps {
   readonly surfaceEmptyHint?: string | undefined
 }
 
+const EMPTY_SEGMENTS: readonly MprSegmentOverlay[] = []
+const EMPTY_SURFACE_LAYERS: readonly SurfaceMeshLayer[] = []
+const EMPTY_MEASUREMENTS: readonly DistanceMeasurementRecord[] = []
+const EMPTY_COMMENT_PINS: readonly MprSpatialCommentPin[] = []
+
 export function NativeMprViewer({
   locale,
   store,
   readOnly,
   initialWindowPresetId,
   segmentationRef = null,
-  segments = [],
+  segments = EMPTY_SEGMENTS,
   activeSegmentId = null,
-  surfaceLayers = [],
-  measurements = [],
-  commentPins = [],
+  surfaceLayers = EMPTY_SURFACE_LAYERS,
+  measurements = EMPTY_MEASUREMENTS,
+  commentPins = EMPTY_COMMENT_PINS,
   reviewDiff = null,
   crosshairOverride = null,
   onCrosshairChange,
@@ -395,6 +401,17 @@ export function NativeMprViewer({
               variant={activeTool === 'scissors-cut' ? 'default' : 'ghost'}
             >
               <ScissorsIcon aria-hidden="true" className="size-3.5" />
+            </Button>
+            <Button
+              aria-label={zh ? '剪刀保留框内' : 'Scissors keep inside'}
+              data-testid="mpr-tool-scissors-keep"
+              onClick={() => setActiveTool('scissors-keep')}
+              size="xs"
+              title={zh ? '剪刀保留框内区域、清除框外（双击闭合）' : 'Scissors keep inside (double-click)'}
+              type="button"
+              variant={activeTool === 'scissors-keep' ? 'default' : 'ghost'}
+            >
+              <CropIcon aria-hidden="true" className="size-3.5" />
             </Button>
             {onCommentPointPick !== undefined ? (
               <Button

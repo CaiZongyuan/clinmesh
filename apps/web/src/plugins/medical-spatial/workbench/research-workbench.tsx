@@ -45,7 +45,7 @@ import type {
   CoreSpatialVolumeResult,
   MedicalSpatialCoreClient,
 } from '../core/core-client.ts'
-import { createBlankNiftiMaskBytes } from '../core/blank-mask.ts'
+import { createBlankNiftiMaskAsset } from '../core/blank-mask.ts'
 import {
   SEGMENT_PALETTE_RGB,
   clampVoxel,
@@ -124,6 +124,8 @@ export function ResearchWorkbench({
   const mutationQueueRef = useRef<SequentialMutationQueue | null>(null)
   const draftHeadRef = useRef<ArtifactRef | null>(null)
   const activeDraftRef = useRef<CoreDraftSummary | null>(null)
+  const reconstructGenRef = useRef(0)
+  const reconstructAbortRef = useRef<AbortController | null>(null)
   draftHeadRef.current = activeDraft?.head ?? activeSegmentationRef
   activeDraftRef.current = activeDraft
 
@@ -162,10 +164,12 @@ export function ResearchWorkbench({
 
   const surfaceLayers = useMemo<SurfaceMeshLayer[]>(() => {
     const out: SurfaceMeshLayer[] = []
+    const added = new Set<string>()
     segmentSummaries.forEach((seg, idx) => {
       const surface = parsedSurfaces[seg.segmentId]
       const entry = surfaceQueue[seg.segmentId]
       if (!surface) return
+      added.add(seg.segmentId)
       out.push({
         id: seg.segmentId,
         surface,
@@ -174,6 +178,19 @@ export function ResearchWorkbench({
         visible: entry?.visible ?? true,
       })
     })
+    let extraIdx = segmentSummaries.length
+    for (const [segId, surface] of Object.entries(parsedSurfaces)) {
+      if (added.has(segId)) continue
+      const entry = surfaceQueue[segId]
+      out.push({
+        id: segId,
+        surface,
+        colorRgb: SEGMENT_PALETTE_RGB[extraIdx % SEGMENT_PALETTE_RGB.length]!,
+        opacity: segmentOpacity[segId] ?? 0.9,
+        visible: entry?.visible ?? true,
+      })
+      extraIdx += 1
+    }
     return out
   }, [parsedSurfaces, segmentOpacity, segmentSummaries, surfaceQueue])
 
@@ -334,16 +351,54 @@ export function ResearchWorkbench({
     }
   }, [queryClient, spatialSession.leaseId])
 
+  const resetStudyTransientState = useCallback(() => {
+    reconstructGenRef.current += 1
+    reconstructAbortRef.current?.abort()
+    reconstructAbortRef.current = null
+    activeDraftRef.current = null
+    draftHeadRef.current = null
+    setActiveSegmentationRef(null)
+    setSegmentSummaries([])
+    setSegmentVisibility({})
+    setSegmentOpacity({})
+    setActiveSegmentId(null)
+    setActiveDraft(null)
+    setDraftEditCount(0)
+    setSegErrorMessage(null)
+    setSurfaceQueue({})
+    setParsedSurfaces({})
+    setVolumeReport(null)
+    setGeomErrorMessage(null)
+    setMeasurements([])
+    setActiveDiffReviewId(null)
+    setReviewDiff(null)
+    setReviewErrorMessage(null)
+    setPendingAnchorLps(null)
+    setActiveReplay(null)
+    setHistoryErrorMessage(null)
+    setCrosshairOverride(null)
+  }, [])
+
+  useEffect(() => () => {
+    reconstructGenRef.current += 1
+    reconstructAbortRef.current?.abort()
+  }, [])
+
   const handleOpenVolume = useCallback((projectId: string, artifact: CoreArtifactSummary) => {
+    const isSameStudy = openStudy?.projectId === projectId
+      && openStudy.volumeRef.id === artifact.pinnedRef.id
+      && openStudy.volumeRef.revision === artifact.pinnedRef.revision
     setSelectedProjectId(projectId)
+    if (!isSameStudy) {
+      resetStudyTransientState()
+    }
     setOpenStudy({
       projectId,
       volumeRef: artifact.pinnedRef,
       title: artifact.name ?? artifact.id,
     })
-    setMeasurements([])
     setActionBanner(null)
-  }, [])
+  }, [openStudy, resetStudyTransientState])
 
   const handleExportProject = useCallback(async (projectId: string) => {
     if (!spatialSession.exportAllowed) {
@@ -469,8 +524,14 @@ export function ResearchWorkbench({
     projectId: string,
     draftId: string,
     nextHead: ArtifactRef,
-    segmentIdToRefresh?: string,
+    options?: {
+      readonly prevHead?: ArtifactRef | null | undefined
+      readonly segmentIdToRefresh?: string | undefined
+      readonly plane?: MprPlane | undefined
+      readonly sliceIndex?: number | undefined
+    },
   ) => {
+    const prevHead = options?.prevHead ?? draftHeadRef.current
     draftHeadRef.current = nextHead
     setActiveSegmentationRef(nextHead)
     const inspected = await client.inspectDraft(projectId, draftId)
@@ -479,11 +540,20 @@ export function ResearchWorkbench({
     setSegmentSummaries(inspected.segments)
     setDraftEditCount(inspected.editCount)
     if (volumeStore) {
-      if (segmentIdToRefresh) {
-        await volumeStore.hydrateSegmentMask(nextHead, segmentIdToRefresh, true)
+      if (options?.segmentIdToRefresh) {
+        await volumeStore.refreshSegmentAfterEdit({
+          prevSegRef: prevHead,
+          nextSegRef: nextHead,
+          segmentId: options.segmentIdToRefresh,
+          plane: options.plane,
+          sliceIndex: options.sliceIndex,
+        })
       } else {
         for (const seg of inspected.segments) {
           await volumeStore.hydrateSegmentMask(nextHead, seg.segmentId, true)
+        }
+        if (prevHead && prevHead.id === nextHead.id && prevHead.revision !== nextHead.revision) {
+          volumeStore.evictArtifactRevisions(nextHead.id, nextHead.revision)
         }
       }
     }
@@ -495,13 +565,13 @@ export function ResearchWorkbench({
     setSegBusyAction('create-blank')
     setSegErrorMessage(null)
     try {
-      const maskBytes = await createBlankNiftiMaskBytes(volumeStore.grid)
+      const maskAsset = await createBlankNiftiMaskAsset(volumeStore.grid)
       const segId = `seg-${Date.now().toString(36)}`
       const imported = await client.importNiftiMask({
         projectId: openStudy.projectId,
         referenceVolume: openStudy.volumeRef,
-        fileName: 'blank.nii.gz',
-        bytes: maskBytes,
+        fileName: maskAsset.fileName,
+        bytes: maskAsset.bytes,
         segmentId: segId,
         segmentLabel: label,
         segmentationName: label,
@@ -515,7 +585,10 @@ export function ResearchWorkbench({
       setActiveDraft(draft)
       setActiveSegmentationRef(draft.head)
       setActiveSegmentId(segId)
-      await syncAfterDraftMutation(openStudy.projectId, draft.draftId, draft.head, segId)
+      await syncAfterDraftMutation(openStudy.projectId, draft.draftId, draft.head, {
+        prevHead: null,
+        segmentIdToRefresh: segId,
+      })
     } catch (error) {
       setSegErrorMessage(error instanceof Error ? error.message : String(error))
     } finally {
@@ -570,7 +643,12 @@ export function ResearchWorkbench({
           pointsLPS,
           radiusMm: event.radiusMm,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head, segId)
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, {
+          prevHead: expectedHead,
+          segmentIdToRefresh: segId,
+          plane: event.plane,
+          sliceIndex: event.sliceIndex,
+        })
       } catch (error) {
         setSegErrorMessage(error instanceof Error ? error.message : String(error))
       }
@@ -616,7 +694,12 @@ export function ResearchWorkbench({
           polygonLPS,
           normalLPS: desc.normalLPS,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head, segId)
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, {
+          prevHead: expectedHead,
+          segmentIdToRefresh: segId,
+          plane: event.plane,
+          sliceIndex: event.sliceIndex,
+        })
       } catch (error) {
         setSegErrorMessage(error instanceof Error ? error.message : String(error))
       }
@@ -712,7 +795,10 @@ export function ResearchWorkbench({
           segmentId,
           label: nextLabel,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, nextHead, segmentId)
+        await syncAfterDraftMutation(projectId, draft.draftId, nextHead, {
+          prevHead: head,
+          segmentIdToRefresh: segmentId,
+        })
       } catch (error) {
         setSegErrorMessage(error instanceof Error ? error.message : String(error))
       } finally {
@@ -721,10 +807,82 @@ export function ResearchWorkbench({
     })
   }, [client, openStudy, readOnly, syncAfterDraftMutation])
 
-  const handleReconstructSegment = useCallback(async (segmentId: string, smoothingIterations: number) => {
+  const loadExistingMeshArtifact = useCallback(async (
+    projectId: string,
+    meshRef: ArtifactRef,
+    signal?: AbortSignal,
+    expectedGen?: number,
+  ) => {
+    try {
+      const inspected = await client.inspectMesh(projectId, meshRef, signal)
+      if (!inspected || signal?.aborted) return
+      if (expectedGen !== undefined && reconstructGenRef.current !== expectedGen) return
+      if (inspected.binaryGeometryAssetId && !inspected.isEmpty) {
+        const bin = await client.readAsset(inspected.binaryGeometryAssetId, { projectId, signal })
+        if (signal?.aborted) return
+        if (expectedGen !== undefined && reconstructGenRef.current !== expectedGen) return
+        const parsed = parseMsbgBinarySurface(bin.bytes)
+        setParsedSurfaces(prev => ({ ...prev, [inspected.segmentId]: parsed }))
+      }
+      setSurfaceQueue(prev => ({
+        ...prev,
+        [inspected.segmentId]: {
+          segmentId: inspected.segmentId,
+          status: 'ready',
+          progressPct: 100,
+          visible: prev[inspected.segmentId]?.visible ?? true,
+          result: inspected,
+        },
+      }))
+    } catch {
+      // Non-fatal: user can still manually trigger VTK reconstruction.
+    }
+  }, [client])
+
+  // Auto-hydrate persisted 3D meshes in the active project (including meshes created before reopen
+  // or auto-reconstructed by AI segmentation) so the 3D viewport is populated immediately.
+  const activeMeshesKey = useMemo(
+    () => activeMeshes.map(m => `${m.id}@${m.latestRevision}`).join(','),
+    [activeMeshes],
+  )
+  useEffect(() => {
+    if (!openStudy || activeMeshes.length === 0) return
+    const controller = new AbortController()
+    const gen = reconstructGenRef.current
+    const projectId = openStudy.projectId
+    const targetSegId = activeSegmentationRef?.id ?? null
+    const matchingMeshes = activeMeshes.filter((mesh) => {
+      if (!targetSegId) return true
+      const rawSrc = mesh.payload?.sourceSegmentation
+      if (rawSrc && typeof rawSrc === 'object' && 'id' in rawSrc && typeof (rawSrc as { id?: unknown }).id === 'string') {
+        return (rawSrc as { id: string }).id === targetSegId
+      }
+      return true
+    })
+    void Promise.all(
+      matchingMeshes.map(mesh => loadExistingMeshArtifact(projectId, mesh.pinnedRef, controller.signal, gen)),
+    )
+    return () => {
+      controller.abort()
+    }
+  }, [activeMeshesKey, activeSegmentationRef?.id, loadExistingMeshArtifact, openStudy?.projectId, openStudy?.volumeRef.id])
+
+  const handleReconstructSegment = useCallback(async (
+    segmentId: string,
+    smoothingIterations: number,
+    batchSignal?: AbortSignal,
+    batchGen?: number,
+  ) => {
     if (!openStudy || !activeSegmentationRef || readOnly) return
     const projectId = openStudy.projectId
     const segRef = draftHeadRef.current ?? activeSegmentationRef
+    const gen = batchGen ?? reconstructGenRef.current
+    const controller = batchSignal ? null : new AbortController()
+    const signal = batchSignal ?? controller!.signal
+    if (controller) {
+      reconstructAbortRef.current?.abort()
+      reconstructAbortRef.current = controller
+    }
     setGeomErrorMessage(null)
     setSurfaceQueue(prev => ({
       ...prev,
@@ -742,7 +900,9 @@ export function ResearchWorkbench({
         segmentation: segRef,
         segmentId,
         smoothingIterations,
+        signal,
         onJobProgress: (snap) => {
+          if (signal.aborted || reconstructGenRef.current !== gen) return
           const pct = typeof snap.progress === 'number' ? Math.min(95, Math.round(snap.progress * 100)) : 50
           setSurfaceQueue(prev => {
             const cur = prev[segmentId]
@@ -751,8 +911,10 @@ export function ResearchWorkbench({
           })
         },
       })
+      if (signal.aborted || reconstructGenRef.current !== gen) return
       if (result.binaryGeometryAssetId && !result.isEmpty) {
-        const bin = await client.readAsset(result.binaryGeometryAssetId, { projectId })
+        const bin = await client.readAsset(result.binaryGeometryAssetId, { projectId, signal })
+        if (signal.aborted || reconstructGenRef.current !== gen) return
         const parsed = parseMsbgBinarySurface(bin.bytes)
         setParsedSurfaces(prev => ({ ...prev, [segmentId]: parsed }))
       }
@@ -768,6 +930,7 @@ export function ResearchWorkbench({
       }))
       void refreshWorkspace(projectId)
     } catch (error) {
+      if (signal.aborted || reconstructGenRef.current !== gen) return
       const msg = error instanceof Error ? error.message : String(error)
       setSurfaceQueue(prev => ({
         ...prev,
@@ -783,9 +946,16 @@ export function ResearchWorkbench({
   }, [activeSegmentationRef, client, openStudy, readOnly, refreshWorkspace])
 
   const handleReconstructAll = useCallback((smoothingIterations: number) => {
+    reconstructGenRef.current += 1
+    reconstructAbortRef.current?.abort()
+    const gen = reconstructGenRef.current
+    const controller = new AbortController()
+    reconstructAbortRef.current = controller
+    const targets = [...segmentSummaries]
     void (async () => {
-      for (const seg of segmentSummaries) {
-        await handleReconstructSegment(seg.segmentId, smoothingIterations)
+      for (const seg of targets) {
+        if (controller.signal.aborted || reconstructGenRef.current !== gen) break
+        await handleReconstructSegment(seg.segmentId, smoothingIterations, controller.signal, gen)
       }
     })()
   }, [handleReconstructSegment, segmentSummaries])
@@ -1086,7 +1256,7 @@ export function ResearchWorkbench({
             <Button
               className="h-7 justify-start gap-2 px-2 text-xs"
               data-testid="ms-nav-directory"
-              onClick={() => { setOpenStudy(null); setNavSection('directory') }}
+              onClick={() => { resetStudyTransientState(); setOpenStudy(null); setNavSection('directory') }}
               size="xs"
               type="button"
               variant={openStudy === null && navSection === 'directory' ? 'secondary' : 'ghost'}
@@ -1097,7 +1267,7 @@ export function ResearchWorkbench({
             <Button
               className="h-7 justify-start gap-2 px-2 text-xs"
               data-testid="ms-nav-projects"
-              onClick={() => { setOpenStudy(null); setNavSection('projects') }}
+              onClick={() => { resetStudyTransientState(); setOpenStudy(null); setNavSection('projects') }}
               size="xs"
               type="button"
               variant={openStudy === null && navSection === 'projects' ? 'secondary' : 'ghost'}
@@ -1111,7 +1281,7 @@ export function ResearchWorkbench({
             <Button
               className="h-7 justify-start gap-2 px-2 text-xs"
               data-testid="ms-nav-library"
-              onClick={() => { setOpenStudy(null); setNavSection('library') }}
+              onClick={() => { resetStudyTransientState(); setOpenStudy(null); setNavSection('library') }}
               size="xs"
               type="button"
               variant={openStudy === null && navSection === 'library' ? 'secondary' : 'ghost'}
@@ -1223,7 +1393,18 @@ export function ResearchWorkbench({
                       <Button
                         className="h-auto justify-start gap-1.5 px-2 py-1 text-left text-xs"
                         key={`${seg.id}@${seg.latestRevision}`}
-                        onClick={() => setActiveSegmentationRef(seg.pinnedRef)}
+                        onClick={() => {
+                          if (activeSegmentationRef?.id !== seg.pinnedRef.id) {
+                            reconstructGenRef.current += 1
+                            reconstructAbortRef.current?.abort()
+                            setSurfaceQueue({})
+                            setParsedSurfaces({})
+                            setVolumeReport(null)
+                            setActiveDiffReviewId(null)
+                            setReviewDiff(null)
+                          }
+                          setActiveSegmentationRef(seg.pinnedRef)
+                        }}
                         size="xs"
                         type="button"
                         variant={selected ? 'secondary' : 'ghost'}
@@ -1243,11 +1424,30 @@ export function ResearchWorkbench({
                 <div className="mb-1 text-[11px] font-medium text-muted-foreground">
                   {zh ? `3D 网格 (${activeMeshes.length})` : `3D Meshes (${activeMeshes.length})`}
                 </div>
-                <div className="space-y-1 text-[11px] text-muted-foreground">
+                <div className="flex flex-col gap-1">
                   {activeMeshes.map(mesh => (
-                    <div className="truncate rounded px-2 py-1" key={`${mesh.id}@${mesh.latestRevision}`}>
-                      {mesh.name ?? mesh.id} (v{mesh.latestRevision})
-                    </div>
+                    <Button
+                      className="h-auto justify-start gap-1.5 px-2 py-1 text-left text-xs"
+                      data-testid={`ms-mesh-item-${mesh.id}`}
+                      key={`${mesh.id}@${mesh.latestRevision}`}
+                      onClick={() => {
+                        const targetProjectId = openStudy?.projectId ?? selectedProjectId
+                        if (!targetProjectId) return
+                        if (!openStudy && activeVolumes[0]) {
+                          handleOpenVolume(targetProjectId, activeVolumes[0])
+                        }
+                        setInspectorOpen(true)
+                        setInspectorTab('geometry')
+                        void loadExistingMeshArtifact(targetProjectId, mesh.pinnedRef)
+                      }}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <BoxIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
+                      <span className="min-w-0 flex-1 truncate">{mesh.name ?? mesh.id}</span>
+                      <span className="font-mono text-[10px] text-muted-foreground">v{mesh.latestRevision}</span>
+                    </Button>
                   ))}
                 </div>
               </div>
@@ -1307,7 +1507,7 @@ export function ResearchWorkbench({
               <div className="flex min-w-0 items-center gap-2">
                 <Button
                   data-testid="ms-back-to-hub-btn"
-                  onClick={() => setOpenStudy(null)}
+                  onClick={() => { resetStudyTransientState(); setOpenStudy(null) }}
                   size="xs"
                   type="button"
                   variant="ghost"

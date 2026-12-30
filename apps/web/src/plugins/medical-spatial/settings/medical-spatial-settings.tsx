@@ -2,6 +2,7 @@ import type { MedicalSpatialSessionResponse } from '@clinmesh/contracts/medical-
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { Input } from '@clinmesh/ui/components/input'
 import { Kbd } from '@clinmesh/ui/components/kbd'
 import { Progress } from '@clinmesh/ui/components/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
@@ -184,6 +185,7 @@ export function MedicalSpatialEngineSettings({
   const [draftBackend, setDraftBackend] = useState<'totalsegmentator' | 'heuristic-smoke' | 'http' | 'external-cli' | 'interactive-prompt'>('totalsegmentator')
   const [draftDevice, setDraftDevice] = useState<'auto' | 'gpu' | 'cpu'>('auto')
   const [draftAuto3d, setDraftAuto3d] = useState(false)
+  const [draftModelEndpoint, setDraftModelEndpoint] = useState('')
 
   const statusQuery = useQuery({
     queryKey: medicalSpatialQueryKeys.status,
@@ -232,6 +234,7 @@ export function MedicalSpatialEngineSettings({
       setDraftBackend(state.config.backend)
       setDraftDevice(state.config.device)
       setDraftAuto3d(state.config.autoReconstruct3d)
+      setDraftModelEndpoint(state.config.modelEndpoint ?? '')
     } catch (error) {
       setAiError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -249,13 +252,21 @@ export function MedicalSpatialEngineSettings({
         coreProxyBasePath: aiSession.coreProxyBasePath,
         workspaceId: aiSession.workspaceId,
       })
+      const trimmedEndpoint = draftModelEndpoint.trim()
+      if (draftBackend === 'http' && trimmedEndpoint.length > 0 && !/^https?:\/\/\S+$/i.test(trimmedEndpoint)) {
+        setAiError(zh ? '远程 HTTP 推理服务地址须为有效的 http(s) URL。' : 'Remote HTTP inference endpoint must be a valid http(s) URL.')
+        setAiSaving(false)
+        return
+      }
       const updated = await client.configureAiModels({
         defaultModelId: draftModelId || undefined,
         backend: draftBackend,
         device: draftDevice,
         autoReconstruct3d: draftAuto3d,
+        ...(trimmedEndpoint.length > 0 ? { modelEndpoint: trimmedEndpoint } : {}),
       })
       setAiState(updated)
+      setDraftModelEndpoint(updated.config.modelEndpoint ?? trimmedEndpoint)
       setAiMessage({
         tone: 'success',
         text: zh ? '已保存本地三维 AI 分割模型配置。' : 'Saved local 3D AI model configuration.',
@@ -265,7 +276,7 @@ export function MedicalSpatialEngineSettings({
     } finally {
       setAiSaving(false)
     }
-  }, [aiSession, draftAuto3d, draftBackend, draftDevice, draftModelId, zh])
+  }, [aiSession, draftAuto3d, draftBackend, draftDevice, draftModelEndpoint, draftModelId, zh])
 
   const cancelPrepareWeights = useCallback(() => {
     weightsAbortRef.current?.abort()
@@ -560,6 +571,23 @@ export function MedicalSpatialEngineSettings({
                 </Select>
               </div>
             </div>
+
+            {(draftBackend === 'http' || draftModelEndpoint.length > 0) ? (
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  {zh ? '远程 HTTP 推理服务端点 URL（受白名单约束，禁止本机路径）' : 'Remote HTTP Inference Endpoint URL'}
+                </div>
+                <Input
+                  aria-label={zh ? '远程 HTTP 推理服务端点 URL' : 'Remote HTTP inference endpoint URL'}
+                  className="h-8 text-xs font-mono"
+                  data-testid="ms-settings-model-endpoint-input"
+                  disabled={aiSession?.readOnly === true}
+                  onChange={e => setDraftModelEndpoint(e.target.value)}
+                  placeholder="http://127.0.0.1:8088/infer"
+                  value={draftModelEndpoint}
+                />
+              </div>
+            ) : null}
 
             {weightsBusy !== null ? (
               <div className="space-y-1.5 rounded-md border bg-muted/30 p-2.5" data-testid="ms-settings-weights-progress">

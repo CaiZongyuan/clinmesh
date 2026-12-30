@@ -260,6 +260,10 @@ export interface CoreReconstructSurfaceResult {
   readonly vtpAssetId: string | null
 }
 
+export interface CoreInspectedMesh extends CoreReconstructSurfaceResult {
+  readonly sourceSegmentation: ArtifactRef | null
+}
+
 export interface CoreSpatialVolumeResult {
   readonly measurement: ArtifactRef | null
   readonly segments: ReadonlyArray<{
@@ -292,6 +296,7 @@ export interface CoreAiModelsState {
     readonly device: 'auto' | 'gpu' | 'cpu'
     readonly autoReconstruct3d: boolean
     readonly gpuConcurrencyLimit: number
+    readonly modelEndpoint: string | null
   }
   readonly runtime: {
     readonly torchInstalled: boolean
@@ -494,6 +499,9 @@ function parseAiModelsState(data: Record<string, unknown>): CoreAiModelsState {
       device,
       autoReconstruct3d: Boolean(cfg.autoReconstruct3d),
       gpuConcurrencyLimit: typeof cfg.gpuConcurrencyLimit === 'number' ? cfg.gpuConcurrencyLimit : 1,
+      modelEndpoint: typeof cfg.modelEndpoint === 'string' && cfg.modelEndpoint.trim().length > 0
+        ? cfg.modelEndpoint.trim()
+        : null,
     },
     runtime: {
       torchInstalled: Boolean(rt.torchInstalled),
@@ -1462,6 +1470,45 @@ export class MedicalSpatialCoreClient {
     }
   }
 
+  async inspectMesh(
+    projectId: string,
+    meshRef: ArtifactRef,
+    signal?: AbortSignal,
+  ): Promise<CoreInspectedMesh | null> {
+    const detail = await this.getArtifactRevision(meshRef.id, meshRef.revision, projectId, signal)
+    const data = detail.revision.payload
+    const segmentId = typeof data.segmentId === 'string' && data.segmentId.length > 0 ? data.segmentId : null
+    if (!segmentId) return null
+    const rawBounds = Array.isArray(data.boundsLPS) && data.boundsLPS.length === 6 && data.boundsLPS.every(n => typeof n === 'number')
+      ? data.boundsLPS as [number, number, number, number, number, number]
+      : null
+    const binRef = asRecord(data.binaryGeometryAssetRef)
+    const vtpRef = asRecord(data.vtpAssetRef)
+    const bindingBin = detail.revision.assetBindings.find(
+      b => b.role === 'browser-binary' || b.role === 'surface-binary' || b.role === 'msbg',
+    )?.asset.assetId
+    const bindingVtp = detail.revision.assetBindings.find(
+      b => b.role === 'vtp' || b.role === 'surface-vtp',
+    )?.asset.assetId
+    return {
+      mesh: meshRef,
+      sourceSegmentation: extractArtifactRefFromUnknown(data.sourceSegmentation),
+      segmentId,
+      label: typeof data.label === 'string' && data.label.length > 0 ? data.label : segmentId,
+      isEmpty: Boolean(data.isEmpty),
+      cacheHit: true,
+      vertexCount: typeof data.vertexCount === 'number' ? data.vertexCount : 0,
+      triangleCount: typeof data.triangleCount === 'number' ? data.triangleCount : 0,
+      surfaceAreaMm2: typeof data.surfaceAreaMm2 === 'number' ? data.surfaceAreaMm2 : 0,
+      meshEnclosedVolumeMm3: typeof data.meshEnclosedVolumeMm3 === 'number' ? data.meshEnclosedVolumeMm3 : 0,
+      sourceMaskVolumeMm3: typeof data.sourceMaskVolumeMm3 === 'number' ? data.sourceMaskVolumeMm3 : 0,
+      sourceMaskVolumeMl: typeof data.sourceMaskVolumeMl === 'number' ? data.sourceMaskVolumeMl : 0,
+      boundsLPS: rawBounds,
+      binaryGeometryAssetId: typeof binRef?.assetId === 'string' ? binRef.assetId : (bindingBin ?? null),
+      vtpAssetId: typeof vtpRef?.assetId === 'string' ? vtpRef.assetId : (bindingVtp ?? null),
+    }
+  }
+
   async computeSpatialVolume(
     projectId: string,
     segmentation: ArtifactRef,
@@ -1513,7 +1560,9 @@ export class MedicalSpatialCoreClient {
     readonly backend?: 'totalsegmentator' | 'heuristic-smoke' | 'http' | 'external-cli' | 'interactive-prompt' | undefined
     readonly device?: 'auto' | 'gpu' | 'cpu' | undefined
     readonly autoReconstruct3d?: boolean | undefined
+    readonly modelEndpoint?: string | null | undefined
   }): Promise<CoreAiModelsState> {
+    const trimmedEndpoint = typeof patch.modelEndpoint === 'string' ? patch.modelEndpoint.trim() : undefined
     const env = await this.execOp('ai.configureModels', {
       idempotencyKey: `clinmesh-ai-cfg-${Date.now()}`,
       input: {
@@ -1521,6 +1570,7 @@ export class MedicalSpatialCoreClient {
         ...(patch.backend ? { backend: patch.backend } : {}),
         ...(patch.device ? { device: patch.device } : {}),
         ...(patch.autoReconstruct3d !== undefined ? { autoReconstruct3d: patch.autoReconstruct3d } : {}),
+        ...(trimmedEndpoint !== undefined && trimmedEndpoint.length > 0 ? { modelEndpoint: trimmedEndpoint } : {}),
       },
     })
     return parseAiModelsState(asRecord(env.data) ?? {})

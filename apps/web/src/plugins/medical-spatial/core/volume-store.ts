@@ -9,8 +9,19 @@ export interface SegmentIntensityStats {
   readonly voxelCount: number
   readonly meanHu: number
   readonly stdHu: number
+  /** Diagonal length of the axis-aligned bounding box in LPS mm (upper bound on diameter). */
+  readonly boundingDiagonalMm: number | null
+  /** @deprecated Alias kept for backward compatibility; equals boundingDiagonalMm. */
   readonly maxDiameterMm: number | null
 }
+
+export interface MaskCacheStats {
+  readonly entryCount: number
+  readonly totalBytes: number
+  readonly maxBytes: number
+}
+
+const DEFAULT_MAX_MASK_CACHE_BYTES = 256 * 1024 * 1024
 
 type TypedVolumeArray = Int16Array | Uint16Array | Uint8Array | Float32Array
 
@@ -107,6 +118,8 @@ export class NativeVolumeStore {
   #error: Error | null = null
   #disposed = false
   #maskVersion = 0
+  readonly #maxMaskCacheBytes: number
+  #maskCacheBytes = 0
   readonly #masks3D = new Map<string, Uint8Array>()
   readonly #inFlightMasks = new Map<string, Promise<void>>()
   #cachedSnapshot: NativeVolumeStoreSnapshot | null = null
@@ -115,10 +128,15 @@ export class NativeVolumeStore {
     readonly client: MedicalSpatialCoreClient
     readonly projectId: string
     readonly volumeRef: ArtifactRef
+    readonly maxMaskCacheBytes?: number | undefined
   }) {
     this.#client = options.client
     this.projectId = options.projectId
     this.volumeRef = { ...options.volumeRef }
+    this.#maxMaskCacheBytes = Math.max(
+      1,
+      options.maxMaskCacheBytes ?? DEFAULT_MAX_MASK_CACHE_BYTES,
+    )
   }
 
   get grid(): RegularGrid | null {
@@ -347,20 +365,192 @@ export class NativeVolumeStore {
     return `${segRef.id}@${segRef.revision}:${segmentId}`
   }
 
+  #touchMaskLru(key: string): Uint8Array | undefined {
+    const existing = this.#masks3D.get(key)
+    if (existing === undefined) return undefined
+    this.#masks3D.delete(key)
+    this.#masks3D.set(key, existing)
+    return existing
+  }
+
+  #putMaskLru(key: string, mask3D: Uint8Array): void {
+    const prev = this.#masks3D.get(key)
+    if (prev !== undefined) {
+      this.#maskCacheBytes -= prev.byteLength
+      this.#masks3D.delete(key)
+    }
+    this.#masks3D.set(key, mask3D)
+    this.#maskCacheBytes += mask3D.byteLength
+    this.#evictMasksIfNeeded(key)
+  }
+
+  #deleteMaskLru(key: string): boolean {
+    const prev = this.#masks3D.get(key)
+    if (prev === undefined) return false
+    this.#maskCacheBytes = Math.max(0, this.#maskCacheBytes - prev.byteLength)
+    this.#masks3D.delete(key)
+    return true
+  }
+
+  #evictMasksIfNeeded(protectedKey?: string): void {
+    if (this.#maskCacheBytes <= this.#maxMaskCacheBytes) return
+    for (const key of this.#masks3D.keys()) {
+      if (this.#maskCacheBytes <= this.#maxMaskCacheBytes) break
+      if (key === protectedKey) continue
+      this.#deleteMaskLru(key)
+    }
+  }
+
+  getMaskCacheStats(): MaskCacheStats {
+    return {
+      entryCount: this.#masks3D.size,
+      totalBytes: this.#maskCacheBytes,
+      maxBytes: this.#maxMaskCacheBytes,
+    }
+  }
+
   setSegmentMask3D(segRef: ArtifactRef, segmentId: string, mask3D: Uint8Array): void {
-    this.#masks3D.set(this.#maskCacheKey(segRef, segmentId), mask3D)
+    this.#putMaskLru(this.#maskCacheKey(segRef, segmentId), mask3D)
     this.#maskVersion += 1
     this.#emit()
   }
 
   invalidateSegmentMask(segRef: ArtifactRef, segmentId: string): void {
-    this.#masks3D.delete(this.#maskCacheKey(segRef, segmentId))
-    this.#maskVersion += 1
-    this.#emit()
+    if (this.#deleteMaskLru(this.#maskCacheKey(segRef, segmentId))) {
+      this.#maskVersion += 1
+      this.#emit()
+    }
+  }
+
+  /**
+   * Evicts cached 3D masks belonging to obsolete revisions of an artifact so
+   * continuous stroke/undo/redo edits do not accumulate stale gigabytes in RAM.
+   */
+  evictArtifactRevisions(artifactId: string, keepRevision?: number): number {
+    const prefix = `${artifactId}@`
+    const keepPrefix = keepRevision === undefined ? null : `${artifactId}@${keepRevision}:`
+    let evicted = 0
+    for (const key of [...this.#masks3D.keys()]) {
+      if (!key.startsWith(prefix)) continue
+      if (keepPrefix !== null && key.startsWith(keepPrefix)) continue
+      if (this.#deleteMaskLru(key)) {
+        evicted += 1
+      }
+    }
+    if (evicted > 0) {
+      this.#maskVersion += 1
+      this.#emit()
+    }
+    return evicted
   }
 
   getSegmentMask3D(segRef: ArtifactRef, segmentId: string): Uint8Array | null {
-    return this.#masks3D.get(this.#maskCacheKey(segRef, segmentId)) ?? null
+    return this.#touchMaskLru(this.#maskCacheKey(segRef, segmentId)) ?? null
+  }
+
+  #decodeMaskSlicesInto(
+    target: Uint8Array,
+    res: Awaited<ReturnType<MedicalSpatialCoreClient['readSegmentationMask']>>,
+    zStart: number,
+    zEnd: number,
+  ): void {
+    const dz = zEnd - zStart
+    for (let localZ = 0; localZ < dz; localZ += 1) {
+      const z = zStart + localZ
+      const dstOffset = z * this.#slicePixels
+      if (res.empty || res.rawBytes.byteLength === 0) {
+        target.fill(0, dstOffset, dstOffset + this.#slicePixels)
+        continue
+      }
+      if (res.encoding === 'u8-base64') {
+        const srcStart = localZ * this.#slicePixels
+        const slice = res.rawBytes.subarray(srcStart, srcStart + this.#slicePixels)
+        target.set(slice, dstOffset)
+      } else {
+        const stride = res.rowStrideBytes
+        const sliceOffset = localZ * this.#ny * stride
+        for (let y = 0; y < this.#ny; y += 1) {
+          const rowByteOffset = sliceOffset + y * stride
+          const rowDst = dstOffset + y * this.#nx
+          for (let x = 0; x < this.#nx; x += 1) {
+            const byteVal = res.rawBytes[rowByteOffset + (x >> 3)] ?? 0
+            target[rowDst + x] = (byteVal >> (x & 7)) & 1
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Incrementally refreshes a modified segment after a single-slice axial edit by
+   * reusing the cached 3D mask from `prevSegRef` and fetching only the edited `zSlice`,
+   * while retiring the obsolete revision entry. Falls back to full hydration for
+   * coronal/sagittal edits or cold cache.
+   */
+  async refreshSegmentAfterEdit(options: {
+    readonly prevSegRef: ArtifactRef | null
+    readonly nextSegRef: ArtifactRef
+    readonly segmentId: string
+    readonly plane?: MprPlane | undefined
+    readonly sliceIndex?: number | undefined
+  }): Promise<void> {
+    if (this.#disposed || this.#slicePixels === 0 || this.#nz === 0) return
+    const { prevSegRef, nextSegRef, segmentId, plane, sliceIndex } = options
+    const prevKey = prevSegRef ? this.#maskCacheKey(prevSegRef, segmentId) : null
+    const nextKey = this.#maskCacheKey(nextSegRef, segmentId)
+    const prevMask = prevKey ? this.#masks3D.get(prevKey) : undefined
+    const canIncrementalAxial = plane === 'axial'
+      && typeof sliceIndex === 'number'
+      && Number.isInteger(sliceIndex)
+      && sliceIndex >= 0
+      && sliceIndex < this.#nz
+      && prevMask !== undefined
+      && prevMask.length === this.#slicePixels * this.#nz
+
+    if (!canIncrementalAxial) {
+      await this.hydrateSegmentMask(nextSegRef, segmentId, true)
+      if (prevSegRef && prevSegRef.id === nextSegRef.id && prevSegRef.revision !== nextSegRef.revision) {
+        this.evictArtifactRevisions(nextSegRef.id, nextSegRef.revision)
+      }
+      return
+    }
+
+    const signal = this.#abortController.signal
+    try {
+      const res = await this.#client.readSegmentationMask({
+        projectId: this.projectId,
+        segmentation: nextSegRef,
+        segmentId,
+        zSlice: sliceIndex,
+        signal,
+      })
+      if (this.#disposed || signal.aborted) return
+      // Re-use or clone the previous 3D buffer so unchanged slices require zero network fetches.
+      const updated = prevKey === nextKey ? prevMask : new Uint8Array(prevMask)
+      this.#decodeMaskSlicesInto(updated, res, sliceIndex, sliceIndex + 1)
+      if (prevKey && prevKey !== nextKey) {
+        this.#deleteMaskLru(prevKey)
+      }
+      this.#putMaskLru(nextKey, updated)
+      if (prevSegRef && prevSegRef.id === nextSegRef.id && prevSegRef.revision !== nextSegRef.revision) {
+        // Carry forward untouched sibling segment masks under the new revision key and evict stale ones.
+        const oldPrefix = `${prevSegRef.id}@${prevSegRef.revision}:`
+        for (const [key, buf] of [...this.#masks3D.entries()]) {
+          if (!key.startsWith(oldPrefix)) continue
+          const siblingSegId = key.slice(oldPrefix.length)
+          if (siblingSegId === segmentId) continue
+          const promotedKey = this.#maskCacheKey(nextSegRef, siblingSegId)
+          this.#deleteMaskLru(key)
+          if (!this.#masks3D.has(promotedKey)) {
+            this.#putMaskLru(promotedKey, buf)
+          }
+        }
+      }
+      this.#maskVersion += 1
+      this.#emit()
+    } catch {
+      await this.hydrateSegmentMask(nextSegRef, segmentId, true)
+    }
   }
 
   async hydrateSegmentMask(segRef: ArtifactRef, segmentId: string, force = false): Promise<void> {
@@ -389,31 +579,11 @@ export class NativeVolumeStore {
           if (this.#disposed || signal.aborted) return
           if (res.empty || res.rawBytes.byteLength === 0) continue
           hasAny = true
-          const dz = zEnd - zStart
-          for (let localZ = 0; localZ < dz; localZ += 1) {
-            const z = zStart + localZ
-            const dstOffset = z * this.#slicePixels
-            if (res.encoding === 'u8-base64') {
-              const srcStart = localZ * this.#slicePixels
-              const slice = res.rawBytes.subarray(srcStart, srcStart + this.#slicePixels)
-              full.set(slice, dstOffset)
-            } else {
-              const stride = res.rowStrideBytes
-              const sliceOffset = localZ * this.#ny * stride
-              for (let y = 0; y < this.#ny; y += 1) {
-                const rowByteOffset = sliceOffset + y * stride
-                const rowDst = dstOffset + y * this.#nx
-                for (let x = 0; x < this.#nx; x += 1) {
-                  const byteVal = res.rawBytes[rowByteOffset + (x >> 3)] ?? 0
-                  full[rowDst + x] = (byteVal >> (x & 7)) & 1
-                }
-              }
-            }
-          }
+          this.#decodeMaskSlicesInto(full, res, zStart, zEnd)
         }
 
         if (this.#disposed || signal.aborted) return
-        this.#masks3D.set(key, hasAny ? full : new Uint8Array(totalVoxels))
+        this.#putMaskLru(key, hasAny ? full : new Uint8Array(totalVoxels))
         this.#maskVersion += 1
         this.#emit()
       } catch {
@@ -428,7 +598,7 @@ export class NativeVolumeStore {
   }
 
   extractPlaneMask(segRef: ArtifactRef, segmentId: string, plane: MprPlane, sliceIndex: number): Uint8Array | null {
-    const mask3D = this.#masks3D.get(this.#maskCacheKey(segRef, segmentId))
+    const mask3D = this.#touchMaskLru(this.#maskCacheKey(segRef, segmentId))
     if (!mask3D || this.#nz === 0) return null
 
     if (plane === 'axial') {
@@ -504,12 +674,14 @@ export class NativeVolumeStore {
     if (count === 0) return null
     const pMin = voxelToWorldLPS(grid, [minX, minY, minZ])
     const pMax = voxelToWorldLPS(grid, [maxX + 1, maxY + 1, maxZ + 1])
-    const maxDiameterMm = Math.hypot(pMax[0] - pMin[0], pMax[1] - pMin[1], pMax[2] - pMin[2])
+    const diagMm = Math.hypot(pMax[0] - pMin[0], pMax[1] - pMin[1], pMax[2] - pMin[2])
+    const safeDiag = Number.isFinite(diagMm) ? diagMm : null
     return {
       voxelCount: count,
       meanHu: mean,
       stdHu: count > 1 ? Math.sqrt(m2 / count) : 0,
-      maxDiameterMm: Number.isFinite(maxDiameterMm) ? maxDiameterMm : null,
+      boundingDiagonalMm: safeDiag,
+      maxDiameterMm: safeDiag,
     }
   }
 
@@ -518,6 +690,7 @@ export class NativeVolumeStore {
     this.#abortController.abort()
     this.#listeners.clear()
     this.#masks3D.clear()
+    this.#maskCacheBytes = 0
     this.#inFlightMasks.clear()
     this.#volumeData = null
   }

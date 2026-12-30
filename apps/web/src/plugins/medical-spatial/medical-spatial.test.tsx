@@ -21,10 +21,13 @@ import {
   worldLPSToVoxel,
   type RegularGrid,
 } from './core/mpr-geometry.ts'
-import { parseMsbgBinarySurface } from './core/msbg-surface.ts'
-import { createBlankNiftiMaskBytes } from './core/blank-mask.ts'
-import { MedicalSpatialCoreClient } from './core/core-client.ts'
+import { NativeSurface3DRenderer, parseMsbgBinarySurface } from './core/msbg-surface.ts'
+import { createBlankNiftiMaskAsset, createBlankNiftiMaskBytes } from './core/blank-mask.ts'
+import { MedicalSpatialCoreClient, bytesToBase64 } from './core/core-client.ts'
 import { SequentialMutationQueue } from './core/stroke-queue.ts'
+import { NativeVolumeStore } from './core/volume-store.ts'
+import { NativeMprViewer } from './components/native-mpr-viewer.tsx'
+import { ImportImagingDialog } from './workbench/import-dialog.tsx'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 import { ResearchWorkbench } from './workbench/research-workbench.tsx'
@@ -1309,5 +1312,542 @@ describe('Medical Spatial native web plugin (M1)', () => {
       client.stageUploadFile('up-1', 'slice-forbidden.dcm', payload, 'proj-1'),
     ).rejects.toThrow('Read-only lease')
     expect(forbiddenCalls).toBe(1)
+  })
+
+  it('enforces bounded LRU mask cache, evicts obsolete revisions, and refreshes single axial zSlice incrementally (#1165)', async () => {
+    const readMaskInputs: Array<Record<string, unknown>> = []
+    const sliceBytes = new Uint8Array(4 * 4 * 2) // 4x4 int16
+    const rawVolume = new Uint8Array(4 * 4 * 4 * 2)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/artifacts/vol-lru/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'vol-lru', kind: 'volume' },
+            revision: {
+              revision: 1,
+              payload: {
+                regularGrid: {
+                  dimensionsXYZ: [4, 4, 4],
+                  voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  dtype: 'int16',
+                },
+                computeAssetId: 'asset-vol-lru',
+                modality: 'CT',
+                intensityUnit: 'HU',
+              },
+              assetBindings: [],
+            },
+            assets: [{ assetId: 'asset-vol-lru', byteLength: rawVolume.byteLength }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/assets/asset-vol-lru')) {
+        const rangeHeader = new Headers(init?.headers).get('range')
+        if (rangeHeader) {
+          const match = /bytes=(\d+)-(\d+)/.exec(rangeHeader)
+          if (match) {
+            const start = Number(match[1])
+            const end = Number(match[2])
+            return new Response(rawVolume.slice(start, end + 1), {
+              status: 206,
+              headers: { 'content-range': `bytes ${start}-${end}/${rawVolume.byteLength}` },
+            })
+          }
+        }
+        return new Response(sliceBytes, { status: 200 })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { input?: Record<string, unknown> }
+        readMaskInputs.push(parsed.input ?? {})
+        const editedSlice = new Uint8Array(16).fill(1)
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            empty: false,
+            encoding: 'u8-base64',
+            rowStrideBytes: 4,
+            dataBase64: bytesToBase64(editedSlice),
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-lru/core',
+      workspaceId: 'ws-ms-1',
+    })
+    // Budget allows at most 2 masks (each 4*4*4 = 64 bytes -> 128 bytes cap)
+    const store = new NativeVolumeStore({
+      client,
+      projectId: 'proj-lru',
+      volumeRef: { id: 'vol-lru', revision: 1 },
+      maxMaskCacheBytes: 128,
+    })
+    await store.startHydration(0.5)
+
+    store.setSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1', new Uint8Array(64))
+    store.setSegmentMask3D({ id: 'seg-b', revision: 1 }, 's1', new Uint8Array(64))
+    expect(store.getMaskCacheStats().entryCount).toBe(2)
+    expect(store.getMaskCacheStats().totalBytes).toBe(128)
+
+    // Touch seg-a so seg-b becomes LRU, then insert seg-c -> seg-b must be evicted
+    expect(store.getSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1')).not.toBeNull()
+    store.setSegmentMask3D({ id: 'seg-c', revision: 1 }, 's1', new Uint8Array(64))
+    expect(store.getMaskCacheStats().entryCount).toBe(2)
+    expect(store.getSegmentMask3D({ id: 'seg-b', revision: 1 }, 's1')).toBeNull()
+    expect(store.getSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1')).not.toBeNull()
+
+    // Incremental single-slice axial refresh: only 1 zSlice request, old revision evicted
+    await store.refreshSegmentAfterEdit({
+      prevSegRef: { id: 'seg-a', revision: 1 },
+      nextSegRef: { id: 'seg-a', revision: 2 },
+      segmentId: 's1',
+      plane: 'axial',
+      sliceIndex: 2,
+    })
+    expect(readMaskInputs).toHaveLength(1)
+    expect(readMaskInputs[0]).toMatchObject({ zSlice: 2, segmentId: 's1' })
+    expect(readMaskInputs[0]?.zRange).toBeUndefined()
+    expect(store.getSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1')).toBeNull()
+    const updated = store.getSegmentMask3D({ id: 'seg-a', revision: 2 }, 's1')
+    expect(updated).not.toBeNull()
+    expect(updated![2 * 16]).toBe(1)
+    expect(updated![0]).toBe(0)
+
+    store.dispose()
+  })
+
+  it('prunes removed GPU buffers and recovers from webglcontextlost in NativeSurface3DRenderer (#1165)', () => {
+    const deleteBuffer = vi.fn()
+    const deleteVertexArray = vi.fn()
+    const deleteProgram = vi.fn()
+    const drawElements = vi.fn()
+    const uniform3f = vi.fn()
+    const listeners = new Map<string, Set<(event: Event) => void>>()
+
+    const fakeGl = {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      LINK_STATUS: 3,
+      ARRAY_BUFFER: 4,
+      ELEMENT_ARRAY_BUFFER: 5,
+      STATIC_DRAW: 6,
+      DYNAMIC_DRAW: 7,
+      FLOAT: 8,
+      UNSIGNED_INT: 9,
+      TRIANGLES: 10,
+      LINES: 11,
+      COLOR_BUFFER_BIT: 12,
+      DEPTH_BUFFER_BIT: 13,
+      DEPTH_TEST: 14,
+      BLEND: 15,
+      SRC_ALPHA: 16,
+      ONE_MINUS_SRC_ALPHA: 17,
+      createShader: () => ({}),
+      shaderSource: vi.fn(),
+      compileShader: vi.fn(),
+      createProgram: () => ({}),
+      attachShader: vi.fn(),
+      linkProgram: vi.fn(),
+      deleteShader: vi.fn(),
+      getProgramParameter: () => true,
+      deleteProgram,
+      createVertexArray: () => ({}),
+      createBuffer: () => ({}),
+      bindVertexArray: vi.fn(),
+      bindBuffer: vi.fn(),
+      bufferData: vi.fn(),
+      bufferSubData: vi.fn(),
+      enableVertexAttribArray: vi.fn(),
+      vertexAttribPointer: vi.fn(),
+      deleteVertexArray,
+      deleteBuffer,
+      viewport: vi.fn(),
+      clearColor: vi.fn(),
+      clear: vi.fn(),
+      enable: vi.fn(),
+      blendFunc: vi.fn(),
+      useProgram: vi.fn(),
+      getUniformLocation: (_prog: unknown, name: string) => name,
+      uniformMatrix4fv: vi.fn(),
+      uniform3f,
+      uniform1i: vi.fn(),
+      uniform1f: vi.fn(),
+      depthMask: vi.fn(),
+      drawElements,
+      drawArrays: vi.fn(),
+    }
+
+    const fakeCanvas = {
+      getContext: () => fakeGl,
+      addEventListener: (type: string, cb: (event: Event) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(cb)
+      },
+      removeEventListener: (type: string, cb: (event: Event) => void) => {
+        listeners.get(type)?.delete(cb)
+      },
+    } as unknown as HTMLCanvasElement
+
+    const onContextRestored = vi.fn()
+    const renderer = new NativeSurface3DRenderer(fakeCanvas, { onContextRestored })
+    const surface = {
+      version: 1,
+      vertexCount: 3,
+      triangleCount: 1,
+      flags: 1,
+      vertices: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      boundsMin: [0, 0, 0] as const,
+      boundsMax: [10, 10, 0] as const,
+    }
+    const orbit = { azimuthRad: 0, elevationRad: 0.2, zoomFactor: 1 }
+
+    renderer.render({
+      width: 200,
+      height: 200,
+      layers: [{ id: 'seg-1', surface, colorRgb: [56, 189, 248], opacity: 0.9, visible: true }],
+      orbit,
+      style: 'standard',
+    })
+    expect(renderer.uploadedLayerCount).toBe(1)
+    expect(drawElements).toHaveBeenCalledTimes(1)
+    // Camera world position uniform is passed for view-dependent specular shading
+    expect(uniform3f).toHaveBeenCalledWith('uCameraPos', expect.any(Number), expect.any(Number), expect.any(Number))
+
+    // Removing the layer prunes its GPU VAO & buffers immediately
+    renderer.render({ width: 200, height: 200, layers: [], orbit, style: 'standard' })
+    expect(renderer.uploadedLayerCount).toBe(0)
+    expect(deleteVertexArray).toHaveBeenCalledTimes(1)
+    expect(deleteBuffer).toHaveBeenCalledTimes(4)
+
+    // Context lost suppresses rendering; context restored rebuilds shader and triggers callback
+    const lostEvent = { preventDefault: vi.fn() } as unknown as Event
+    for (const cb of listeners.get('webglcontextlost') ?? []) cb(lostEvent)
+    expect(lostEvent.preventDefault).toHaveBeenCalledTimes(1)
+    renderer.render({
+      width: 200,
+      height: 200,
+      layers: [{ id: 'seg-1', surface, colorRgb: [56, 189, 248], opacity: 0.9, visible: true }],
+      orbit,
+      style: 'standard',
+    })
+    expect(drawElements).toHaveBeenCalledTimes(1)
+
+    for (const cb of listeners.get('webglcontextrestored') ?? []) cb({} as Event)
+    expect(onContextRestored).toHaveBeenCalledTimes(1)
+    renderer.render({
+      width: 200,
+      height: 200,
+      layers: [{ id: 'seg-1', surface, colorRgb: [56, 189, 248], opacity: 0.9, visible: true }],
+      orbit,
+      style: 'standard',
+    })
+    expect(drawElements).toHaveBeenCalledTimes(2)
+    renderer.dispose()
+    expect(deleteProgram).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets stale state across projects, auto-loads persisted 3D meshes, exposes scissors-keep, and uses ASCII defaults (#1165)', async () => {
+    const inspectedSegmentsByProject: Array<{ projectId: string; segId: string }> = []
+    const rawVol = new Uint8Array(4 * 4 * 4 * 2)
+    // Valid MSBG v1 buffer with 3 vertices + 1 triangle
+    const msbgBuf = new ArrayBuffer(24 + 3 * 3 * 4 + 3 * 3 * 4 + 3 * 4)
+    const msbgBytes = new Uint8Array(msbgBuf)
+    msbgBytes.set([0x4d, 0x53, 0x42, 0x47], 0)
+    const msbgView = new DataView(msbgBuf)
+    msbgView.setUint32(4, 1, true)
+    msbgView.setUint32(8, 3, true)
+    msbgView.setUint32(12, 1, true)
+    msbgView.setUint32(16, 1, true)
+    msbgView.setFloat32(24 + 12, 10, true)
+    msbgView.setFloat32(24 + 28, 10, true)
+    msbgView.setUint32(24 + 72, 0, true)
+    msbgView.setUint32(24 + 76, 1, true)
+    msbgView.setUint32(24 + 80, 2, true)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const body = init?.body ? JSON.parse(String(init.body)) as { projectId?: string; input?: Record<string, unknown> } : {}
+      if (url.includes('/v1/operations/project.list')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            items: [
+              { projectId: 'proj-a', name: '项目A' },
+              { projectId: 'proj-b', name: '项目B' },
+            ],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/project.inspect')) {
+        if (body.projectId === 'proj-a') {
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              project: { projectId: 'proj-a', name: '项目A' },
+              artifacts: [
+                { artifact: { id: 'vol-a', kind: 'volume', name: 'CT-A' }, pinnedRef: { id: 'vol-a', revision: 1 } },
+                { artifact: { id: 'seg-a', kind: 'segmentation', name: 'Seg-A' }, pinnedRef: { id: 'seg-a', revision: 1 } },
+                {
+                  artifact: { id: 'mesh-a', kind: 'mesh', name: 'Liver Mesh' },
+                  pinnedRef: { id: 'mesh-a', revision: 1 },
+                  payload: { sourceSegmentation: { id: 'seg-a', revision: 1 } },
+                },
+              ],
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            project: { projectId: 'proj-b', name: '项目B' },
+            artifacts: [
+              { artifact: { id: 'vol-b', kind: 'volume', name: 'CT-B' }, pinnedRef: { id: 'vol-b', revision: 1 } },
+            ],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/artifacts/vol-a/revisions/1') || url.includes('/v1/artifacts/vol-b/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: url.includes('vol-a') ? 'vol-a' : 'vol-b', kind: 'volume' },
+            revision: {
+              revision: 1,
+              payload: {
+                regularGrid: {
+                  dimensionsXYZ: [4, 4, 4],
+                  voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  dtype: 'int16',
+                },
+                computeAssetId: 'asset-vol-raw',
+              },
+              assetBindings: [],
+            },
+            assets: [{ assetId: 'asset-vol-raw', byteLength: rawVol.byteLength }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/artifacts/mesh-a/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'mesh-a', kind: 'mesh', name: 'Liver Mesh' },
+            revision: {
+              revision: 1,
+              payload: {
+                sourceSegmentation: { id: 'seg-a', revision: 1 },
+                segmentId: 'liver',
+                label: 'Liver',
+                isEmpty: false,
+                vertexCount: 3,
+                triangleCount: 1,
+                surfaceAreaMm2: 120,
+                meshEnclosedVolumeMm3: 500,
+                sourceMaskVolumeMm3: 500,
+                sourceMaskVolumeMl: 0.5,
+                boundsLPS: [0, 10, 0, 10, 0, 10],
+                binaryGeometryAssetRef: { assetId: 'asset-mesh-a' },
+                vtpAssetRef: { assetId: 'asset-vtp-a' },
+              },
+              assetBindings: [],
+            },
+            assets: [],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/assets/asset-mesh-a')) {
+        return new Response(msbgBytes, { status: 200 })
+      }
+      if (url.includes('/v1/assets/asset-vol-raw')) {
+        const rangeHeader = new Headers(init?.headers).get('range')
+        const m = rangeHeader ? /bytes=(\d+)-(\d+)/.exec(rangeHeader) : null
+        if (m) {
+          return new Response(rawVol.slice(Number(m[1]), Number(m[2]) + 1), { status: 206 })
+        }
+        return new Response(rawVol, { status: 200 })
+      }
+      if (url.includes('/v1/operations/segmentation.inspect')) {
+        const seg = (body.input?.segmentation ?? {}) as { id?: string }
+        inspectedSegmentsByProject.push({ projectId: body.projectId ?? '', segId: seg.id ?? '' })
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            segments: [{ segmentId: 'liver', segmentNumber: 1, label: 'Liver', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        return new Response(JSON.stringify({ ok: true, data: { empty: true, encoding: 'u8-base64', rowStrideBytes: 4, dataBase64: '' } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const spatialSession = makeSpatialSession({ readOnly: false })
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: spatialSession.coreProxyBasePath,
+      workspaceId: spatialSession.workspaceId,
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ResearchWorkbench
+          client={client}
+          locale="zh-CN"
+          readOnly={false}
+          spatialSession={spatialSession}
+        />
+      </QueryClientProvider>,
+    )
+
+    // Open project A's volume, select seg-a, verify mesh-a button exists and auto-hydrates
+    fireEvent.click(await screen.findByTestId('ms-volume-item-vol-a'))
+    await waitFor(() => expect(screen.getByTestId('mpr-tool-scissors-keep')).toBeTruthy())
+    expect(screen.getByTestId('ms-mesh-item-mesh-a')).toBeTruthy()
+    fireEvent.click(screen.getByText('Seg-A'))
+    await waitFor(() => expect(inspectedSegmentsByProject).toContainEqual({ projectId: 'proj-a', segId: 'seg-a' }))
+
+    // Switch back to directory and open project B -> proj-b must NEVER inspect stale seg-a
+    fireEvent.click(screen.getByTestId('ms-back-to-hub-btn'))
+    const projBCard = await screen.findByTestId('ms-project-card-proj-b')
+    fireEvent.click(projBCard.querySelector('button')!)
+    await waitFor(() => expect(screen.getByText('vol-b@1')).toBeTruthy())
+    expect(inspectedSegmentsByProject.some(e => e.projectId === 'proj-b' && e.segId === 'seg-a')).toBe(false)
+
+    // Verify blank-mask fallback suffix when CompressionStream is absent
+    const originalCompressionStream = globalThis.CompressionStream
+    vi.stubGlobal('CompressionStream', undefined)
+    try {
+      const uncompressed = await createBlankNiftiMaskAsset({
+        dimensionsXYZ: [2, 2, 2],
+        voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        dtype: 'uint8',
+      })
+      expect(uncompressed.compressed).toBe(false)
+      expect(uncompressed.fileName).toBe('blank.nii')
+    } finally {
+      vi.stubGlobal('CompressionStream', originalCompressionStream)
+    }
+
+    // Verify GeometryPanel uses bounding-box diagonal label rather than misleading "最大径"
+    render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-a', revision: 1 }}
+        errorMessage={null}
+        exportAllowed
+        locale="zh-CN"
+        measurements={[]}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly={false}
+        segmentStats={{
+          liver: { voxelCount: 100, meanHu: 55, stdHu: 8, boundingDiagonalMm: 24.5, maxDiameterMm: 24.5 },
+        }}
+        segments={[{ segmentId: 'liver', segmentNumber: 1, label: 'Liver', voxelCount: 100, volumeMm3: 100, volumeMl: 0.1 }]}
+        surfaceQueue={{}}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    expect(screen.getByText(/外包对角线 24\.5 mm/)).toBeTruthy()
+    expect(screen.queryByText(/最大径/)).toBeNull()
+
+    // Verify ImportImagingDialog uses ASCII-compatible default segment label
+    render(
+      <ImportImagingDialog
+        client={client}
+        locale="zh-CN"
+        onImported={vi.fn()}
+        onOpenChange={vi.fn()}
+        open
+        projectId="proj-a"
+        volumeArtifacts={[{ id: 'vol-a', kind: 'volume', name: 'CT-A', latestRevision: 1, pinnedRef: { id: 'vol-a', revision: 1 } }]}
+      />,
+    )
+    fireEvent.click(screen.getByText('分割掩膜 (NIfTI / SEG)'))
+    const labelInput = await screen.findByLabelText('解剖/病灶标签名') as HTMLInputElement
+    expect(labelInput.value).toBe('Target_Lesion')
+  })
+
+  it('reuses cached offscreen base bitmap in MprViewport without re-running extractPlaneHu on crosshair-only updates (#1165)', async () => {
+    const rawVol = new Uint8Array(4 * 4 * 4 * 2)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/artifacts/vol-cache/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'vol-cache', kind: 'volume' },
+            revision: {
+              revision: 1,
+              payload: {
+                regularGrid: {
+                  dimensionsXYZ: [4, 4, 4],
+                  voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  dtype: 'int16',
+                },
+                computeAssetId: 'asset-cache',
+              },
+              assetBindings: [],
+            },
+            assets: [{ assetId: 'asset-cache', byteLength: rawVol.byteLength }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      const rangeHeader = new Headers(init?.headers).get('range')
+      const m = rangeHeader ? /bytes=(\d+)-(\d+)/.exec(rangeHeader) : null
+      if (m) {
+        return new Response(rawVol.slice(Number(m[1]), Number(m[2]) + 1), { status: 206 })
+      }
+      return new Response(rawVol, { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-cache/core',
+      workspaceId: 'ws-ms-1',
+    })
+    const store = new NativeVolumeStore({
+      client,
+      projectId: 'proj-cache',
+      volumeRef: { id: 'vol-cache', revision: 1 },
+    })
+    await store.startHydration(0.5)
+    const extractSpy = vi.spyOn(store, 'extractPlaneHu')
+
+    const { rerender } = render(
+      <NativeMprViewer
+        crosshairOverride={[1, 1, 2]}
+        locale="zh-CN"
+        readOnly={false}
+        store={store}
+      />,
+    )
+    const initialAxialCalls = extractSpy.mock.calls.filter(c => c[0] === 'axial').length
+    expect(initialAxialCalls).toBeGreaterThanOrEqual(1)
+
+    // Move crosshair within the same axial slice (z=2 unchanged) -> axial base bitmap must not recompute
+    rerender(
+      <NativeMprViewer
+        crosshairOverride={[3, 2, 2]}
+        locale="zh-CN"
+        readOnly={false}
+        store={store}
+      />,
+    )
+    const afterAxialCalls = extractSpy.mock.calls.filter(c => c[0] === 'axial').length
+    expect(afterAxialCalls).toBe(initialAxialCalls)
+    store.dispose()
   })
 })
