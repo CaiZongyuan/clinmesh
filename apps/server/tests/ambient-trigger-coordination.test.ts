@@ -50,6 +50,9 @@ describe('后台病历整理调度与分批起草', () => {
       factVersion: 1,
       hasDraftOrder: false,
       speechCount: 0,
+      segments: [] as Array<{ text: string; speaker: 'doctor' | 'patient' | 'other' | null; examLane?: boolean }>,
+      factSubject: 'self' as 'self' | 'mother',
+      factQuote: '活动后胸闷',
       model: 'gpt-5-mini',
       aiTimeoutMs: undefined as number | undefined,
     }
@@ -69,9 +72,9 @@ describe('后台病历整理调度与分批起草', () => {
       readVisitFacts: () => ({
         version: state.factVersion, clues: [],
         facts: [{
-          factId: '00000000-0000-4000-8000-000000000001', version: 1, subject: 'self',
+          factId: '00000000-0000-4000-8000-000000000001', version: 1, subject: state.factSubject,
           concept: 'symptom.chest-discomfort', status: 'present', q: {}, time: null, revisions: [],
-          sources: [{ kind: 'patient', sessionId: CASE_ID, turn: 1, quote: '活动后胸闷' }],
+          sources: [{ kind: 'patient', sessionId: CASE_ID, turn: 1, quote: state.factQuote }],
         }],
       }),
       executeAmbientTurn: async input => input.invoke(),
@@ -136,10 +139,15 @@ describe('后台病历整理调度与分批起草', () => {
       resolveVoice: () => ({
         readAmbientScribe: () => ({
           session: null,
-          segments: Array.from({ length: state.speechCount }, (_, seq) => ({
-            sessionId: 'amb-1', seq, streamId: 's1', finalized: true, examLane: false,
-            speaker: 'patient', text: `第 ${seq + 1} 段听写原话`, timing: { status: 'unknown' },
-          })),
+          segments: state.segments.length > 0
+            ? state.segments.map((segment, seq) => ({
+                examLane: false, ...segment, sessionId: 'amb-1', seq, streamId: 's1', finalized: true,
+                timing: { status: 'known', startMs: seq * 100, endMs: seq * 100 + 50 },
+              }))
+            : Array.from({ length: state.speechCount }, (_, seq) => ({
+                sessionId: 'amb-1', seq, streamId: 's1', finalized: true, examLane: false,
+                speaker: 'patient', text: `第 ${seq + 1} 段听写原话`, timing: { status: 'unknown' },
+              })),
         }),
       } as never),
     })
@@ -339,6 +347,49 @@ describe('后台病历整理调度与分批起草', () => {
     })
     expect(h.latest().summary).toContain('现病史有部分内容未能并入')
     expect(h.latest().summary).not.toContain('未通过出处校验')
+  })
+
+  it('月经史与孕产史只接受患者本人原话，医生提问与未标说话人的听写不作依据', async () => {
+    const quote = '末次月经是十二月一日'
+    for (const [speaker, accepted] of [['patient', true], ['doctor', false], ['other', false], [null, false]] as const) {
+      const h = harness()
+      h.state.segments = [{ text: quote, speaker }]
+      h.hooks.draft = () => ({ summaryZh: '已整理', proposals: [
+        { field: 'menstrualHistory', value: '末次月经 12 月 1 日。', rationale: '自述', sourceQuote: quote, sourceKind: 'consultation' },
+      ] })
+      h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+      await h.idle()
+      expect(h.proposed, String(speaker)).toEqual(accepted ? [['clinicalNote.menstrualHistory']] : [])
+      if (!accepted) expect(h.latest().candidateOutcomes).toEqual([{ field: 'menstrualHistory', status: 'filtered', reason: 'reproductive-quote-required' }])
+    }
+  })
+
+  it('亲属的月经生育情况不写入患者本人的孕产史', async () => {
+    for (const subject of ['self', 'mother'] as const) {
+      const h = harness()
+      h.state.factSubject = subject
+      h.state.factQuote = '怀孕两次，顺产一次'
+      h.hooks.draft = () => ({ summaryZh: '已整理', proposals: [
+        { field: 'obstetricHistory', value: '孕 2 产 1。', rationale: '自述', sourceQuote: h.state.factQuote, sourceKind: 'consultation' },
+      ] })
+      h.service.schedule(doctor, CASE_ID, 'consultation-answer')
+      await h.idle()
+      expect(h.proposed, subject).toEqual(subject === 'self' ? [['clinicalNote.obstetricHistory']] : [])
+    }
+  })
+
+  it('口述查体排除已标为患者或其他人的句段，未标说话人的实时口述仍可用', async () => {
+    for (const [speaker, accepted] of [['doctor', true], [null, true], ['patient', false], ['other', false]] as const) {
+      const h = harness()
+      h.state.segments = [{ text: '腹软，无压痛。', speaker, examLane: true }]
+      h.hooks.draft = () => ({ summaryZh: '已整理', proposals: [{
+        field: 'physicalExamination', value: '腹软，无压痛。', rationale: '口述', sourceQuote: '腹软，无压痛。',
+        sourceKind: 'ambient-exam', ambientSessionId: 'amb-1', ambientSegmentSeq: 0,
+      }] })
+      h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+      await h.idle()
+      expect(h.proposed, String(speaker)).toEqual(accepted ? [['clinicalNote.physicalExamination']] : [])
+    }
   })
 
   it('每个批次使用独立时限，前一批耗时不挤占后一批', async () => {
