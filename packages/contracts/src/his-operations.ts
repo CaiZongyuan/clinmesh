@@ -3336,6 +3336,17 @@ const operationCliMetadataList = [
     worlds: ['sandbox'],
   },
   {
+    cliPath: ['admin', 'inpatient-monitoring-demo', 'prepare'],
+    id: 'admin.inpatient-monitoring-demo.prepare',
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '在 full-hospital 空白病区经真实业务命令与虚拟时钟幂等准备 3 床梯度住院监护演示病例（1床周秀兰 FFR 阴性待同台决策、2床赵德明 7 天演变高危 MEWS 4 + 少尿、3床林建国平稳恢复）；非空白病区返回 409，m1-outpatient 返回 403，零外部模型调用',
+    version: 1,
+    worlds: ['sandbox'],
+  },
+  {
     cliPath: ['admin', 'disease-packs', 'enable'],
     id: 'admin.disease-packs.enable',
     identities: ['human'],
@@ -3649,6 +3660,56 @@ const operationCliMetadataList = [
     roles: ['ward-nurse', 'inpatient-doctor'],
     summary: '按版本录入受审计住院护理生命体征及可选体重身高（返回临床快照含药嘱routeCode）；修订冲突返回 INPATIENT_VITAL_SIGNS_CONFLICT',
     version: 3,
+  },
+  {
+    cliPath: ['inpatient', 'monitoring', 'ward'],
+    id: 'inpatient.ward-monitoring.read',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
+    summary: '读取当前授权病区的全病区床位监护全景汇总，含空床状态、MEWS风险分层、近期生命体征趋势、24h出入量、护理升级及围术期待办',
+    version: 1,
+  },
+  {
+    cliPath: ['inpatient', 'monitoring', 'get'],
+    id: 'inpatient.monitoring.read',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
+    summary: '读取本次住院每日照料与健康监测总览，含生命体征历史序列、MEWS早期预警评分、24h出入量汇总、床旁血糖、日常护理照料及交班巡视动态',
+    version: 1,
+  },
+  {
+    cliPath: ['inpatient', 'monitoring', 'record-fluid-io'],
+    id: 'inpatient.fluid-io.record',
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['ward-nurse', 'inpatient-doctor'],
+    summary: '录入受审计住院出入量（入量：经口/输液/血制品/管饲；出量：尿量/引流/呕吐/大便），同步写入FHIR Observation并按上海自然日重算24h出入量平衡',
+    version: 1,
+  },
+  {
+    cliPath: ['inpatient', 'monitoring', 'record-glucose'],
+    id: 'inpatient.glucose.record',
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['ward-nurse', 'inpatient-doctor'],
+    summary: '录入受审计住院床旁指尖血糖（POCT 8时段，mmol/L），自动判定低/正常/高/危急阈值并同步写入FHIR Observation',
+    version: 1,
+  },
+  {
+    cliPath: ['inpatient', 'monitoring', 'record-daily-care'],
+    id: 'inpatient.daily-care.record',
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['ward-nurse', 'inpatient-doctor'],
+    summary: '录入受审计住院每日照料状态与班次巡视/SBAR交班记录（护理级别、饮食、活动、皮肤、管路、血管穿刺/伤口部位、症状观察及可选提请医生关注）',
+    version: 1,
   },
   {
     cliPath: ['inpatient', 'record-risk-assessment'],
@@ -4256,6 +4317,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.pci-case.prepare': 'clinmesh-administrator',
   'admin.authored-case-pack.read': 'clinmesh-administrator',
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
+  'admin.inpatient-monitoring-demo.prepare': 'clinmesh-administrator',
   'admin.disease-packs.enable': 'clinmesh-administrator',
   'admin.disease-packs.disable': 'clinmesh-administrator',
   'admin.disease-packs.dev-reload': 'clinmesh-administrator',
@@ -4301,7 +4363,11 @@ function handlerOwnerFor(
   ) return 'DataGovernanceService'
   if (operation.id.startsWith('admin.duty-roster.')) return 'IdentityService'
   if (operation.id.startsWith('admin.model-usage.')) return 'ModelUsageService'
-  if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
+  if (
+    operation.id === 'admin.pci-case.prepare'
+    || operation.id === 'admin.inpatient-monitoring-demo.prepare'
+    || operation.id.startsWith('admin.authored-case-pack.')
+  ) return 'ScenarioDataService'
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
   if (operation.http.path === '/fhir/R5/metadata') return 'FhirCapabilities'
   if (operation.http.path.startsWith('/fhir/R5/')) return 'FhirRepository'
@@ -4731,6 +4797,11 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'inpatient.admission.receive': 'inpatient',
   'inpatient.admission.move-bed': 'inpatient',
   'inpatient.admission.swap-bed': 'inpatient',
+  'inpatient.ward-monitoring.read': 'inpatient',
+  'inpatient.monitoring.read': 'inpatient',
+  'inpatient.fluid-io.record': 'inpatient',
+  'inpatient.glucose.record': 'inpatient',
+  'inpatient.daily-care.record': 'inpatient',
   'inpatient.referral.list': 'inpatient',
   'inpatient.referral.issue': 'inpatient',
   // case-simulation
@@ -4739,6 +4810,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.pci-case.prepare': 'case-simulation',
   'admin.authored-case-pack.read': 'case-simulation',
   'admin.authored-case-pack.prepare': 'case-simulation',
+  'admin.inpatient-monitoring-demo.prepare': 'case-simulation',
   'registration.synthetic-case.start-inpatient': 'case-simulation',
   // agent-runtime
   ...Object.fromEntries(encounterReviewMetadata.map(({ id }) => [id, 'agent-runtime' as const])),

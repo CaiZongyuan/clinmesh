@@ -9,6 +9,8 @@ import type {
   authoredCasePackPrepareRequestSchema,
   goldenCasePackPrepareRequestSchema,
   authoredCasePackSummarySchema,
+  inpatientMonitoringDemoPrepareRequestSchema,
+  inpatientMonitoringDemoSummarySchema,
   pciCaseSourcePrepareRequestSchema,
   pciCaseSourceSchema,
   startSyntheticInpatientCaseRequestSchema,
@@ -191,6 +193,11 @@ export interface CaseSimulationPort {
     input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
+  prepareInpatientMonitoringDemo?(
+    context: ActorContext,
+    input: z.infer<typeof inpatientMonitoringDemoPrepareRequestSchema>['input'],
+    idempotencyKey: string,
+  ): Promise<CommandResponse<z.infer<typeof inpatientMonitoringDemoSummarySchema>>>
   readGoldenCasePack(context: ActorContext, selection?: CoronarySelection): z.infer<typeof authoredCasePackSummarySchema>
   unfinishedGoldenCases?(context: ActorContext): CoronarySelection[]
   activeGoldenCases?(context: ActorContext): import('@clinmesh/contracts/inpatient-pci-data').CoronaryActiveRun[]

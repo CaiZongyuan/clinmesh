@@ -149,7 +149,7 @@ it('A12 从 0201 升级至 0202 后保留历史冻结交接、旧会话与未提
     `)
     const migration = applyMigrations(db)
     expect(migration).toEqual({
-      applied: ['0202_previsit-task-baseline.sql', '0204_ambient-turn-extraction-state.sql'],
+      applied: ['0202_previsit-task-baseline.sql', '0204_ambient-turn-extraction-state.sql', '0205_inpatient-daily-care-monitoring.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(db.diagnostics().integrity).toBe('ok')

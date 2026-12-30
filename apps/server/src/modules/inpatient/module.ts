@@ -77,6 +77,7 @@ import {
 import { createInpatientRouter } from './http/routes.ts'
 import { createInpatientAccessContributor } from './infra/inpatient-access-contributor.ts'
 import { InpatientAdmissionRepository } from './infra/inpatient-admission-repository.ts'
+import { InpatientMonitoringRepository } from './infra/inpatient-monitoring-repository.ts'
 import { InpatientRecordRepository } from './infra/inpatient-record-repository.ts'
 import { InpatientSurgeryRepository } from './infra/inpatient-surgery-repository.ts'
 import {
@@ -313,6 +314,7 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
         throw new Error('inpatient module self-assembly requires kernel unitOfWork')
       }
       const admissionRepo = new InpatientAdmissionRepository(unitOfWork.database)
+      const monitoringRepo = new InpatientMonitoringRepository(unitOfWork.database)
       const surgeryRepo = new InpatientSurgeryRepository(unitOfWork.database)
       const recordRepo = new InpatientRecordRepository(unitOfWork.database)
 
@@ -374,6 +376,9 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
         resolvePractitionerRoleDisplayName(scope, practitionerRoleId) {
           return resolvePractitionerRoleDisplayName(fhir, scope, practitionerRoleId)
         },
+        resolveActorDisplayName(actorId) {
+          return identity.resolveActorDisplayName?.(actorId)
+        },
         pciDataPackage,
         pciSelectionEvidence: {
           evidencePackage: pciSelectionEvidencePackage,
@@ -385,6 +390,7 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
 
       const service = new InpatientModuleService({
         admissionRepo,
+        monitoringRepo,
         surgeryRepo,
         recordRepo,
         fhir,

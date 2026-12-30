@@ -133,6 +133,11 @@ clinmesh inpatient catalog-search --kind laboratory --source reference --query �
 clinmesh inpatient clinical-catalog
 clinmesh inpatient clinical --admission-id <admission-id>
 clinmesh inpatient record-vital-signs --input @vital-signs.json --idempotency-key <key>
+clinmesh inpatient monitoring ward --ward-id ward-general
+clinmesh inpatient monitoring get --admission-id <admission-id>
+clinmesh inpatient monitoring record-fluid-io --input @fluid-io.json --idempotency-key <key> --yes
+clinmesh inpatient monitoring record-glucose --input @glucose.json --idempotency-key <key> --yes
+clinmesh inpatient monitoring record-daily-care --input @daily-care.json --idempotency-key <key> --yes
 clinmesh inpatient record-risk-assessment --input @inpatient-risk-assessment.json --idempotency-key <key>
 clinmesh inpatient bedside-questionnaire get --admission-id <admission-id>
 clinmesh inpatient bedside-questionnaire record --input @inpatient-bedside-questionnaire.json --idempotency-key <key>
@@ -1044,3 +1049,47 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 
 - 住院医生及对应授权岗位可通过主归属 `clinmesh-shared` 的 `agent-action.list`（例如 `clinmesh agent-action list --subject-kind inpatient --subject-id <admission-id> --status pending`）查看本病区访问范围内待批准提议，并通过 `clinmesh agent-action approve --input @action-approve.json --idempotency-key <key>` 与 `clinmesh agent-action reject --proposal-id <proposal-id> --idempotency-key <key>` 完成单条或对 `batch` 模式提议的批量批准（批量包含 `per-item` 提议时返回 `409 PROPOSAL_NOT_BATCH_APPROVABLE`）。
 - 住院离院（出区 `inpatient.discharge.depart` 或清床 `inpatient.discharge.clear`）时，服务端自动将该住院记录下全部 `pending` 提议置为 `expired`，后续批准或拒绝返回 `409 PROPOSAL_NOT_PENDING`。
+
+## 每日照料与健康监测合成示例
+
+`inpatient.fluid-io.record`、`inpatient.glucose.record` 与 `inpatient.daily-care.record` 均为受审计床旁高危写入（`high-risk-write`，仅 `human`，支持 `ward-nurse` 与 `inpatient-doctor`），需传当前 `admissionId`、`encounterVersion`、幂等键与 `--yes` 确认；`inpatient.ward-monitoring.read` 与 `inpatient.monitoring.read` 支持只读查询病区全景与单床监测总览。
+
+`fluid-io.json`、`glucose.json` 与 `daily-care.json` 合成示例：
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "encounterVersion": "2",
+  "direction": "intake",
+  "category": "iv-infusion",
+  "volumeMl": 500,
+  "shiftCode": "day",
+  "note": "合成围术期水化补液"
+}
+```
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "encounterVersion": "2",
+  "slot": "fasting",
+  "valueMmolL": 6.2,
+  "note": "合成晨起空腹末梢血糖"
+}
+```
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "encounterVersion": "2",
+  "entryKind": "shift-handover",
+  "shiftCode": "day",
+  "nursingLevel": "level-1",
+  "dietStatus": "low-salt-low-fat",
+  "activityLevel": "bed-rest-with-bathroom",
+  "skinStatus": "intact",
+  "cathetersAndLines": ["外周静脉留置针"],
+  "sbarSummary": "S：合成在院观察平稳。B：基础心率偏缓。A：体征及穿刺处无异常。R：继续按班次复测。",
+  "escalateToDoctor": false
+}
+```

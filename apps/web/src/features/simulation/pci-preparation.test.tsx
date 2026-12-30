@@ -184,3 +184,49 @@ it('migrates legacy synthetic-case.authored-pack.prepare sessionStorage intents 
   expect(await screen.findByText(/心血管与慢病专病合成病例包：1\/1 已就绪/)).toBeTruthy()
   client.clear()
 })
+
+it('prepares the 3-bed inpatient monitoring demo in full-hospital mode and hides the trigger in m1-outpatient mode', async () => {
+  const demoResponse = {
+    auditId: 'audit-demo',
+    requestId: 'req-demo',
+    effects: [],
+    warnings: [],
+    data: {
+      wardId: 'ward-general',
+      wardName: '心内一病区',
+      virtualTime: '2026-08-25T12:00:00+08:00',
+      beds: [
+        { admissionId: 'adm-1', bedId: 'bed-general-1', bedName: '1床', draftId: 'cardio-borderline-ffr-gdmt-v1', patientId: 'p-1', patientName: '周秀兰', riskTier: 'medium', scenarioLabelZh: '临界病变 FFR 0.86 待同台决策' },
+        { admissionId: 'adm-2', bedId: 'bed-general-2', bedName: '2床', draftId: 'cardio-cad-ckd3b-hydration-pci-v1', patientId: 'p-2', patientName: '赵德明', riskTier: 'high', scenarioLabelZh: 'CKD 3b 期 7 天演变高危' },
+        { admissionId: 'adm-3', bedId: 'bed-general-3', bedName: '3床', draftId: 'cardio-elective-lad-pci-v1', patientId: 'p-3', patientName: '林建国', riskTier: 'low', scenarioLabelZh: '造影术后平稳恢复' },
+      ],
+    },
+  }
+  let demoPosts = 0
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
+    const path = String(url)
+    if (path === '/api/auth/context') return Response.json(session)
+    if (path === '/api/his/v1/inpatient/pci-data') return Response.json({ error: { code: 'REFERENCE_RELEASE_NOT_FOUND', message: '资料未就绪' } }, { status: 409 })
+    if (path === '/api/sim/v1/synthetic-cases/authored-pack') return Response.json(authoredPackPending)
+    if (path === '/api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare') {
+      demoPosts += 1
+      expect(new Headers(init?.headers).get('idempotency-key')).toBeTruthy()
+      expect(JSON.parse(String(init?.body))).toEqual({ input: { expectedEpoch: 'epoch-1' } })
+      return Response.json(demoResponse)
+    }
+    throw new Error(path)
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { rerender } = render(<QueryClientProvider client={client}><PciPreparation locale="zh-CN" session={{ ...session, demoProfile: 'full-hospital' }} onSourcePrepared={async () => {}} /></QueryClientProvider>)
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '准备住院监护演示病例（3 床）' }))
+  const summary = await screen.findByTestId('inpatient-monitoring-demo-summary')
+  expect(summary.textContent).toContain('周秀兰')
+  expect(summary.textContent).toContain('赵德明')
+  expect(summary.textContent).toContain('林建国')
+  expect(demoPosts).toBe(1)
+
+  rerender(<QueryClientProvider client={client}><PciPreparation locale="zh-CN" session={{ ...session, demoProfile: 'm1-outpatient' }} onSourcePrepared={async () => {}} /></QueryClientProvider>)
+  expect(screen.queryByRole('button', { name: '准备住院监护演示病例（3 床）' })).toBeNull()
+  client.clear()
+})

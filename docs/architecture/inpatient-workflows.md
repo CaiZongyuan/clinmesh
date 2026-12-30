@@ -104,3 +104,9 @@ Scenario 内置八条临床版 3.0 手术操作分类有界摘录（保留完整
 
 - **住院后台规则跟进（`drg-followup-start` / `stop`）**：每次住院至多一个稳定任务身份，独立于浏览器会话并在每次派发与发布前复验原 Actor／岗位／Grant 与当前科室病区（转科或撤权转入 `authorization-lost` 待交接，归档转入 `archived`）；确定性规则路径无需模型即可跟踪分组与净收费变化，当正式收费净额严格超过有效正医院支付参考额 3 倍时给出非阻断特例单议仿真提醒；模型建议遇到计量不可用时以 `MODEL_METERING_UNAVAILABLE` 挂起并在运行环境恢复后无损续跑，任务明细直接关联模型用量账本供核查（见[模型用量查询](security-and-reliability.md#模型用量查询)）。
 - **直接分组记录核对（`inpatient.drg.record-checks.read` / `explain`）**：无需开启持续跟进即可零模型同步读取实际 PCI 与首页主操作差异、正式分组与计划推演差异、以及分组缺项／编码不兼容三类确定性核对（归档后返回 `frozenGrouping` 原冻结结果，归档时未配规则包则 `frozenGrouping=null` 并以自然语言说明，独立预分组接口返回 `DRG_FROZEN_RESULT_MISSING`）；仅在医生显式点击展开时通过 `explain` 发起单次受控生成与独立核验解释，不改动任何正式临床或账务事实（见[DRG 直接记录核对与按需解释决策](../decisions/implemented/architecture/2026-10-30-drg-record-checks-on-demand.md)）。
+
+## 住院每日照料与健康监测及病区全景
+
+在院患者支持多班次生命体征（向后兼容扩展意识、吸氧方式、疼痛 NRS、班次、备注与 30 天内补录校验）、24 小时出入量（`inpatient_fluid_io_entry`）、床旁指尖血糖（`inpatient_glucose_reading`）及每日照料与 SBAR 护理交班／医生查房回应（`inpatient_daily_care_entry`，迁移 `0205_inpatient-daily-care-monitoring.sql` 均由 `inpatient` 模块独占拥有）。`packages/core/src/inpatient-monitoring.ts` 统一执行 MEWS 五维评分、血糖分级、24h 净平衡与少尿判定、预警标签及护理升级对账；操作目录注册 2 项只读查询（`inpatient.ward-monitoring.read`、`inpatient.monitoring.read`）与 3 项高危写入（`inpatient.fluid-io.record`、`inpatient.glucose.record`、`inpatient.daily-care.record`，均标为 `risk: 'high-risk-write'` 并与 `inpatient.vital-signs.record` 保持一致的确认红线与 FHIR `Observation` / `Provenance` 投影）。
+
+前端住院医生工作台提供病区床位全景看板（支持详卡／紧凑床头卡／监护表格切换、风险与围术期筛选、以及非占床记录回看入口）与左栏五维临床队列排序（风险优先、按床号、待办优先、护理级别、入院时间）；单患者工作台新增「照料与监测」页签与头部异常预警胶囊，通过 `React.lazy` 懒加载 `chart.js` 多轨遥测图、6 时点 7 日/页标准三测单（支持清洁打印隔离）、MEWS 五维拆解与临床事件／MAR 泳道，严防图表库进入门诊首屏构建产物。住院医生打开患者的默认页签仍保留既有主线（`orders`），完整保留住院单轨待签批栏与三态报告阅读。设计取舍见[住院每日照料监护移植决策](../decisions/implemented/feature/2026-12-30-inpatient-daily-care-monitoring-and-demo-port.md)。

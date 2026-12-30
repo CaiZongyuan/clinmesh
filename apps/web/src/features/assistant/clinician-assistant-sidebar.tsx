@@ -23,6 +23,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 import { useAgentPresenceStore, type AgentPresenceRect } from '../../shell/agent-presence-store.ts'
+import { useInpatientCopilotBridgeStore } from '../../shell/inpatient-copilot-bridge.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { useChatHandoffStore, type ChatHandoffArtifact, type ChatHandoffOpenArtifact } from '../../shell/spaces/chat-handoff.ts'
 import { receiveAmbientQuote } from './ambient-quote.ts'
@@ -66,6 +67,30 @@ const STARTER_PROMPTS = [
     enLabel: 'Audit completion gates & quality',
     zhPrompt: '请帮我核查当前完诊门禁、临床质控、专病评分及待补齐项目，并列出下一步处理建议。',
     enPrompt: 'Audit completion blockers, clinical quality checks, scores, and missing items.',
+  },
+] as const
+
+const INPATIENT_STARTER_PROMPTS = [
+  {
+    id: 'inpatient-sbar',
+    zhLabel: '生成当前患者查房 SBAR 摘要与处置要点',
+    enLabel: 'Draft SBAR rounding summary & plan',
+    zhPrompt: '请结合当前在床患者的实时生命体征、MEWS 评分、24h 出入量、检验检查与护理交班，生成结构化 SBAR 查房摘要及今日重点处置建议（不直接发起高危正式签发）。',
+    enPrompt: 'Generate a structured SBAR rounding summary and clinical action plan from live inpatient vitals, MEWS, 24h fluid balance, labs, and nursing handovers without auto-committing high-risk writes.',
+  },
+  {
+    id: 'inpatient-ward-radar',
+    zhLabel: '汇总全病区高危床位与今日查房优先级',
+    enLabel: 'Prioritize ward beds for morning rounds',
+    zhPrompt: '请读取本病区床位全景监护数据（inpatient.ward-monitoring.read），按高危预警 → 围术期/待决策 → 平稳出院评估排序，逐床列出核心风险与首要动作。',
+    enPrompt: 'Read the ward monitoring overview and prioritize beds by high risk, perioperative decisions, and discharge readiness.',
+  },
+  {
+    id: 'inpatient-safety',
+    zhLabel: '核查在院医嘱安全红线与出院门禁',
+    enLabel: 'Audit inpatient safety redlines & discharge gates',
+    zhPrompt: '请对照当前患者的心率、血压、血氧、肾功能（肌酐/eGFR）、血钾及 24h 出入量，核查在院医嘱是否存在安全红线冲突，并盘点出院/DRG 编码前待补齐项目。',
+    enPrompt: 'Audit active inpatient orders against heart rate, BP, SpO2, renal function, potassium, and fluid balance redlines, plus pending discharge/DRG gates.',
   },
 ] as const
 
@@ -548,6 +573,40 @@ export function ClinicianAssistantSidebar({
     onExpand()
     return true
   }, quoteReady), [scopeKey, loadingQuoteTarget, quoteReady, isRunning, sendDirect, activeEncounter.caseId, activeEncounter.encounterId, activeDetail, isSessionReadOnly, onExpand, selectedSessionId, sendMutation.isPending, setComposerText])
+  const pendingInpatientOpenRequest = useInpatientCopilotBridgeStore(state => state.pendingOpenRequest)
+  useEffect(() => {
+    if (session.actor.roleCode !== 'inpatient-doctor') return
+    const req = pendingInpatientOpenRequest
+    if (!req || req.openTab !== 'chat' || !req.prompt) return
+    if (!open || loadingQuoteTarget) return
+    const encounterMatches = req.admissionId === null
+      ? activeEncounter.encounterId === null
+      : activeEncounter.encounterId === req.admissionId
+    if (!encounterMatches) return
+    if (selectedSessionId !== null && activeDetail?.session.scope.encounterId !== activeEncounter.encounterId) return
+    useInpatientCopilotBridgeStore.getState().consumeOpenRequest(req.nonce)
+    if (quoteReady && !isRunning && !sendMutation.isPending && !isSessionReadOnly) {
+      sendDirect(req.prompt, 'reject')
+    } else {
+      setComposerText(previous => previous ? `${previous}\n${req.prompt}` : req.prompt!)
+      focusComposer()
+    }
+  }, [
+    activeDetail?.session.scope.encounterId,
+    activeEncounter.encounterId,
+    focusComposer,
+    isRunning,
+    isSessionReadOnly,
+    loadingQuoteTarget,
+    open,
+    pendingInpatientOpenRequest,
+    quoteReady,
+    selectedSessionId,
+    sendDirect,
+    sendMutation.isPending,
+    session.actor.roleCode,
+    setComposerText,
+  ])
   useEffect(() => {
     if (selectedSessionId === null || pendingUiRequests.length === 0) return
     for (const request of pendingUiRequests) {
@@ -640,7 +699,7 @@ export function ClinicianAssistantSidebar({
           <MessageScrollerContent className="cm-transcript-clearance gap-5 px-4 pt-4" data-cm="clinical-prose" ref={scrollerContentRef}>
             {groupedMessages.length === 0 ? <MessageScrollerItem messageId="assistant-empty">
               <h2 className="text-base font-semibold">{zh ? '临床助手' : 'Clinician Assistant'}</h2>
-              <div className="flex flex-col gap-1.5 py-4">{STARTER_PROMPTS.map(item => <Button key={item.id} data-testid={`assistant-starter-${item.id}`}
+              <div className="flex flex-col gap-1.5 py-4">{(session.actor.roleCode === 'inpatient-doctor' ? INPATIENT_STARTER_PROMPTS : STARTER_PROMPTS).map(item => <Button key={item.id} data-testid={`assistant-starter-${item.id}`}
                 disabled={isRunning || sendMutation.isPending} onClick={() => sendDirect(zh ? item.zhPrompt : item.enPrompt)} variant="ghost">{zh ? item.zhLabel : item.enLabel}</Button>)}</div>
             </MessageScrollerItem> : groupedMessages.map(message => <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={message.role === 'user'}>
               <AssistantTurnView clinicalRail readOnly={isSessionReadOnly} canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning && !isSessionReadOnly)}

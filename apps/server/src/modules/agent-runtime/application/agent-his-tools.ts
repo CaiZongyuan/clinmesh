@@ -8,6 +8,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { agentActionProposeResponseSchema } from '@clinmesh/contracts/agent-actions'
 import { diagnosisConfirmationSchema } from '@clinmesh/contracts/his'
+import { inpatientWardMonitoringOverviewSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { createHash, randomUUID } from 'node:crypto'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { bool, obj, opt, str } from '@earendil-works/pi-schema'
@@ -149,8 +150,10 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '4. 问诊追问在提供 `ask_patient` 时可直接代问，否则通过 `agent_action_propose` 提出 `encounter.consultation.ask`；医技重试通过 `agent_action_propose` 提出（字段取自 `doctor_case_get`）。',
   ].join('\n'),
   'inpatient-workflow': [
-    '# 住院草稿与提议',
-    '使用只读查询核查医嘱与出院资料，通过 clinical_changeset_propose 提出建议；正式操作由人处理。',
+    '# 住院查房、监护只读与草稿提议',
+    '1. 首选调用 `macro_inpatient_briefing({})` 一次性并行读取当前住院患者的入院信息、诊断与在用医嘱、每日照料与健康监测（生命体征趋势、MEWS 预警、24h 出入量、床旁血糖与护理交班）、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查；全病区查房优先级可调用 `inpatient_ward_monitoring_read`。',
+    '2. 需要提出住院诊断、医嘱或出院草稿时，使用 `clinical_changeset_propose` 走住院单轨待签批变更；切勿通过 UI 代填绕过单轨。',
+    '3. 所有住院高危写入（含 `inpatient.vital-signs.record`、`inpatient.fluid-io.record`、`inpatient.glucose.record`、`inpatient.daily-care.record` 及正式诊断/医嘱/手术/出院/病案写入）均须由临床人员本人确认后生效，禁止静默直写。',
   ].join('\n'),
   'frontend-ui-collab': [
     '# 前端工作台导航与未保存表单协同 Playbook',
@@ -532,6 +535,66 @@ function encodeQuery(input: Record<string, unknown>): URLSearchParams {
 export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
   if (raw === null || raw === undefined || typeof raw !== 'object') return raw
   const obj = raw as Record<string, unknown>
+
+  if (opId === 'inpatient.ward-monitoring.read') {
+    const parsed = inpatientWardMonitoringOverviewSchema.safeParse(raw)
+    if (!parsed.success) return raw
+    const overview = parsed.data
+    return {
+      beds: overview.beds.map((bed) => {
+        if (!bed.occupied) {
+          return {
+            bedId: bed.bedId,
+            bedName: bed.bedName,
+            occupied: false,
+            riskTier: bed.riskTier,
+            wardId: bed.wardId,
+          }
+        }
+        return {
+          admissionId: bed.admissionId,
+          bedId: bed.bedId,
+          bedName: bed.bedName,
+          currentNursingLevel: bed.currentNursingLevel,
+          hasStandbyPciDecision: bed.hasStandbyPciDecision,
+          latestMews: bed.latestMews,
+          latestVital: bed.latestVital,
+          occupied: true,
+          patientName: bed.patientName,
+          primaryDiagnosisDisplay: bed.primaryDiagnosisDisplay,
+          riskTier: bed.riskTier,
+          stayDay: bed.stayDay,
+          todayFluidBalance: bed.todayFluidBalance,
+          unacknowledgedEscalationCount: bed.unacknowledgedEscalationCount,
+          unacknowledgedReportCount: bed.unacknowledgedReportCount,
+          wardId: bed.wardId,
+          watchFlags: bed.watchFlags,
+        }
+      }),
+      generatedAt: overview.generatedAt,
+      summary: overview.summary,
+      wards: overview.wards,
+    }
+  }
+
+  if (opId === 'inpatient.monitoring.read') {
+    const vitals = Array.isArray(obj.vitalSignsHistory) ? obj.vitalSignsHistory : []
+    const fluidBalances = Array.isArray(obj.dailyFluidBalances) ? obj.dailyFluidBalances : []
+    const glucose = Array.isArray(obj.glucoseReadings) ? obj.glucoseReadings : []
+    const careEntries = Array.isArray(obj.dailyCareEntries) ? obj.dailyCareEntries : []
+    return {
+      admissionId: obj.admissionId,
+      businessDays: obj.businessDays,
+      clinicalEvents: obj.clinicalEvents,
+      dailyCareEntries: careEntries.slice(-6),
+      dailyFluidBalances: fluidBalances.slice(-4),
+      glucoseReadings: glucose.slice(-8),
+      readOnly: obj.readOnly,
+      summary: obj.summary,
+      vitalSignsCount: vitals.length,
+      vitalSignsHistory: vitals.slice(-8),
+    }
+  }
 
   if (opId === 'clinical-changeset.read') {
     if (obj.changeset === null || obj.changeset === undefined) {
@@ -2265,6 +2328,68 @@ export function createProductionHisToolsBundle(
           }
         })
         if (!encounterId) payload.completionPreview = null
+        const hasErrors = Object.keys(errors).length > 0
+        return {
+          ...(succeededCount === 0 ? { isError: true } : {}),
+          output: [{
+            type: 'text',
+            text: JSON.stringify({
+              ...payload,
+              partialFailure: hasErrors && succeededCount > 0,
+              ...(hasErrors ? { errors } : {}),
+            }),
+          }],
+        }
+      },
+    }),
+    defineTool({
+      name: 'macro_inpatient_briefing',
+      description: '【住院工作流宏】只读并行读取当前住院患者的入院信息、诊断/在用医嘱、每日照料与健康监测（生命体征趋势/MEWS/24h出入量/床旁血糖/护理交班）、冠脉造影与 FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（住院查房首选，不触发写入）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          admissionId: { type: 'string', description: '住院 admissionId（可省略，默认取当前会话绑定的住院患者）' },
+        },
+        additionalProperties: false,
+      },
+      callers: ['model'],
+      replay: 'safe',
+      execute: async (raw, api) => {
+        const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
+        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getSessionScope(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
+        const args = (raw ?? {}) as { admissionId?: string }
+        const admissionId = args.admissionId ?? auth.caseId ?? auth.encounterId
+        if (!admissionId) {
+          return { isError: true, output: [{ type: 'text', text: '缺少 admissionId，请先打开一位住院患者或在参数中传入 admissionId。' }] }
+        }
+        const slices: Array<{ key: string; opId: string }> = [
+          { key: 'admission', opId: 'inpatient.admission.read' },
+          { key: 'clinical', opId: 'inpatient.clinical.read' },
+          { key: 'monitoring', opId: 'inpatient.monitoring.read' },
+          { key: 'angiographyReports', opId: 'inpatient.angiography-reports.read' },
+          { key: 'diseasePacks', opId: 'inpatient.disease-packs.read' },
+          { key: 'clinicalScores', opId: 'inpatient.clinical-scores.read' },
+          { key: 'surgeries', opId: 'inpatient.surgery.read' },
+          ...(auth.roleCode === 'inpatient-doctor' || auth.roleCode === 'ward-nurse'
+            ? [{ key: 'investigations', opId: 'inpatient.investigation.read' }]
+            : []),
+        ]
+        const settled = await Promise.allSettled(
+          slices.map(slice => executeHisOperation(api.conversationId, slice.opId, { admissionId })),
+        )
+        const payload: Record<string, unknown> = { admissionId }
+        const errors: Record<string, string> = {}
+        let succeededCount = 0
+        settled.forEach((res, idx) => {
+          const slice = slices[idx]!
+          if (res.status === 'fulfilled') {
+            succeededCount += 1
+            payload[slice.key] = compactHisOperationOutput(slice.opId, res.value)
+          } else {
+            errors[slice.key] = res.reason instanceof Error ? res.reason.message : String(res.reason)
+          }
+        })
         const hasErrors = Object.keys(errors).length > 0
         return {
           ...(succeededCount === 0 ? { isError: true } : {}),

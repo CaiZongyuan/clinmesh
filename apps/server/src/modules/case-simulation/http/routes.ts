@@ -7,6 +7,7 @@ import {
   goldenCasePackEndRequestSchema,
   goldenCasePackPrepareRequestSchema,
   coronarySelectionSchema,
+  inpatientMonitoringDemoPrepareRequestSchema,
   pciCaseSourcePrepareRequestSchema,
   startSyntheticInpatientCaseRequestSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
@@ -198,6 +199,19 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const body = authoredCasePackPrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       return context.json(caseSimulation.prepareAuthoredCasePack(actor, body.input, idempotencyKey))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const body = inpatientMonitoringDemoPrepareRequestSchema.parse(await context.req.json())
+      const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
+      if (!caseSimulation.prepareInpatientMonitoringDemo) return invalidInputResponse(context)
+      return context.json(await caseSimulation.prepareInpatientMonitoringDemo(actor, body.input, idempotencyKey))
     } catch (error) {
       return caseSimulationErrorResponse(context, error)
     }

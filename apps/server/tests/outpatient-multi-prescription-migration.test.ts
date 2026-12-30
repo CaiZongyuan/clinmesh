@@ -94,7 +94,7 @@ describe('0203_outpatient-multi-prescription migration', () => {
     const { database, directory } = await createDatabaseAt0202(true)
 
     expect(applyMigrations(database)).toEqual({
-      applied: [MIGRATION, '0204_ambient-turn-extraction-state.sql'],
+      applied: [MIGRATION, '0204_ambient-turn-extraction-state.sql', '0205_inpatient-daily-care-monitoring.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     // Idempotent re-run

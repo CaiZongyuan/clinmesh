@@ -1478,6 +1478,8 @@ async function bootClinMeshRuntime(
     const baselineRuntimeFactory: (opts: CreateClinMeshRuntimeOptions) => Promise<ClinMeshFullRuntime> =
       options.createBaselineRuntime ?? ((opts: CreateClinMeshRuntimeOptions) => createClinMeshRuntime(opts))
 
+    let dispatchPendingRef: () => Promise<void> = async () => undefined
+
     moduleHost = await ModuleHost.boot({
       modules: [
         createIdentityModule({
@@ -1633,6 +1635,7 @@ async function bootClinMeshRuntime(
           ...(activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId }),
           aiTimeoutMs,
           createBaselineRuntime: baselineRuntimeFactory,
+          dispatchPending: () => dispatchPendingRef(),
           generationAbortSignal: generationAbort.signal,
           ...(options.imagingAssetDirectory === undefined ? {} : { imagingAssetDirectory: options.imagingAssetDirectory }),
           ...(options.imagingCatalogDirectory === undefined ? {} : { imagingCatalogDirectory: options.imagingCatalogDirectory }),
@@ -1860,6 +1863,7 @@ async function bootClinMeshRuntime(
       }
       await dialogueRecovery
     }
+    dispatchPendingRef = dispatchPending
 
     const dispatchPatientPersonaJobs = (): Promise<void> => {
       if (closed || caseSimulation === undefined) return Promise.resolve()

@@ -86,6 +86,7 @@ const EXPECTED_SANDBOX_ONLY_OPERATIONS = [
   'admin.authored-case-pack.read',
   'admin.consultation-mode.set',
   'admin.disease-packs.dev-reload',
+  'admin.inpatient-monitoring-demo.prepare',
   'admin.pci-case.prepare',
   'doctor.consultation.participate',
   'encounter.consultation.ask',
@@ -149,7 +150,14 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(354)
+    expect(operations).toHaveLength(359)
+    expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/inpatient/ward-monitoring',
+      'GET /api/his/v1/inpatient/admissions/:admissionId/monitoring',
+      'POST /api/his/v1/inpatient/admissions/:admissionId/monitoring/fluid-io',
+      'POST /api/his/v1/inpatient/admissions/:admissionId/monitoring/glucose',
+      'POST /api/his/v1/inpatient/admissions/:admissionId/monitoring/daily-care',
+    ]))
     expect(operations.filter(operation => operation.ownerModule === 'pharmacy')).toHaveLength(27)
     expect(operations.filter(operation => operation.roles.includes('outpatient-doctor'))).toHaveLength(152)
     expect(operations.filter(operation => operation.skill === 'clinmesh-doctor')).toHaveLength(134)

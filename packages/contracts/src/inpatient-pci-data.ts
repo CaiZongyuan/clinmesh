@@ -200,4 +200,23 @@ export const startSyntheticInpatientCaseResultSchema = z.object({
   syntheticCaseId: id, patientId: id, admissionId: id, encounterId: id, status: z.literal('registered'),
 }).strict()
 export const startSyntheticInpatientCaseResponseSchema = commandResponseSchema(startSyntheticInpatientCaseResultSchema)
+export const inpatientMonitoringDemoPrepareRequestSchema = inpatientPciDataPrepareRequestSchema
+export const inpatientMonitoringDemoBedSchema = z.object({
+  admissionId: id,
+  bedId: id,
+  bedName: text,
+  draftId: id,
+  patientId: id,
+  patientName: text,
+  riskTier: z.enum(['high', 'medium', 'watch', 'low']),
+  scenarioLabelZh: text,
+}).strict()
+export const inpatientMonitoringDemoSummarySchema = z.object({
+  wardId: id,
+  wardName: text,
+  virtualTime: z.iso.datetime({ offset: true }),
+  beds: z.array(inpatientMonitoringDemoBedSchema).length(3),
+}).strict()
+export const inpatientMonitoringDemoPrepareResponseSchema = commandResponseSchema(inpatientMonitoringDemoSummarySchema)
+export type InpatientMonitoringDemoSummary = z.infer<typeof inpatientMonitoringDemoSummarySchema>
 export type InpatientPciDataPackage = z.infer<typeof inpatientPciDataPackageSchema>
