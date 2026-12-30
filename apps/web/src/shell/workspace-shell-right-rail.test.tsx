@@ -254,4 +254,87 @@ describe('WorkspaceShell 医生站统一右栏响应式默认态', () => {
       expect(document.querySelector<HTMLElement>('aside[aria-label="诊疗建议侧栏"]')?.getAttribute('data-clinmesh-right-rail')).toBe('open')
     })
   })
+
+  it('Issue #1163 双角色隔离：住院医生在 /inpatient 挂载诊疗建议右栏，病区护士不挂载医生站右栏，门诊医生仅在 /consultation 挂载自身右栏', async () => {
+    vi.stubGlobal('scrollTo', vi.fn())
+    createViewportMediaController(false)
+
+    const renderSection = async (
+      activeSection: 'consultation' | 'inpatient',
+      roleCode: 'outpatient-doctor' | 'inpatient-doctor' | 'ward-nurse',
+      path: string,
+      markerText: string,
+    ) => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const session = {
+        ...doctorSession,
+        actor: {
+          ...doctorSession.actor,
+          practitionerRoleId: `role-${roleCode}`,
+          roleCode,
+        },
+      }
+      const rootRoute = createRootRoute({
+        component: () => (
+          <WebRuntimeProvider value={{ appearanceRoot: { current: null }, mode: 'standalone' }}>
+            <AppearanceProvider
+              appRootRef={{ current: null }}
+              legacyFontSize="standard"
+              legacyTheme="light"
+              onSyncLegacyPreferences={vi.fn()}
+            >
+              <WorkspaceShell
+                activeSection={activeSection}
+                locale="zh-CN"
+                onLocaleChange={vi.fn()}
+                onRoleChange={vi.fn()}
+                onSignOut={vi.fn()}
+                onThemeChange={vi.fn()}
+                roleChangePending={false}
+                session={session}
+                signOutPending={false}
+                theme="light"
+              >
+                <AdvicePortal>
+                  <section data-testid="role-advice-marker">{markerText}</section>
+                </AdvicePortal>
+                <div>主工作区</div>
+              </WorkspaceShell>
+            </AppearanceProvider>
+          </WebRuntimeProvider>
+        ),
+      })
+      const router = createRouter({
+        routeTree: rootRoute,
+        history: createMemoryHistory({ initialEntries: [path] }),
+      })
+      await router.load()
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      )
+    }
+
+    // 1. 住院医生在 /inpatient 正确挂载诊疗建议侧栏并渲染住院建议
+    await renderSection('inpatient', 'inpatient-doctor', '/inpatient', '住院查房建议')
+    const ipRail = document.querySelector<HTMLElement>('aside[aria-label="诊疗建议侧栏"]')
+    expect(ipRail).not.toBeNull()
+    expect(ipRail?.getAttribute('data-clinmesh-right-rail')).toBe('open')
+    expect(screen.getByTestId('role-advice-marker').textContent).toBe('住院查房建议')
+    cleanup()
+
+    // 2. 病区护士在 /inpatient 不挂载医生站诊疗建议侧栏，不串扰住院医生右栏
+    await renderSection('inpatient', 'ward-nurse', '/inpatient', '不应挂载给护士')
+    expect(document.querySelector<HTMLElement>('aside[aria-label="诊疗建议侧栏"]')).toBeNull()
+    expect(screen.queryByTestId('role-advice-marker')).toBeNull()
+    cleanup()
+
+    // 3. 门诊医生在 /consultation 挂载门诊右栏，不包含住院建议内容
+    await renderSection('consultation', 'outpatient-doctor', '/consultation', '门诊诊疗建议')
+    const opRail = document.querySelector<HTMLElement>('aside[aria-label="诊疗建议侧栏"]')
+    expect(opRail).not.toBeNull()
+    expect(screen.getByTestId('role-advice-marker').textContent).toBe('门诊诊疗建议')
+    expect(opRail?.textContent).not.toContain('住院查房建议')
+  })
 })

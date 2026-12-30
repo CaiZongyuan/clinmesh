@@ -73,7 +73,7 @@
 - **患者长期专病入组**：确认及退出只由责任医生本人执行。智能体可获授权读取入组、核验完整退出影响和定位入口，不可代点。责任、依据、修订及原键恢复规则见[患者长期入组合同](../architecture/clinical-decision-support.md#患者长期入组与主体绑定)，操作示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md#患者长期专病入组)。
 - **本次就诊专病采用**：助手可按授权读取指定主体的锁版与状态。本次采用、停用和恢复自动均由责任医生本人操作，不改变患者长期入组。
 - **诊前补充病史读取**：门诊医生与内置／获授权助手在接诊后可通过 `clinmesh doctor case previsit get --case-id <case-id>`（`outpatient.previsit.read`）按当前病例照护权限只读查看诊前小结、填写人、原话出处、红旗与待补问；接诊前返回 `WORKFLOW_CONFLICT`。诊前自报事实在采信或采纳草稿前不进入评分与红线，规则见[诊前补充病史](../architecture/outpatient-workflows.md#诊前补充病史)与[接入合同](../architecture/agent-integration.md#77-agent-cli-与-operation-catalog)，命令示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)。
-- **住院每日照料与监测读取**：住院医护及内置／获授权助手可通过 `inpatient.ward-monitoring.read`、`inpatient.monitoring.read` 及只读宏 `macro_inpatient_briefing` 获取病区床位风险梯度、MEWS 拆解、24h 出入量、床旁血糖与护理交班摘要（不暴露 `Case Truth`）；三项监测写入（`inpatient.fluid-io.record`、`inpatient.glucose.record`、`inpatient.daily-care.record`）均为 `high-risk-write`，须由医护本人经确认控件（`data-agent-confirm`）提交，命令示例归[住院 CLI Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
+- **住院每日照料与监测读取**：住院医护及内置／获授权助手可通过 `inpatient.ward-monitoring.read` 与 `inpatient.monitoring.read` 紧凑只读投影获取病区床位风险梯度、MEWS 拆解、24h 出入量、床旁血糖与护理交班摘要（不暴露 `Case Truth`）；三项监测写入（`inpatient.fluid-io.record`、`inpatient.glucose.record`、`inpatient.daily-care.record`）均为 `high-risk-write`，须由医护本人经确认控件（`data-agent-confirm`）提交，命令示例归[住院 CLI Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
 
 <a id="反馈时序"></a>
 

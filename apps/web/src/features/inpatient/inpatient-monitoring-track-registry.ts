@@ -97,7 +97,7 @@ function compactLabDisplay(display: string, fallback: string): string {
   return raw
 }
 
-function parseRefBounds(rangeText: string | undefined): { high: number | null; low: number | null } {
+export function parseLabRefBounds(rangeText: string | undefined): { high: number | null; low: number | null } {
   if (!rangeText) return { high: null, low: null }
   const between = rangeText.match(/(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)/)
   if (between) return { high: Number(between[2]), low: Number(between[1]) }
@@ -106,6 +106,24 @@ function parseRefBounds(rangeText: string | undefined): { high: number | null; l
   const greater = rangeText.match(/[>≥]\s*(\d+(?:\.\d+)?)/)
   if (greater) return { high: Number(greater[1]) * 2, low: Number(greater[1]) }
   return { high: null, low: null }
+}
+
+export function resolveLabRefBounds(
+  referenceRange: { readonly high?: number | undefined; readonly low?: number | undefined; readonly text?: string | undefined } | undefined,
+): {
+  readonly refHigh: number | null
+  readonly refLow: number | null
+  readonly refText: string
+} {
+  const refText = referenceRange?.text ?? ''
+  const parsed = parseLabRefBounds(refText)
+  const refLow = referenceRange && 'low' in referenceRange && typeof referenceRange.low === 'number'
+    ? referenceRange.low
+    : parsed.low
+  const refHigh = referenceRange && 'high' in referenceRange && typeof referenceRange.high === 'number'
+    ? referenceRange.high
+    : parsed.high
+  return { refHigh, refLow, refText }
 }
 
 /**
@@ -146,13 +164,7 @@ export function extractLongitudinalLabSeries(
     for (const item of report.results) {
       if (typeof item.value !== 'number' || !Number.isFinite(item.value)) continue
       const key = item.code || item.display
-      const refText = item.referenceRange?.text ?? ''
-      const refLow = 'low' in item.referenceRange && typeof item.referenceRange.low === 'number'
-        ? item.referenceRange.low
-        : parseRefBounds(refText).low
-      const refHigh = 'high' in item.referenceRange && typeof item.referenceRange.high === 'number'
-        ? item.referenceRange.high
-        : parseRefBounds(refText).high
+      const { refHigh, refLow, refText } = resolveLabRefBounds(item.referenceRange)
       const unit = 'unit' in item ? (item.unit?.display ?? '') : ''
       const existing = byKey.get(key)
       const isAbn = item.interpretation !== 'normal'

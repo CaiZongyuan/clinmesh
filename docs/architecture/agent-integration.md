@@ -85,7 +85,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 临床建议通过 `clinical-changeset.propose` 进入智能体草稿层，不改医生内容或正式记录；临床采纳与签批仅在中栏处理。第 ② 档操作经操作提议入口按配置审批，右栏不重复审批。工作区可选 `codemode` 仍默认关闭，仅管理员开启后编排只读查询；提议、预检、偏好建议与页面操作不能在代码执行中绕过边界。
 
-住院医生场景下，内置助手提供只读工作流宏 `macro_inpatient_briefing` 及 `inpatient.ward-monitoring.read` / `inpatient.monitoring.read` 紧凑投影（零 `Case Truth` 泄漏）；前端住院工作台通过共享 `<AdvicePortal>` 在右栏呈现确定性床旁安全红线（窦缓慎用 β 阻滞剂、低氧、少尿／容量正平衡、CKD 3b+、高钾）与全病区查房优先级排序，SBAR 查房回应建议经二次核对面板并标注 `agentResponsibility` / `data-agent-confirm` 由医生本人确认后写入 `inpatient.daily-care.record`（零 AI 静默直写），趋势图与红线中的「AI 归因」经客户端桥接切换至右栏只读对话而不影响门诊医生站与首屏构建体积。
+住院医生场景下，内置助手提供 `inpatient.ward-monitoring.read` / `inpatient.monitoring.read` 紧凑只读投影（零 `Case Truth` 泄漏）；前端住院工作台通过共享 `<AdvicePortal>` 在右栏呈现确定性床旁安全红线（窦缓慎用 β 阻滞剂、低氧、少尿／容量正平衡、CKD 3b+、高钾）与全病区查房优先级排序，SBAR 查房回应建议经二次核对面板并标注 `agentResponsibility` / `data-agent-confirm` 由医生本人确认后写入 `inpatient.daily-care.record`（零 AI 静默直写），趋势图与红线中的「AI 归因」经客户端桥接切换至右栏只读对话而不影响门诊医生站与首屏构建体积。
 
 <a id="74-execution-proof-与调用记录"></a>
 

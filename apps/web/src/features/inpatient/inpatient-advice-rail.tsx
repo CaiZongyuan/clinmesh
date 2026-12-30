@@ -205,6 +205,16 @@ export function InpatientAdviceRail({
       .slice()
       .reverse()
       .find(entry => entry.escalateToDoctor || entry.entryKind === 'escalation')
+    const latestDoctorRound = monitoring?.dailyCareEntries
+      .slice()
+      .reverse()
+      .find(entry => entry.entryKind === 'doctor-round')
+    const hasReconciledDoctorRound = Boolean(
+      latestEscalation
+      && latestDoctorRound
+      && Date.parse(latestDoctorRound.recordedAt) >= Date.parse(latestEscalation.recordedAt)
+      && (monitoring?.summary.unacknowledgedEscalationCount ?? 0) === 0,
+    )
 
     const bedCatalogItem = catalog?.beds.find(b => b.id === (admission.bedId ?? admission.lastBedId))
     const wardCatalogItem = catalog?.wards.find(w => w.id === admission.wardId)
@@ -221,6 +231,7 @@ export function InpatientAdviceRail({
       creatinineUmolL,
       egfrValue,
       encounterVersion: monitoring?.encounterVersion ?? admission.versionId,
+      hasReconciledDoctorRound,
       hasStandbyPciDecision: standbyRequest !== undefined || (surgery === undefined && wardBed?.hasStandbyPciDecision === true),
       latestEscalationSummary: latestEscalation?.sbarSummary ?? wardBed?.latestCareEntry?.sbarSummary ?? null,
       latestMews: monitoring?.summary.latestMews ?? wardBed?.latestMews ?? null,

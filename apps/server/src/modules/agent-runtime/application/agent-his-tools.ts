@@ -151,7 +151,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   ].join('\n'),
   'inpatient-workflow': [
     '# 住院查房、监护只读与草稿提议',
-    '1. 首选调用 `macro_inpatient_briefing({})` 一次性并行读取当前住院患者的入院信息、诊断与在用医嘱、每日照料与健康监测（生命体征趋势、MEWS 预警、24h 出入量、床旁血糖与护理交班）、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查；全病区查房优先级可调用 `inpatient_ward_monitoring_read`。',
+    '1. 核查住院患者资料与监测趋势时，使用只读查询（`inpatient.ward-monitoring.read`、`inpatient.monitoring.read`、`inpatient.clinical.read`、`inpatient.investigation.read`、`inpatient.surgery.read` 等）读取紧凑摘要，切勿推断或泄露私有真值。',
     '2. 需要提出住院诊断、医嘱或出院草稿时，使用 `clinical_changeset_propose` 走住院单轨待签批变更；切勿通过 UI 代填绕过单轨。',
     '3. 所有住院高危写入（含 `inpatient.vital-signs.record`、`inpatient.fluid-io.record`、`inpatient.glucose.record`、`inpatient.daily-care.record` 及正式诊断/医嘱/手术/出院/病案写入）均须由临床人员本人确认后生效，禁止静默直写。',
   ].join('\n'),
@@ -2328,68 +2328,6 @@ export function createProductionHisToolsBundle(
           }
         })
         if (!encounterId) payload.completionPreview = null
-        const hasErrors = Object.keys(errors).length > 0
-        return {
-          ...(succeededCount === 0 ? { isError: true } : {}),
-          output: [{
-            type: 'text',
-            text: JSON.stringify({
-              ...payload,
-              partialFailure: hasErrors && succeededCount > 0,
-              ...(hasErrors ? { errors } : {}),
-            }),
-          }],
-        }
-      },
-    }),
-    defineTool({
-      name: 'macro_inpatient_briefing',
-      description: '【住院工作流宏】只读并行读取当前住院患者的入院信息、诊断/在用医嘱、每日照料与健康监测（生命体征趋势/MEWS/24h出入量/床旁血糖/护理交班）、冠脉造影与 FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（住院查房首选，不触发写入）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          admissionId: { type: 'string', description: '住院 admissionId（可省略，默认取当前会话绑定的住院患者）' },
-        },
-        additionalProperties: false,
-      },
-      callers: ['model'],
-      replay: 'safe',
-      execute: async (raw, api) => {
-        const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
-        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getSessionScope(api.conversationId)
-        if (auth === undefined) return authExpiredToolResult()
-        const args = (raw ?? {}) as { admissionId?: string }
-        const admissionId = args.admissionId ?? auth.caseId ?? auth.encounterId
-        if (!admissionId) {
-          return { isError: true, output: [{ type: 'text', text: '缺少 admissionId，请先打开一位住院患者或在参数中传入 admissionId。' }] }
-        }
-        const slices: Array<{ key: string; opId: string }> = [
-          { key: 'admission', opId: 'inpatient.admission.read' },
-          { key: 'clinical', opId: 'inpatient.clinical.read' },
-          { key: 'monitoring', opId: 'inpatient.monitoring.read' },
-          { key: 'angiographyReports', opId: 'inpatient.angiography-reports.read' },
-          { key: 'diseasePacks', opId: 'inpatient.disease-packs.read' },
-          { key: 'clinicalScores', opId: 'inpatient.clinical-scores.read' },
-          { key: 'surgeries', opId: 'inpatient.surgery.read' },
-          ...(auth.roleCode === 'inpatient-doctor' || auth.roleCode === 'ward-nurse'
-            ? [{ key: 'investigations', opId: 'inpatient.investigation.read' }]
-            : []),
-        ]
-        const settled = await Promise.allSettled(
-          slices.map(slice => executeHisOperation(api.conversationId, slice.opId, { admissionId })),
-        )
-        const payload: Record<string, unknown> = { admissionId }
-        const errors: Record<string, string> = {}
-        let succeededCount = 0
-        settled.forEach((res, idx) => {
-          const slice = slices[idx]!
-          if (res.status === 'fulfilled') {
-            succeededCount += 1
-            payload[slice.key] = compactHisOperationOutput(slice.opId, res.value)
-          } else {
-            errors[slice.key] = res.reason instanceof Error ? res.reason.message : String(res.reason)
-          }
-        })
         const hasErrors = Object.keys(errors).length > 0
         return {
           ...(succeededCount === 0 ? { isError: true } : {}),

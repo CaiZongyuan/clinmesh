@@ -25,7 +25,6 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { z } from 'zod'
-import './inpatient-three-test-print.css'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useInpatientChartPalette, type InpatientChartPalette } from './inpatient-chart-theme.ts'

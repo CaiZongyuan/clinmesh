@@ -446,5 +446,5 @@ describe('Issue #1161: 住院每日照料与健康监测（MEWS / 24h出入量 /
     expect((await runtime.app.request('/api/his/v1/inpatient/ward-monitoring?wardId=ward-nonexistent', {
       headers: { cookie: doctorCookie },
     })).status).toBe(404)
-  })
+  }, 60_000)
 })

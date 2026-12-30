@@ -27,6 +27,7 @@ export interface InpatientCopilotSnapshot {
   readonly creatinineUmolL: number | null
   readonly egfrValue: number | null
   readonly encounterVersion: string
+  readonly hasReconciledDoctorRound?: boolean | undefined
   readonly hasStandbyPciDecision: boolean
   readonly latestEscalationSummary: string | null
   readonly latestMews: InpatientMewsScore | null
@@ -186,7 +187,7 @@ export function deriveInpatientSuggestions(input: {
       : `S: Doctor bedside round reviewed escalation (${snapshot.bedName} ${snapshot.patientName}). B: BP ${bp}, HR ${hr ?? '—'}, SpO2 ${spo2 ?? '—'}%, MEWS ${mewsTotal}. A: Reviewed trends and clinical safety redlines. R: Continue monitoring vitals/fluid balance and follow clinical pathway.`
 
     const hasEscalation = snapshot.unacknowledgedEscalationCount > 0
-    const roundAdopted = Boolean(adoptedMap[idRound])
+    const roundAdopted = Boolean(adoptedMap[idRound]) || Boolean(snapshot.hasReconciledDoctorRound)
     if (hasEscalation || roundAdopted) {
       cards.push({
         id: idRound,

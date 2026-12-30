@@ -18,6 +18,7 @@ import {
 import type { z } from 'zod'
 import { apiGet } from '../../shell/api-client.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { resolveLabRefBounds } from './inpatient-monitoring-track-registry.ts'
 
 interface LabGaugeEntry {
   readonly code: string
@@ -31,23 +32,6 @@ interface LabGaugeEntry {
   readonly trend: 'up' | 'down' | 'flat' | null
   readonly unit: string
   readonly valueText: string
-}
-
-function parseRefBounds(rangeText: string | undefined): { high: number | null; low: number | null } {
-  if (!rangeText) return { high: null, low: null }
-  const between = rangeText.match(/(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)/)
-  if (between) {
-    return { high: Number(between[2]), low: Number(between[1]) }
-  }
-  const less = rangeText.match(/[<≤]\s*(\d+(?:\.\d+)?)/)
-  if (less) {
-    return { high: Number(less[1]), low: 0 }
-  }
-  const greater = rangeText.match(/[>≥]\s*(\d+(?:\.\d+)?)/)
-  if (greater) {
-    return { high: Number(greater[1]) * 2, low: Number(greater[1]) }
-  }
-  return { high: null, low: null }
 }
 
 function extractLatestLabGauges(
@@ -67,13 +51,7 @@ function extractLatestLabGauges(
         : typeof item.value === 'object' && item.value !== null && 'display' in item.value
           ? String(item.value.display)
           : String(item.value)
-      const refText = item.referenceRange?.text ?? ''
-      const refLow = 'low' in item.referenceRange && typeof item.referenceRange.low === 'number'
-        ? item.referenceRange.low
-        : parseRefBounds(refText).low
-      const refHigh = 'high' in item.referenceRange && typeof item.referenceRange.high === 'number'
-        ? item.referenceRange.high
-        : parseRefBounds(refText).high
+      const { refHigh, refLow, refText } = resolveLabRefBounds(item.referenceRange)
       const key = item.code || item.display
       const prior = byKey.get(key)
       let trend: LabGaugeEntry['trend'] = null

@@ -70,13 +70,28 @@ test('Issue #1160: 管理员一键准备 3 床住院监护演示病例 -> 病区
   await expect(redlines).toContainText('容量正平衡 / 少尿红线')
   await expect(redlines).toContainText('CKD 3b+')
 
-  // 医生二次确认 SBAR 查房回应（零 AI 自动直写，确认按钮带 data-agent-confirm）
+  // 点击红线中的「AI 深入分析」触发只读归因：自动切至右栏「助手对话」并带入客观上下文
+  await redlines.getByRole('button', { name: 'AI 深入分析' }).first().click()
+  await expect(page.getByTestId('assistant-tab-chat')).toHaveAttribute('aria-pressed', 'true')
+  const rightRail = page.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
+  await expect(rightRail).toContainText('SpO2', { timeout: 15_000 })
+
+  // 切回「诊疗建议」由医生本人二次确认 SBAR 查房回应（零 AI 自动直写，确认按钮带 data-agent-confirm）
+  await page.getByTestId('assistant-tab-advice').click()
   await page.getByTestId('inpatient-sbar-open-confirm-btn').click()
   const confirmSubmit = page.getByTestId('inpatient-sbar-confirm-submit')
   await expect(confirmSubmit).toBeVisible()
   expect(await confirmSubmit.getAttribute('data-agent-confirm')).toBeTruthy()
   await confirmSubmit.click()
   await expect(adviceRail).toContainText('已核实生效', { timeout: 15_000 })
+
+  // 刷新页面验证 SBAR 查房记录真实落库，并在重载后仍与服务端状态一致对账
+  await page.reload()
+  await expect(page.getByRole('button', { name: '查看赵德明' })).toBeVisible({ timeout: 15_000 })
+  await page.getByRole('button', { name: '查看赵德明' }).click()
+  await selectInpatientStage(page, '照料与监测')
+  await expect(page.getByTestId('inpatient-advice-rail')).toContainText('已核实生效', { timeout: 15_000 })
+  await expect(page.getByText(/医生床旁查房已阅护理上报/).first()).toBeVisible()
 
   // 4. 返回病区全景并由 1床 周秀兰直达手术决策页，核验窦缓慎用 β 阻滞剂红线
   await page.getByRole('button', { name: '返回病区全景', exact: true }).click()

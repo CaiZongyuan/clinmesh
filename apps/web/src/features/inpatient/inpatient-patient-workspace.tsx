@@ -154,7 +154,7 @@ function InpatientPatientWorkspaceContent({ admission, admissions, catalog, allo
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/financial-adjustments`, inpatientFinancialSchema, signal) })
   const clock = useQuery({ queryKey: workspaceClockQueryKey, queryFn: ({ signal }) => getWorkspaceClock(signal), retry: false })
   const clinical = useQuery({ queryKey: [...scope, admission.id, 'clinical'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/clinical`, inpatientFullClinicalSchema, signal) })
-  const monitoring = useQuery({ queryKey: [...scope, admission.id, 'monitoring'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/monitoring`, inpatientMonitoringBundleSchema, signal) })
+  const monitoring = useQuery({ queryKey: [...scope, admission.id, 'monitoring'], enabled: doctor || nurse, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/monitoring`, inpatientMonitoringBundleSchema, signal) })
   const investigations = useQuery({ queryKey: [...scope, admission.id, 'investigations'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/investigations`, inpatientInvestigationsSchema, signal) })
   const surgery = useQuery({ queryKey: [...scope, admission.id, 'surgeries'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal) })
   const transfers = useQuery({ queryKey: [...scope, admission.id, 'transfers'], enabled: careOpen && allowTransfers, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/transfers`, inpatientTransfersSchema, signal) })
@@ -173,7 +173,7 @@ function InpatientPatientWorkspaceContent({ admission, admissions, catalog, allo
   const view = useWorkspaceCardView(id), chosen = inpatientStageSchema.safeParse(view.tab)
   // 与病案页同键，在医生打开病案页或已结算患者计算病案待办时读取，用于第一行写清提交、退回或等待审核并更新角标。
   const record = useQuery({ queryKey: [...scope, admission.id, 'record'], enabled: (doctor && (chosen.data === 'record' || (admission.financialStatus === 'settled' && admission.recordStatus === 'open'))) || admission.recordStatus === 'archived', queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/record`, inpatientRecordSchema, signal) })
-  const activity = { admission, role, drgEnabled, ...(careOpen ? { clinical: clinical.data, monitoring: monitoring.data, investigations: investigations.data, surgery: surgery.data, transfers: transfers.data, review: surgeryReview.error === null ? surgeryReview.data : undefined } : {}), record: record.data, virtualTime: clock.data?.now }
+  const activity = { admission, role, drgEnabled, ...(doctor || nurse ? { monitoring: monitoring.data } : {}), ...(careOpen ? { clinical: clinical.data, investigations: investigations.data, surgery: surgery.data, transfers: transfers.data, review: surgeryReview.error === null ? surgeryReview.data : undefined } : {}), record: record.data, virtualTime: clock.data?.now }
   const activeSurgeryPlans = (surgery.data?.requests ?? []).filter(plan => (['requested', 'ready'].includes(plan.status)
     || (plan.status === 'standby-pci' && plan.adHocPci?.status === 'converted'))
     && !surgery.data?.inProgress.some(execution => execution.requestId === plan.id))

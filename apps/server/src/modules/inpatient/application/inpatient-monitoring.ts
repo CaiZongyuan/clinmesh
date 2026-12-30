@@ -25,7 +25,7 @@ import {
 } from '@clinmesh/core/inpatient-monitoring'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect } from '../../../kernel/index.ts'
+import type { ActorContext, CommandEffect, CommandTransaction } from '../../../kernel/index.ts'
 import { InpatientError } from '../domain/inpatient-error.ts'
 import {
   INPATIENT_CLINICAL_ROLES,
@@ -327,17 +327,12 @@ export class InpatientMonitoringService {
       input,
       operation: 'inpatient.fluid-io.record',
     }, (transaction) => {
-      this.#unit.assertNotArchived(context, input.admissionId)
-      const detail = this.#unit.detail(context, input.admissionId).admission
-      if (!ACTIVE_IN_BED_STATUSES.has(detail.status)) {
-        throw new InpatientError('INPATIENT_STATE_CONFLICT', '患者当前不在床，不能录入住院出入量', 409)
-      }
+      const detail = this.#assertInBedAdmission(context, input.admissionId, '患者当前不在床，不能录入住院出入量')
       const now = this.#unit.virtualTime(context)
       const recordedAt = input.recordedAt === undefined ? now : validateObservationTime(input.recordedAt, now)
       const businessDay = resolveShanghaiBusinessDay(recordedAt)
       const shiftCode = input.shiftCode ?? resolveShanghaiShiftCode(recordedAt)
       const entryId = uuidv7()
-      const effects: CommandEffect[] = []
 
       const loincCode = input.direction === 'intake'
         ? { code: '9104-1', display: 'Fluid intake' }
@@ -345,49 +340,26 @@ export class InpatientMonitoringService {
           ? { code: '9188-5', display: 'Fluid output urine' }
           : { code: '9187-7', display: 'Fluid output' }
 
-      const observation = transaction.fhir.create(context, {
-        category: [{
-          coding: [{
-            code: 'exam',
-            display: 'Exam',
-            system: 'http://terminology.hl7.org/CodeSystem/observation-category',
-          }],
-        }],
-        code: {
-          coding: [{ code: loincCode.code, display: loincCode.display, system: 'http://loinc.org' }],
-          text: `${input.direction}:${input.category}`,
-        },
-        effectiveDateTime: recordedAt,
-        encounter: { reference: `Encounter/${detail.id}` },
-        id: uuidv7(),
-        ...(input.note === undefined ? {} : { note: [{ text: input.note }] }),
-        performer: context.practitionerId === undefined ? [] : [{ reference: `Practitioner/${context.practitionerId}` }],
-        resourceType: 'Observation',
-        status: 'final',
-        subject: { reference: `Patient/${detail.patientId}` },
-        valueQuantity: {
-          code: 'mL',
-          system: 'http://unitsofmeasure.org',
+      const { effects, observationId, observationVersion, provenanceId } = this.#createObservationWithProvenance(
+        transaction,
+        context,
+        {
+          activityText: 'Inpatient fluid intake/output recording',
+          agentRoleText: 'Inpatient fluid I/O recorder',
+          categoryCode: 'exam',
+          categoryDisplay: 'Exam',
+          code: loincCode.code,
+          codeDisplay: loincCode.display,
+          codeText: `${input.direction}:${input.category}`,
+          encounterId: detail.id,
+          note: input.note,
+          now,
+          patientId: detail.patientId,
+          recordedAt,
           unit: 'mL',
           value: input.volumeMl,
         },
-      })
-      const observationVersion = observation.meta?.versionId ?? '1'
-      effects.push({ kind: 'created', reference: `Observation/${observation.id}`, versionId: observationVersion })
-
-      const provenance = transaction.fhir.createImmutable(context, {
-        activity: { text: 'Inpatient fluid intake/output recording' },
-        agent: buildMonitoringProvenanceAgents(context, 'Inpatient fluid I/O recorder'),
-        id: uuidv7(),
-        recorded: now,
-        resourceType: 'Provenance',
-        target: [{ reference: `Observation/${observation.id}` }],
-      })
-      effects.push({
-        kind: 'created',
-        reference: `Provenance/${provenance.id}`,
-        versionId: provenance.meta?.versionId ?? '1',
-      })
+      )
 
       this.#unit.monitoringRepo.insertFluidEntry(context, {
         admissionId: detail.id,
@@ -397,10 +369,10 @@ export class InpatientMonitoringService {
         encounterId: detail.id,
         id: entryId,
         note: input.note,
-        observationId: observation.id,
+        observationId,
         observationVersion,
         patientId: detail.patientId,
-        provenanceId: provenance.id,
+        provenanceId,
         recordedAt,
         recordedBy: context.actorId,
         recordedByDisplay: resolveRecorderDisplay(this.#unit, context),
@@ -427,65 +399,33 @@ export class InpatientMonitoringService {
       input,
       operation: 'inpatient.glucose.record',
     }, (transaction) => {
-      this.#unit.assertNotArchived(context, input.admissionId)
-      const detail = this.#unit.detail(context, input.admissionId).admission
-      if (!ACTIVE_IN_BED_STATUSES.has(detail.status)) {
-        throw new InpatientError('INPATIENT_STATE_CONFLICT', '患者当前不在床，不能录入床旁血糖', 409)
-      }
+      const detail = this.#assertInBedAdmission(context, input.admissionId, '患者当前不在床，不能录入床旁血糖')
       const now = this.#unit.virtualTime(context)
       const recordedAt = input.recordedAt === undefined ? now : validateObservationTime(input.recordedAt, now)
       const businessDay = resolveShanghaiBusinessDay(recordedAt)
       const flag = classifyInpatientGlucose(input.valueMmolL, input.slot)
       const entryId = uuidv7()
-      const effects: CommandEffect[] = []
 
-      const observation = transaction.fhir.create(context, {
-        category: [{
-          coding: [{
-            code: 'vital-signs',
-            display: 'Vital Signs',
-            system: 'http://terminology.hl7.org/CodeSystem/observation-category',
-          }],
-        }],
-        code: {
-          coding: [{
-            code: '14743-9',
-            display: 'Glucose [Moles/volume] in Capillary blood by Glucometer',
-            system: 'http://loinc.org',
-          }],
-          text: `POCT glucose (${input.slot})`,
-        },
-        effectiveDateTime: recordedAt,
-        encounter: { reference: `Encounter/${detail.id}` },
-        id: uuidv7(),
-        ...(input.note === undefined ? {} : { note: [{ text: input.note }] }),
-        performer: context.practitionerId === undefined ? [] : [{ reference: `Practitioner/${context.practitionerId}` }],
-        resourceType: 'Observation',
-        status: 'final',
-        subject: { reference: `Patient/${detail.patientId}` },
-        valueQuantity: {
-          code: 'mmol/L',
-          system: 'http://unitsofmeasure.org',
+      const { effects, observationId, observationVersion, provenanceId } = this.#createObservationWithProvenance(
+        transaction,
+        context,
+        {
+          activityText: 'Inpatient POCT bedside glucose recording',
+          agentRoleText: 'Inpatient POCT glucose recorder',
+          categoryCode: 'vital-signs',
+          categoryDisplay: 'Vital Signs',
+          code: '14743-9',
+          codeDisplay: 'Glucose [Moles/volume] in Capillary blood by Glucometer',
+          codeText: `POCT glucose (${input.slot})`,
+          encounterId: detail.id,
+          note: input.note,
+          now,
+          patientId: detail.patientId,
+          recordedAt,
           unit: 'mmol/L',
           value: input.valueMmolL,
         },
-      })
-      const observationVersion = observation.meta?.versionId ?? '1'
-      effects.push({ kind: 'created', reference: `Observation/${observation.id}`, versionId: observationVersion })
-
-      const provenance = transaction.fhir.createImmutable(context, {
-        activity: { text: 'Inpatient POCT bedside glucose recording' },
-        agent: buildMonitoringProvenanceAgents(context, 'Inpatient POCT glucose recorder'),
-        id: uuidv7(),
-        recorded: now,
-        resourceType: 'Provenance',
-        target: [{ reference: `Observation/${observation.id}` }],
-      })
-      effects.push({
-        kind: 'created',
-        reference: `Provenance/${provenance.id}`,
-        versionId: provenance.meta?.versionId ?? '1',
-      })
+      )
 
       this.#unit.monitoringRepo.insertGlucoseReading(context, {
         admissionId: detail.id,
@@ -494,10 +434,10 @@ export class InpatientMonitoringService {
         flag,
         id: entryId,
         note: input.note,
-        observationId: observation.id,
+        observationId,
         observationVersion,
         patientId: detail.patientId,
-        provenanceId: provenance.id,
+        provenanceId,
         recordedAt,
         recordedBy: context.actorId,
         recordedByDisplay: resolveRecorderDisplay(this.#unit, context),
@@ -524,11 +464,7 @@ export class InpatientMonitoringService {
       input,
       operation: 'inpatient.daily-care.record',
     }, () => {
-      this.#unit.assertNotArchived(context, input.admissionId)
-      const detail = this.#unit.detail(context, input.admissionId).admission
-      if (!ACTIVE_IN_BED_STATUSES.has(detail.status)) {
-        throw new InpatientError('INPATIENT_STATE_CONFLICT', '患者当前不在床，不能录入每日照料或交班记录', 409)
-      }
+      const detail = this.#assertInBedAdmission(context, input.admissionId, '患者当前不在床，不能录入每日照料或交班记录')
       const now = this.#unit.virtualTime(context)
       const recordedAt = input.recordedAt === undefined ? now : validateObservationTime(input.recordedAt, now)
       const businessDay = resolveShanghaiBusinessDay(recordedAt)
@@ -764,5 +700,86 @@ export class InpatientMonitoringService {
       vitalSignsHistory,
       vitalSignsRevision,
     })
+  }
+
+  #assertInBedAdmission(context: ActorContext, admissionId: string, conflictMessage: string) {
+    this.#unit.assertNotArchived(context, admissionId)
+    const detail = this.#unit.detail(context, admissionId).admission
+    if (!ACTIVE_IN_BED_STATUSES.has(detail.status)) {
+      throw new InpatientError('INPATIENT_STATE_CONFLICT', conflictMessage, 409)
+    }
+    return detail
+  }
+
+  #createObservationWithProvenance(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    input: {
+      readonly activityText: string
+      readonly agentRoleText: string
+      readonly categoryCode: string
+      readonly categoryDisplay: string
+      readonly code: string
+      readonly codeDisplay: string
+      readonly codeText: string
+      readonly encounterId: string
+      readonly note?: string | undefined
+      readonly now: string
+      readonly patientId: string
+      readonly recordedAt: string
+      readonly unit: string
+      readonly value: number
+    },
+  ): {
+    readonly effects: CommandEffect[]
+    readonly observationId: string
+    readonly observationVersion: string
+    readonly provenanceId: string
+  } {
+    const observation = transaction.fhir.create(context, {
+      category: [{
+        coding: [{
+          code: input.categoryCode,
+          display: input.categoryDisplay,
+          system: 'http://terminology.hl7.org/CodeSystem/observation-category',
+        }],
+      }],
+      code: {
+        coding: [{ code: input.code, display: input.codeDisplay, system: 'http://loinc.org' }],
+        text: input.codeText,
+      },
+      effectiveDateTime: input.recordedAt,
+      encounter: { reference: `Encounter/${input.encounterId}` },
+      id: uuidv7(),
+      ...(input.note === undefined ? {} : { note: [{ text: input.note }] }),
+      performer: context.practitionerId === undefined ? [] : [{ reference: `Practitioner/${context.practitionerId}` }],
+      resourceType: 'Observation',
+      status: 'final',
+      subject: { reference: `Patient/${input.patientId}` },
+      valueQuantity: {
+        code: input.unit,
+        system: 'http://unitsofmeasure.org',
+        unit: input.unit,
+        value: input.value,
+      },
+    })
+    const observationVersion = observation.meta?.versionId ?? '1'
+    const provenance = transaction.fhir.createImmutable(context, {
+      activity: { text: input.activityText },
+      agent: buildMonitoringProvenanceAgents(context, input.agentRoleText),
+      id: uuidv7(),
+      recorded: input.now,
+      resourceType: 'Provenance',
+      target: [{ reference: `Observation/${observation.id}` }],
+    })
+    return {
+      effects: [
+        { kind: 'created', reference: `Observation/${observation.id}`, versionId: observationVersion },
+        { kind: 'created', reference: `Provenance/${provenance.id}`, versionId: provenance.meta?.versionId ?? '1' },
+      ],
+      observationId: observation.id,
+      observationVersion,
+      provenanceId: provenance.id,
+    }
   }
 }
