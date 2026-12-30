@@ -1,4 +1,4 @@
-import type { MedicalSpatialSessionResponse } from '@clinmesh/contracts/medical-spatial'
+import { containsLocalFilesystemPath, type MedicalSpatialSessionResponse } from '@clinmesh/contracts/medical-spatial'
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -163,6 +163,51 @@ function isCoreWorkspaceJobProjectIdReceiptError(error: unknown): boolean {
   return msg.includes('"projectId"') && msg.includes('received null')
 }
 
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (
+    host === 'localhost'
+    || host.endsWith('.localhost')
+    || host === '0.0.0.0'
+    || host === '::1'
+    || host === '::'
+    || host.startsWith('fe80:')
+    || host.startsWith('fc')
+    || host.startsWith('fd')
+  ) {
+    return true
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!ipv4) return false
+  const a = Number(ipv4[1])
+  const b = Number(ipv4[2])
+  return (
+    a === 0
+    || a === 10
+    || a === 127
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127)
+  )
+}
+
+export function isValidPublicAiModelEndpoint(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 1024 || containsLocalFilesystemPath(trimmed)) {
+    return false
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (parsed.username !== '' || parsed.password !== '') return false
+    if (!parsed.hostname || isPrivateOrLoopbackHost(parsed.hostname)) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function MedicalSpatialEngineSettings({
   locale,
 }: {
@@ -253,8 +298,27 @@ export function MedicalSpatialEngineSettings({
         workspaceId: aiSession.workspaceId,
       })
       const trimmedEndpoint = draftModelEndpoint.trim()
-      if (draftBackend === 'http' && trimmedEndpoint.length > 0 && !/^https?:\/\/\S+$/i.test(trimmedEndpoint)) {
-        setAiError(zh ? '远程 HTTP 推理服务地址须为有效的 http(s) URL。' : 'Remote HTTP inference endpoint must be a valid http(s) URL.')
+      if (draftBackend === 'http') {
+        if (trimmedEndpoint.length === 0) {
+          setAiError(zh ? '选择 HTTP 推理后端时必须填写远程端点 URL。' : 'HTTP inference backend requires a public endpoint URL.')
+          setAiSaving(false)
+          return
+        }
+        if (!isValidPublicAiModelEndpoint(trimmedEndpoint)) {
+          setAiError(
+            zh
+              ? '远程 HTTP 推理端点须为不含认证信息的公网 http(s) URL，禁止本机回环、私网 IP 或文件系统路径。'
+              : 'Endpoint must be a public http(s) URL without credentials, loopback/private IPs, or local paths.',
+          )
+          setAiSaving(false)
+          return
+        }
+      } else if (trimmedEndpoint.length > 0 && !isValidPublicAiModelEndpoint(trimmedEndpoint)) {
+        setAiError(
+          zh
+            ? '远程 HTTP 推理端点格式不合法（禁止回环/私网地址与本机路径）。'
+            : 'Invalid remote HTTP inference endpoint URL.',
+        )
         setAiSaving(false)
         return
       }
@@ -583,7 +647,7 @@ export function MedicalSpatialEngineSettings({
                   data-testid="ms-settings-model-endpoint-input"
                   disabled={aiSession?.readOnly === true}
                   onChange={e => setDraftModelEndpoint(e.target.value)}
-                  placeholder="http://127.0.0.1:8088/infer"
+                  placeholder="https://ai-inference.example.org/v1/infer"
                   value={draftModelEndpoint}
                 />
               </div>

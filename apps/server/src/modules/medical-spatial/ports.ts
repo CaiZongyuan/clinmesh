@@ -13,7 +13,7 @@ import {
 } from '../../kernel/index.ts'
 import type { VerifiedCtDicomFile } from '../diagnostics/ports.ts'
 
-export type MedicalSpatialErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 503
+export type MedicalSpatialErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 503 | 504
 
 export class MedicalSpatialError extends Error {
   readonly code: string
@@ -65,7 +65,7 @@ export interface MedicalSpatialStudioRuntime {
   release(workspaceDir: string, leaseId: string): void
   close(workspaceDir: string): Promise<void>
   shutdown(): Promise<void>
-  getRecentDiagnostics?(workspaceDir?: string): readonly string[]
+  getRecentDiagnostics?(): readonly string[]
 }
 
 export interface MedicalSpatialStudioRuntimeFactoryOptions {

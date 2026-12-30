@@ -22,7 +22,7 @@ import type {
   CoreSurfaceDistanceResult,
   CoreVascularTerritoryResult,
 } from '../core/core-client.ts'
-import { isHuStudy, type ArtifactRef, type DistanceMeasurementRecord } from '../core/mpr-geometry.ts'
+import { isHuStudy, type ArtifactRef, type DistanceMeasurementRecord, type Vec3 } from '../core/mpr-geometry.ts'
 import type { SegmentIntensityStats } from '../core/volume-store.ts'
 
 export interface SurfaceQueueEntry {
@@ -57,6 +57,7 @@ export interface GeometryPanelProps {
   readonly onExportObj?: ((entry: SurfaceQueueEntry) => void) | undefined
   readonly onJumpToMeasurement: (record: DistanceMeasurementRecord) => void
   readonly onDeleteMeasurement: (id: string) => void
+  readonly onJumpToLps?: ((pointLps: Vec3) => void) | undefined
   readonly surfaceDistanceReport?: CoreSurfaceDistanceResult | null | undefined
   readonly surfaceDistanceBusy?: boolean | undefined
   readonly onComputeSurfaceDistance?: ((segIdA: string, segIdB: string) => void) | undefined
@@ -96,6 +97,7 @@ export function GeometryPanel({
   onExportObj,
   onJumpToMeasurement,
   onDeleteMeasurement,
+  onJumpToLps,
   surfaceDistanceReport = null,
   surfaceDistanceBusy = false,
   onComputeSurfaceDistance,
@@ -190,7 +192,7 @@ export function GeometryPanel({
                   res.boundsLPS[3] - res.boundsLPS[2],
                   res.boundsLPS[5] - res.boundsLPS[4],
                 )
-              : (stats?.boundingDiagonalMm ?? stats?.maxDiameterMm ?? null)
+              : (stats?.boundingDiagonalMm ?? null)
 
             return (
               <div
@@ -395,7 +397,7 @@ export function GeometryPanel({
       </div>
 
       {/* Surface-to-Surface Continuous Distance (spatial.distance) */}
-      {onComputeSurfaceDistance && readySurfaceEntries.length >= 2 ? (
+      {!readOnly && onComputeSurfaceDistance && readySurfaceEntries.length >= 2 ? (
         <div className="space-y-2 rounded-md border p-2.5" data-testid="ms-surface-distance-section">
           <div className="font-semibold text-foreground">
             {zh ? '三维表面最小距离' : 'Surface-to-Surface Distance'}
@@ -436,11 +438,35 @@ export function GeometryPanel({
             <span>{zh ? '计算精确三角面距' : 'Compute Surface Distance'}</span>
           </Button>
           {surfaceDistanceReport ? (
-            <div className="rounded bg-muted/30 px-2 py-1.5 font-mono text-[11px] tabular-nums" data-testid="ms-surface-distance-result">
+            <div className="space-y-1.5 rounded bg-muted/30 px-2 py-1.5 font-mono text-[11px] tabular-nums" data-testid="ms-surface-distance-result">
               <div className="font-semibold text-foreground">
                 {zh ? `最小距离：${surfaceDistanceReport.distanceMm.toFixed(2)} mm` : `Min Distance: ${surfaceDistanceReport.distanceMm.toFixed(2)} mm`}
                 {surfaceDistanceReport.surfacesIntersect ? (zh ? '（表面相交）' : ' (Intersects)') : ''}
               </div>
+              {onJumpToLps ? (
+                <div className="flex flex-wrap items-center gap-1 font-sans">
+                  <Button
+                    data-testid="ms-surface-distance-jump-a"
+                    onClick={() => onJumpToLps(surfaceDistanceReport.pointA)}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <CrosshairIcon aria-hidden="true" className="size-3" />
+                    <span>{zh ? '定位点 A' : 'Point A'}</span>
+                  </Button>
+                  <Button
+                    data-testid="ms-surface-distance-jump-b"
+                    onClick={() => onJumpToLps(surfaceDistanceReport.pointB)}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <CrosshairIcon aria-hidden="true" className="size-3" />
+                    <span>{zh ? '定位点 B' : 'Point B'}</span>
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>

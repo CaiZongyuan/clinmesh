@@ -55,6 +55,7 @@ import {
 } from './runtime-adapter.ts'
 
 const BRIDGE_META_FILENAME = 'bridge-meta.json'
+const PROXY_UPSTREAM_TIMEOUT_MS = 120_000
 
 const persistedBridgeMetaSchema = z.object({
   studyCacheKey: z.string().min(1),
@@ -446,7 +447,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
 
     if (parsedRequest.forceReconnect === true) {
       const existingRuntime = this.#runtimes.get(runtimeKey)
-      for (const [existingLeaseId, tracked] of [...this.#leases.entries()]) {
+      for (const [existingLeaseId, tracked] of this.#leases.entries()) {
         if (tracked.workspaceDir === sessionWorkspaceDir && tracked.actorId === input.actor.actorId) {
           this.#leases.delete(existingLeaseId)
           existingRuntime?.release(sessionWorkspaceDir, existingLeaseId)
@@ -763,7 +764,10 @@ export class MedicalSpatialService implements MedicalSpatialPort {
         this.#deploymentPolicy,
       )
     }
-    if (!tracked.readOnly && isMedicalSpatialCoreWritePath(input.method, input.corePath)) {
+    if (isMedicalSpatialCoreWritePath(input.method, input.corePath)) {
+      if (tracked.readOnly) {
+        throw new MedicalSpatialError('MEDICAL_SPATIAL_READONLY_FORBIDDEN', '只读三维影像会话不允许执行写入或算子修改操作。', 403)
+      }
       assertMedicalSpatialWriteOutAllowed(
         { operation: 'core.proxy.write', roleCode: input.actor.roleCode },
         this.#deploymentPolicy,
@@ -813,13 +817,17 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     let upstream: Response | undefined
     let lastError: unknown
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const timeoutSignal = isSse ? undefined : AbortSignal.timeout(PROXY_UPSTREAM_TIMEOUT_MS)
+      const combinedSignal = input.signal && timeoutSignal
+        ? AbortSignal.any([input.signal, timeoutSignal])
+        : (input.signal ?? timeoutSignal)
       try {
         const fetchInit: RequestInit & { duplex?: 'half' } = {
           method: input.method,
           headers: forwardHeaders,
           ...(requestBody !== undefined ? { body: requestBody as unknown as BodyInit } : {}),
           ...(isStreamingBody ? { duplex: 'half' } : {}),
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          ...(combinedSignal === undefined ? {} : { signal: combinedSignal }),
         }
         upstream = await fetch(upstreamUrl, fetchInit)
         break
@@ -829,6 +837,9 @@ export class MedicalSpatialService implements MedicalSpatialPort {
           || (error instanceof Error && error.cause instanceof ProxyBodyLimitExceededError)
         ) {
           throw new MedicalSpatialError('PAYLOAD_TOO_LARGE', '上传的三维影像数据超出服务端允许的体积上限。', 413)
+        }
+        if (timeoutSignal?.aborted && !input.signal?.aborted) {
+          throw new MedicalSpatialError('MEDICAL_SPATIAL_TIMEOUT', '本地三维影像核心服务响应超时，请稍后重试。', 504, 'SIDECAR_UNAVAILABLE')
         }
         lastError = error
         if (attempt + 1 < maxAttempts && !input.signal?.aborted) {

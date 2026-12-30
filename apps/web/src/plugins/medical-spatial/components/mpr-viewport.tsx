@@ -7,6 +7,7 @@ import {
   computePhysicalScaleBar,
   computeViewportDrawRect,
   describePlaneGeometry,
+  extractAxisMappedPlaneUint8,
   formatIntensityReadout,
   getSliceIndexForPlane,
   mapImagePixelToLocalPoint,
@@ -277,32 +278,18 @@ export function MprViewport({
       }
     }
 
-    // Blend review diff mask overlay (M6) using axis-mapped orientation
+    // Blend review diff mask overlay (M6) using shared axis-mapped plane extractor
     if (reviewDiff && grid) {
-      const [nx, ny, nz] = grid.dimensionsXYZ
-      const slicePixels = nx * ny
-      const dims = [nx, ny, nz] as const
-      const strides = [1, nx, slicePixels] as const
-      const sliceOffset = sliceIndex * strides[desc.sliceAxis]
-      const uDim = dims[desc.uAxis]
-      const vDim = dims[desc.vAxis]
-      const uStride = strides[desc.uAxis]
-      const vStride = strides[desc.vAxis]
       const blendDiff = (mask3D: Uint8Array | undefined, rgb: readonly [number, number, number]) => {
-        if (!mask3D || mask3D.length < slicePixels * nz) return
-        for (let y = 0; y < imgH; y += 1) {
-          const vc = desc.flipV ? vDim - 1 - y : y
-          const rowBase = sliceOffset + vc * vStride
-          const dstRow = y * imgW
-          for (let x = 0; x < imgW; x += 1) {
-            const uc = desc.flipU ? uDim - 1 - x : x
-            const vIdx = rowBase + uc * uStride
-            if (mask3D[vIdx] === 0) continue
-            const p = (dstRow + x) * 4
-            rgba[p] = Math.round(rgba[p]! * 0.45 + rgb[0] * 0.55)
-            rgba[p + 1] = Math.round(rgba[p + 1]! * 0.45 + rgb[1] * 0.55)
-            rgba[p + 2] = Math.round(rgba[p + 2]! * 0.45 + rgb[2] * 0.55)
-          }
+        if (!mask3D) return
+        const sliceMask = extractAxisMappedPlaneUint8(mask3D, grid, desc, sliceIndex)
+        if (!sliceMask) return
+        for (let i = 0; i < totalPixels; i += 1) {
+          if (sliceMask[i] === 0) continue
+          const p = i * 4
+          rgba[p] = Math.round(rgba[p]! * 0.45 + rgb[0] * 0.55)
+          rgba[p + 1] = Math.round(rgba[p + 1]! * 0.45 + rgb[1] * 0.55)
+          rgba[p + 2] = Math.round(rgba[p + 2]! * 0.45 + rgb[2] * 0.55)
         }
       }
       blendDiff(reviewDiff.addedMask3D, [34, 197, 94])

@@ -1151,6 +1151,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
         res.statusCode = range ? 206 : 200
         res.setHeader('Content-Type', 'application/octet-stream')
         res.setHeader('Accept-Ranges', 'bytes')
+        res.setHeader('Content-Length', '4')
         if (range) res.setHeader('Content-Range', 'bytes 0-3/8')
         res.end(Buffer.from([1, 2, 3, 4]))
         return
@@ -1201,6 +1202,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     )
     expect(rangeRes.status).toBe(206)
     expect(rangeRes.headers.get('content-range')).toBe('bytes 0-3/8')
+    expect(rangeRes.headers.get('content-length')).toBe('4')
     expect(new Uint8Array(await rangeRes.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
 
     // 2. Core HTTP 403 passes straight through to the caller
@@ -1442,16 +1444,44 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(reconnectRes.status).toBe(201)
     expect(recorder.closeCalls.length).toBeGreaterThan(closeBefore)
 
-    // 6. SanitizedDiagnosticRingBuffer bounds line count and redacts local paths / secrets
+    // 6. Read-only research lease blocks exports & P1 write operators at proxy boundary (403)
+    const roSession = medicalSpatialSessionResponseSchema.parse(await (await runtime.app.request(
+      '/api/medical-spatial/v1/sessions',
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: JSON.stringify({ readOnly: true }),
+      },
+    )).json())
+    for (const roBlockedOp of [
+      'export.volumeNifti',
+      'export.nifti',
+      'segmentation.morphology',
+      'spatial.register',
+      'spatial.distance',
+    ]) {
+      const roRes = await runtime.app.request(
+        `${roSession.coreProxyBasePath}/v1/operations/${roBlockedOp}`,
+        {
+          method: 'POST',
+          headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+          body: JSON.stringify({ workspaceId: roSession.workspaceId, input: {} }),
+        },
+      )
+      expect(roRes.status, `Read-only lease must reject ${roBlockedOp}`).toBe(403)
+    }
+
+    // 7. SanitizedDiagnosticRingBuffer bounds line count and redacts local paths & tokens (incl. ms_tok_*)
     const ring = new SanitizedDiagnosticRingBuffer(3)
     ring.pushChunk('line-1 ok\n')
     ring.pushChunk('Error reading C:\\Users\\secret\\patient.dcm with ms_tok_abc123\n')
-    ring.pushChunk('line-3 ok\n')
+    ring.pushChunk('Auth token ms_tok_secret987654 rejected\n')
     ring.pushChunk('line-4 ok\n')
     ring.flush()
     const snapshot = ring.snapshot()
     expect(snapshot).toHaveLength(3)
     expect(snapshot.join('\n')).not.toContain('C:\\Users\\secret')
+    expect(snapshot.join('\n')).not.toContain('ms_tok_')
     expect(containsLocalFilesystemPath(snapshot.join('\n'))).toBe(false)
     expect(snapshot[2]).toBe('line-4 ok')
   })

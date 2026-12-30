@@ -47,6 +47,136 @@ const coreJobSchema = z.object({
   }).passthrough().nullable().optional(),
 }).passthrough()
 
+const wireArtifactRefSchema = z.object({
+  id: z.string().min(1),
+  revision: z.number().int().positive(),
+}).passthrough()
+
+const wireVec3Schema = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()])
+
+const wireSsePayloadSchema = z.object({
+  sequence: z.number().int().nonnegative().optional(),
+  eventType: z.string().min(1).optional(),
+  workspaceId: z.string().nullable().optional(),
+  projectId: z.string().nullable().optional(),
+  jobId: z.string().nullable().optional(),
+  operationId: z.string().nullable().optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
+}).passthrough()
+
+const wireMorphologyResultSchema = z.object({
+  segmentation: wireArtifactRefSchema.optional(),
+  head: wireArtifactRefSchema.nullable().optional(),
+  changed: z.boolean().optional(),
+  addedVoxelCount: z.number().int().nonnegative().optional(),
+  removedVoxelCount: z.number().int().nonnegative().optional(),
+  voxelCountAfter: z.number().int().nonnegative().optional(),
+}).passthrough()
+
+const wireFilterIslandsResultSchema = z.object({
+  segmentation: wireArtifactRefSchema.optional(),
+  head: wireArtifactRefSchema.nullable().optional(),
+  changed: z.boolean().optional(),
+  keptComponentCount: z.number().int().nonnegative().optional(),
+  removedComponentCount: z.number().int().nonnegative().optional(),
+  voxelCountAfter: z.number().int().nonnegative().optional(),
+}).passthrough()
+
+const wireInterpolateResultSchema = z.object({
+  segmentation: wireArtifactRefSchema.optional(),
+  head: wireArtifactRefSchema.nullable().optional(),
+  changed: z.boolean().optional(),
+  interpolatedSliceCount: z.number().int().nonnegative().optional(),
+  addedVoxelCount: z.number().int().nonnegative().optional(),
+}).passthrough()
+
+const wireRegionGrowResultSchema = z.object({
+  segmentation: wireArtifactRefSchema.optional(),
+  head: wireArtifactRefSchema.nullable().optional(),
+  changed: z.boolean().optional(),
+  grownVoxelCount: z.number().int().nonnegative().optional(),
+  grownVolumeMl: z.number().finite().nonnegative().optional(),
+}).passthrough()
+
+const wireComponentsResultSchema = z.object({
+  measurement: wireArtifactRefSchema.nullable().optional(),
+  totalComponentCount: z.number().int().nonnegative().optional(),
+  filteredComponentCount: z.number().int().nonnegative().optional(),
+  components: z.array(z.object({
+    componentId: z.string().min(1),
+    rank: z.number().int().positive(),
+    voxelCount: z.number().int().nonnegative(),
+    volumeMm3: z.number().finite().nonnegative(),
+    volumeMl: z.number().finite().nonnegative(),
+    centroidLPS: wireVec3Schema,
+  }).passthrough()),
+}).passthrough()
+
+const wireCompareGridsResultSchema = z.object({
+  relation: z.string().min(1),
+  sameDimensions: z.boolean(),
+  sameVoxelToWorld: z.boolean(),
+  requiresResample: z.boolean(),
+  requiresExplicitFrameTransform: z.boolean().optional(),
+  explanation: z.string().optional(),
+}).passthrough()
+
+const wireRegisterResultSchema = z.object({
+  registration: wireArtifactRefSchema,
+  transformType: z.enum(['rigid', 'affine']).optional(),
+  finalMetricValue: z.number().finite().nullable().optional(),
+  iterations: z.number().int().nonnegative().optional(),
+  inverseRoundTripMaxErrorMm: z.number().finite().nonnegative().optional(),
+}).passthrough()
+
+const wireFlirtResultSchema = z.object({
+  registration: wireArtifactRefSchema,
+  transformType: z.enum(['rigid', 'affine']).optional(),
+  determinantMovingToFixed: z.number().finite().nullable().optional(),
+  inverseRoundTripMaxErrorMm: z.number().finite().nonnegative().optional(),
+}).passthrough()
+
+const wireResampleResultSchema = z.object({
+  output: wireArtifactRefSchema,
+  outputKind: z.enum(['volume', 'segmentation']).optional(),
+}).passthrough()
+
+const wireSurfaceDistanceResultSchema = z.object({
+  measurement: wireArtifactRefSchema.nullable().optional(),
+  distanceMm: z.number().finite().nonnegative(),
+  pointA: wireVec3Schema,
+  pointB: wireVec3Schema,
+  surfacesIntersect: z.boolean().nullable().optional(),
+  approximationMode: z.enum(['exact-continuous-triangle', 'vertex-sampled-approx']).optional(),
+}).passthrough()
+
+const wireVascularTerritoryResultSchema = z.object({
+  territorySegmentation: wireArtifactRefSchema,
+  measurement: wireArtifactRefSchema.nullable().optional(),
+  organVolumeMl: z.number().finite().nonnegative().optional(),
+  conserved: z.boolean().optional(),
+  territories: z.array(z.object({
+    vesselSegmentId: z.string(),
+    vesselLabel: z.string(),
+    territorySegmentId: z.string().min(1),
+    territoryLabel: z.string(),
+    volumeMl: z.number().finite().nonnegative(),
+    fractionOfOrgan: z.number().finite().min(0).max(1),
+  }).passthrough()),
+}).passthrough()
+
+function parseCorePayloadOrThrow<T>(
+  schema: z.ZodType<T>,
+  raw: unknown,
+  label: string,
+): T {
+  const parsed = schema.safeParse(raw)
+  if (!parsed.success) {
+    throw new MedicalSpatialCoreClientError('INVALID_CORE_PAYLOAD', `${label}返回结构校验失败。`, 502)
+  }
+  return parsed.data
+}
+
 export interface CoreProjectSummary {
   readonly projectId: string
   readonly name: string
@@ -438,29 +568,32 @@ export class SseStreamParser {
     this.#eventId = ''
     this.#dataLines = []
 
-    let parsed: Record<string, unknown> = {}
+    let parsed: z.infer<typeof wireSsePayloadSchema> = {}
+    let rawRecord: Record<string, unknown> = {}
     if (rawData.trim().length > 0) {
       try {
         const obj = JSON.parse(rawData)
-        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-          parsed = obj as Record<string, unknown>
+        const checked = wireSsePayloadSchema.safeParse(obj)
+        if (checked.success) {
+          parsed = checked.data
+          rawRecord = checked.data
         }
       } catch {
-        parsed = { raw: rawData }
+        rawRecord = { raw: rawData }
       }
     }
     const parsedId = rawId.trim().length > 0 && /^\d+$/.test(rawId.trim())
       ? Number(rawId.trim())
-      : (typeof parsed.sequence === 'number' && Number.isInteger(parsed.sequence) ? parsed.sequence : null)
-    const eventType = rawEvent || (typeof parsed.eventType === 'string' ? parsed.eventType : 'message')
+      : (parsed.sequence ?? null)
+    const eventType = rawEvent || parsed.eventType || 'message'
     return {
       id: parsedId,
       eventType,
-      workspaceId: typeof parsed.workspaceId === 'string' ? parsed.workspaceId : null,
-      projectId: typeof parsed.projectId === 'string' ? parsed.projectId : null,
-      jobId: typeof parsed.jobId === 'string' ? parsed.jobId : null,
-      operationId: typeof parsed.operationId === 'string' ? parsed.operationId : null,
-      payload: asRecord(parsed.payload) ?? parsed,
+      workspaceId: parsed.workspaceId ?? null,
+      projectId: parsed.projectId ?? null,
+      jobId: parsed.jobId ?? null,
+      operationId: parsed.operationId ?? null,
+      payload: parsed.payload ?? rawRecord,
     }
   }
 }
@@ -747,6 +880,8 @@ export class MedicalSpatialCoreClient {
   readonly basePath: string
   readonly workspaceId: string
   readonly practitionerRoleId?: string | null | undefined
+  #sseConnected = false
+  readonly #jobWakeups = new Map<string, Set<() => void>>()
 
   constructor(options: {
     readonly coreProxyBasePath: string
@@ -756,6 +891,44 @@ export class MedicalSpatialCoreClient {
     this.basePath = options.coreProxyBasePath.replace(/\/$/, '')
     this.workspaceId = options.workspaceId
     this.practitionerRoleId = options.practitionerRoleId
+  }
+
+  #notifyJobWakeup(jobId: string): void {
+    const listeners = this.#jobWakeups.get(jobId)
+    if (!listeners) return
+    for (const cb of Array.from(listeners)) {
+      cb()
+    }
+  }
+
+  #waitForJobTick(jobId: string, fallbackMs: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal?.aborted) {
+        resolve()
+        return
+      }
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        globalThis.clearTimeout(timer)
+        signal?.removeEventListener('abort', done)
+        const set = this.#jobWakeups.get(jobId)
+        if (set) {
+          set.delete(done)
+          if (set.size === 0) this.#jobWakeups.delete(jobId)
+        }
+        resolve()
+      }
+      const timer = globalThis.setTimeout(done, fallbackMs)
+      signal?.addEventListener('abort', done, { once: true })
+      let set = this.#jobWakeups.get(jobId)
+      if (!set) {
+        set = new Set()
+        this.#jobWakeups.set(jobId, set)
+      }
+      set.add(done)
+    })
   }
 
   #buildHeaders(extra?: Record<string, string>): Headers {
@@ -870,7 +1043,7 @@ export class MedicalSpatialCoreClient {
           500,
         )
       }
-      await new Promise(resolveWait => setTimeout(resolveWait, 120))
+      await this.#waitForJobTick(jobId, this.#sseConnected ? 2_000 : 120, options.signal)
     }
     throw new MedicalSpatialCoreClientError('JOB_TIMEOUT', '三维计算任务超时。', 504, true)
   }
@@ -2450,6 +2623,7 @@ export class MedicalSpatialCoreClient {
           throw new MedicalSpatialCoreClientError('SSE_UNAVAILABLE', `SSE 事件流连接失败（HTTP ${response.status}）`, response.status, response.status >= 500)
         }
         consecutiveFailures = 0
+        this.#sseConnected = true
         options.onConnectionChange?.('connected')
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
@@ -2462,6 +2636,7 @@ export class MedicalSpatialCoreClient {
             const frames = parser.feed(text)
             for (const evt of frames) {
               if (evt.id !== null) lastSeq = evt.id
+              if (evt.jobId) this.#notifyJobWakeup(evt.jobId)
               options.onEvent(evt)
             }
           }
@@ -2469,14 +2644,17 @@ export class MedicalSpatialCoreClient {
           if (trailing.length > 0) {
             for (const evt of parser.feed(`${trailing}\n\n`)) {
               if (evt.id !== null) lastSeq = evt.id
+              if (evt.jobId) this.#notifyJobWakeup(evt.jobId)
               options.onEvent(evt)
             }
           }
         } finally {
+          this.#sseConnected = false
           reader.releaseLock()
         }
         if (options.signal?.aborted) return
       } catch {
+        this.#sseConnected = false
         if (options.signal?.aborted) return
       }
       consecutiveFailures += 1
@@ -2679,8 +2857,11 @@ export class MedicalSpatialCoreClient {
     readonly operation: 'dilate' | 'erode' | 'open' | 'close' | 'fillHoles'
     readonly radiusMm?: number | undefined
     readonly fillHolesMode?: '3d' | 'per-slice-axial' | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreMorphologyResult> {
-    const data = await this.runOpAndWait('segmentation.morphology', {
+    const raw = await this.runOpAndWait('segmentation.morphology', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-morph-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${options.operation}-${Date.now()}`,
       input: {
@@ -2691,16 +2872,20 @@ export class MedicalSpatialCoreClient {
         ...(options.operation !== 'fillHoles' ? { radiusMm: options.radiusMm ?? 2 } : {}),
         ...(options.operation === 'fillHoles' ? { fillHolesMode: options.fillHolesMode ?? '3d' } : {}),
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const head = extractArtifactRefFromUnknown(data.head)
-    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    const data = parseCorePayloadOrThrow(wireMorphologyResultSchema, raw, '形态学运算')
+    const head = data.head ?? null
+    const seg = data.segmentation ?? head ?? options.expectedHead
     return {
-      segmentation: seg,
-      head: head ?? seg,
+      segmentation: { id: seg.id, revision: seg.revision },
+      head: head ? { id: head.id, revision: head.revision } : { id: seg.id, revision: seg.revision },
       changed: Boolean(data.changed),
-      addedVoxelCount: typeof data.addedVoxelCount === 'number' ? data.addedVoxelCount : 0,
-      removedVoxelCount: typeof data.removedVoxelCount === 'number' ? data.removedVoxelCount : 0,
-      voxelCountAfter: typeof data.voxelCountAfter === 'number' ? data.voxelCountAfter : 0,
+      addedVoxelCount: data.addedVoxelCount ?? 0,
+      removedVoxelCount: data.removedVoxelCount ?? 0,
+      voxelCountAfter: data.voxelCountAfter ?? 0,
     }
   }
 
@@ -2713,8 +2898,11 @@ export class MedicalSpatialCoreClient {
     readonly topK?: number | undefined
     readonly minVolumeMm3?: number | undefined
     readonly connectivity?: 6 | 18 | 26 | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreFilterIslandsResult> {
-    const data = await this.runOpAndWait('segmentation.filterIslands', {
+    const raw = await this.runOpAndWait('segmentation.filterIslands', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-islands-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${options.mode}-${Date.now()}`,
       input: {
@@ -2726,16 +2914,20 @@ export class MedicalSpatialCoreClient {
         ...(options.mode === 'keep-top-k' ? { topK: Math.max(1, Math.round(options.topK ?? 2)) } : {}),
         ...(options.mode === 'min-volume-mm3' ? { minVolumeMm3: Math.max(0.1, options.minVolumeMm3 ?? 100) } : {}),
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const head = extractArtifactRefFromUnknown(data.head)
-    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    const data = parseCorePayloadOrThrow(wireFilterIslandsResultSchema, raw, '连通岛屿过滤')
+    const head = data.head ?? null
+    const seg = data.segmentation ?? head ?? options.expectedHead
     return {
-      segmentation: seg,
-      head: head ?? seg,
+      segmentation: { id: seg.id, revision: seg.revision },
+      head: head ? { id: head.id, revision: head.revision } : { id: seg.id, revision: seg.revision },
       changed: Boolean(data.changed),
-      keptComponentCount: typeof data.keptComponentCount === 'number' ? data.keptComponentCount : 0,
-      removedComponentCount: typeof data.removedComponentCount === 'number' ? data.removedComponentCount : 0,
-      voxelCountAfter: typeof data.voxelCountAfter === 'number' ? data.voxelCountAfter : 0,
+      keptComponentCount: data.keptComponentCount ?? 0,
+      removedComponentCount: data.removedComponentCount ?? 0,
+      voxelCountAfter: data.voxelCountAfter ?? 0,
     }
   }
 
@@ -2745,8 +2937,11 @@ export class MedicalSpatialCoreClient {
     readonly expectedHead: ArtifactRef
     readonly segmentId: string
     readonly axis?: 'z' | 'y' | 'x' | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreInterpolateResult> {
-    const data = await this.runOpAndWait('segmentation.interpolate', {
+    const raw = await this.runOpAndWait('segmentation.interpolate', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-interp-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${Date.now()}`,
       input: {
@@ -2755,15 +2950,19 @@ export class MedicalSpatialCoreClient {
         segmentId: options.segmentId,
         axis: options.axis ?? 'z',
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const head = extractArtifactRefFromUnknown(data.head)
-    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    const data = parseCorePayloadOrThrow(wireInterpolateResultSchema, raw, '层间形态插值')
+    const head = data.head ?? null
+    const seg = data.segmentation ?? head ?? options.expectedHead
     return {
-      segmentation: seg,
-      head: head ?? seg,
+      segmentation: { id: seg.id, revision: seg.revision },
+      head: head ? { id: head.id, revision: head.revision } : { id: seg.id, revision: seg.revision },
       changed: Boolean(data.changed),
-      interpolatedSliceCount: typeof data.interpolatedSliceCount === 'number' ? data.interpolatedSliceCount : 0,
-      addedVoxelCount: typeof data.addedVoxelCount === 'number' ? data.addedVoxelCount : 0,
+      interpolatedSliceCount: data.interpolatedSliceCount ?? 0,
+      addedVoxelCount: data.addedVoxelCount ?? 0,
     }
   }
 
@@ -2782,8 +2981,11 @@ export class MedicalSpatialCoreClient {
     readonly combineMode?: 'union' | 'replace' | undefined
     readonly maxRadiusMm: number
     readonly maxGrowthVoxels: number
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreRegionGrowResult> {
-    const data = await this.runOpAndWait('segmentation.regionGrow', {
+    const raw = await this.runOpAndWait('segmentation.regionGrow', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-rgrow-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${Date.now()}`,
       input: {
@@ -2806,15 +3008,19 @@ export class MedicalSpatialCoreClient {
         maxRadiusMm: options.maxRadiusMm,
         maxGrowthVoxels: options.maxGrowthVoxels,
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const head = extractArtifactRefFromUnknown(data.head)
-    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    const data = parseCorePayloadOrThrow(wireRegionGrowResultSchema, raw, '有界区域生长')
+    const head = data.head ?? null
+    const seg = data.segmentation ?? head ?? options.expectedHead
     return {
-      segmentation: seg,
-      head: head ?? seg,
+      segmentation: { id: seg.id, revision: seg.revision },
+      head: head ? { id: head.id, revision: head.revision } : { id: seg.id, revision: seg.revision },
       changed: Boolean(data.changed),
-      grownVoxelCount: typeof data.grownVoxelCount === 'number' ? data.grownVoxelCount : 0,
-      grownVolumeMl: typeof data.grownVolumeMl === 'number' ? data.grownVolumeMl : 0,
+      grownVoxelCount: data.grownVoxelCount ?? 0,
+      grownVolumeMl: data.grownVolumeMl ?? 0,
     }
   }
 
@@ -2824,8 +3030,11 @@ export class MedicalSpatialCoreClient {
     readonly segmentId: string
     readonly connectivity?: '6-face' | '18-edge' | '26-corner' | undefined
     readonly minVoxels?: number | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreComponentsResult> {
-    const data = await this.runOpAndWait('segmentation.components', {
+    const raw = await this.runOpAndWait('segmentation.components', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-comp-${options.segmentation.id}-${options.segmentation.revision}-${options.segmentId}-${options.connectivity ?? '6-face'}`,
       input: {
@@ -2834,30 +3043,23 @@ export class MedicalSpatialCoreClient {
         connectivity: options.connectivity ?? '6-face',
         minVoxels: options.minVoxels ?? 1,
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const rawComps = Array.isArray(data.components) ? data.components : []
-    const components: CoreConnectedComponentItem[] = []
-    for (const entry of rawComps) {
-      const rec = asRecord(entry)
-      if (!rec || typeof rec.componentId !== 'string') continue
-      const rawCentroid = Array.isArray(rec.centroidLPS) && rec.centroidLPS.length === 3
-        && rec.centroidLPS.every((n): n is number => typeof n === 'number')
-        ? [rec.centroidLPS[0]!, rec.centroidLPS[1]!, rec.centroidLPS[2]!] as const
-        : [0, 0, 0] as const
-      components.push({
-        componentId: rec.componentId,
-        rank: typeof rec.rank === 'number' ? rec.rank : components.length + 1,
-        voxelCount: typeof rec.voxelCount === 'number' ? rec.voxelCount : 0,
-        volumeMm3: typeof rec.volumeMm3 === 'number' ? rec.volumeMm3 : 0,
-        volumeMl: typeof rec.volumeMl === 'number' ? rec.volumeMl : 0,
-        centroidLPS: rawCentroid,
-      })
-    }
+    const data = parseCorePayloadOrThrow(wireComponentsResultSchema, raw, '连通域分析')
     return {
-      measurement: extractArtifactRefFromUnknown(data.measurement),
-      totalComponentCount: typeof data.totalComponentCount === 'number' ? data.totalComponentCount : components.length,
-      filteredComponentCount: typeof data.filteredComponentCount === 'number' ? data.filteredComponentCount : components.length,
-      components,
+      measurement: data.measurement ? { id: data.measurement.id, revision: data.measurement.revision } : null,
+      totalComponentCount: data.totalComponentCount ?? data.components.length,
+      filteredComponentCount: data.filteredComponentCount ?? data.components.length,
+      components: data.components.map(c => ({
+        componentId: c.componentId,
+        rank: c.rank,
+        voxelCount: c.voxelCount,
+        volumeMm3: c.volumeMm3,
+        volumeMl: c.volumeMl,
+        centroidLPS: [c.centroidLPS[0], c.centroidLPS[1], c.centroidLPS[2]] as const,
+      })),
     }
   }
 
@@ -2872,14 +3074,14 @@ export class MedicalSpatialCoreClient {
       input: { source, target },
       signal,
     })
-    const data = asRecord(env.data) ?? {}
+    const data = parseCorePayloadOrThrow(wireCompareGridsResultSchema, env.data, '空间网格比对')
     return {
-      relation: typeof data.relation === 'string' ? data.relation : 'unknown',
-      sameDimensions: Boolean(data.sameDimensions),
-      sameVoxelToWorld: Boolean(data.sameVoxelToWorld),
-      requiresResample: Boolean(data.requiresResample),
+      relation: data.relation,
+      sameDimensions: data.sameDimensions,
+      sameVoxelToWorld: data.sameVoxelToWorld,
+      requiresResample: data.requiresResample,
       requiresExplicitFrameTransform: Boolean(data.requiresExplicitFrameTransform),
-      explanation: typeof data.explanation === 'string' ? data.explanation : '',
+      explanation: data.explanation ?? '',
     }
   }
 
@@ -2892,9 +3094,11 @@ export class MedicalSpatialCoreClient {
     readonly maxIterations?: number | undefined
     readonly name?: string | undefined
     readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreRegisterVolumesResult> {
     const transformType = options.transformType ?? 'rigid'
-    const data = await this.runOpAndWait('spatial.register', {
+    const raw = await this.runOpAndWait('spatial.register', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-reg-${options.fixedVolume.id}-${options.movingVolume.id}-${transformType}-${Date.now()}`,
       input: {
@@ -2907,17 +3111,16 @@ export class MedicalSpatialCoreClient {
       },
       signal: options.signal,
       timeoutMs: 300_000,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const registration = extractArtifactRefFromUnknown(data.registration)
-    if (!registration) {
-      throw new MedicalSpatialCoreClientError('REGISTRATION_FAILED', '图像配准未返回配准变换工件。', 500)
-    }
+    const data = parseCorePayloadOrThrow(wireRegisterResultSchema, raw, '多模态图像配准')
     return {
-      registration,
-      transformType: data.transformType === 'affine' ? 'affine' : 'rigid',
-      finalMetricValue: typeof data.finalMetricValue === 'number' ? data.finalMetricValue : null,
-      iterations: typeof data.iterations === 'number' ? data.iterations : 0,
-      inverseRoundTripMaxErrorMm: typeof data.inverseRoundTripMaxErrorMm === 'number' ? data.inverseRoundTripMaxErrorMm : 0,
+      registration: { id: data.registration.id, revision: data.registration.revision },
+      transformType: data.transformType ?? transformType,
+      finalMetricValue: data.finalMetricValue ?? null,
+      iterations: data.iterations ?? 0,
+      inverseRoundTripMaxErrorMm: data.inverseRoundTripMaxErrorMm ?? 0,
     }
   }
 
@@ -2928,9 +3131,12 @@ export class MedicalSpatialCoreClient {
     readonly flirtMatrixText: string
     readonly transformType?: 'rigid' | 'affine' | undefined
     readonly name?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreImportFlirtResult> {
     const transformType = options.transformType ?? 'affine'
-    const data = await this.runOpAndWait('spatial.importFlirtRegistration', {
+    const raw = await this.runOpAndWait('spatial.importFlirtRegistration', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-flirt-${options.fixedVolume.id}-${options.movingVolume.id}-${Date.now()}`,
       input: {
@@ -2940,16 +3146,16 @@ export class MedicalSpatialCoreClient {
         transformType,
         ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const registration = extractArtifactRefFromUnknown(data.registration)
-    if (!registration) {
-      throw new MedicalSpatialCoreClientError('FLIRT_IMPORT_FAILED', 'FLIRT 矩阵导入未返回配准工件。', 500)
-    }
+    const data = parseCorePayloadOrThrow(wireFlirtResultSchema, raw, 'FLIRT 矩阵导入')
     return {
-      registration,
-      transformType: data.transformType === 'rigid' ? 'rigid' : 'affine',
-      determinantMovingToFixed: typeof data.determinantMovingToFixed === 'number' ? data.determinantMovingToFixed : null,
-      inverseRoundTripMaxErrorMm: typeof data.inverseRoundTripMaxErrorMm === 'number' ? data.inverseRoundTripMaxErrorMm : 0,
+      registration: { id: data.registration.id, revision: data.registration.revision },
+      transformType: data.transformType ?? transformType,
+      determinantMovingToFixed: data.determinantMovingToFixed ?? null,
+      inverseRoundTripMaxErrorMm: data.inverseRoundTripMaxErrorMm ?? 0,
     }
   }
 
@@ -2961,8 +3167,11 @@ export class MedicalSpatialCoreClient {
     readonly interpolation?: 'nearest' | 'linear' | 'bspline' | undefined
     readonly outsideValue?: number | undefined
     readonly name?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreResampleResult> {
-    const data = await this.runOpAndWait('spatial.resample', {
+    const raw = await this.runOpAndWait('spatial.resample', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-resample-${options.source.id}-${options.targetGridArtifact.id}-${Date.now()}`,
       input: {
@@ -2973,14 +3182,14 @@ export class MedicalSpatialCoreClient {
         ...(options.outsideValue !== undefined ? { outsideValue: options.outsideValue } : {}),
         ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const output = extractArtifactRefFromUnknown(data.output)
-    if (!output) {
-      throw new MedicalSpatialCoreClientError('RESAMPLE_FAILED', '空间重采样未返回派生工件。', 500)
-    }
+    const data = parseCorePayloadOrThrow(wireResampleResultSchema, raw, '空间网格重采样')
     return {
-      output,
-      outputKind: data.outputKind === 'segmentation' ? 'segmentation' : 'volume',
+      output: { id: data.output.id, revision: data.output.revision },
+      outputKind: data.outputKind ?? 'volume',
     }
   }
 
@@ -2990,9 +3199,12 @@ export class MedicalSpatialCoreClient {
     readonly meshB: ArtifactRef
     readonly approximationMode?: 'exact-continuous-triangle' | 'vertex-sampled-approx' | undefined
     readonly name?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreSurfaceDistanceResult> {
     const mode = options.approximationMode ?? 'exact-continuous-triangle'
-    const data = await this.runOpAndWait('spatial.distance', {
+    const raw = await this.runOpAndWait('spatial.distance', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-sdist-${options.meshA.id}-${options.meshA.revision}-${options.meshB.id}-${options.meshB.revision}-${mode}`,
       input: {
@@ -3002,19 +3214,39 @@ export class MedicalSpatialCoreClient {
         approximationMode: mode,
         ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const parsePt = (raw: unknown): readonly [number, number, number] => (
-      Array.isArray(raw) && raw.length === 3 && raw.every((n): n is number => typeof n === 'number')
-        ? [raw[0]!, raw[1]!, raw[2]!]
-        : [0, 0, 0]
-    )
+    const data = parseCorePayloadOrThrow(wireSurfaceDistanceResultSchema, raw, '三维表面最小距离')
     return {
-      measurement: extractArtifactRefFromUnknown(data.measurement),
-      distanceMm: typeof data.distanceMm === 'number' ? data.distanceMm : 0,
-      pointA: parsePt(data.pointA),
-      pointB: parsePt(data.pointB),
-      surfacesIntersect: typeof data.surfacesIntersect === 'boolean' ? data.surfacesIntersect : null,
-      approximationMode: data.approximationMode === 'vertex-sampled-approx' ? 'vertex-sampled-approx' : 'exact-continuous-triangle',
+      measurement: data.measurement ? { id: data.measurement.id, revision: data.measurement.revision } : null,
+      distanceMm: data.distanceMm,
+      pointA: [data.pointA[0], data.pointA[1], data.pointA[2]] as const,
+      pointB: [data.pointB[0], data.pointB[1], data.pointB[2]] as const,
+      surfacesIntersect: data.surfacesIntersect ?? null,
+      approximationMode: data.approximationMode ?? mode,
+    }
+  }
+
+  async inspectSurfaceDistance(
+    projectId: string,
+    measurement: ArtifactRef,
+    signal?: AbortSignal,
+  ): Promise<CoreSurfaceDistanceResult> {
+    const env = await this.execOp('spatial.inspectDistance', {
+      projectId,
+      input: { measurement },
+      signal,
+    })
+    const data = parseCorePayloadOrThrow(wireSurfaceDistanceResultSchema, env.data, '三维距离测量详情')
+    return {
+      measurement: data.measurement ? { id: data.measurement.id, revision: data.measurement.revision } : measurement,
+      distanceMm: data.distanceMm,
+      pointA: [data.pointA[0], data.pointA[1], data.pointA[2]] as const,
+      pointB: [data.pointB[0], data.pointB[1], data.pointB[2]] as const,
+      surfacesIntersect: data.surfacesIntersect ?? null,
+      approximationMode: data.approximationMode ?? 'exact-continuous-triangle',
     }
   }
 
@@ -3024,8 +3256,11 @@ export class MedicalSpatialCoreClient {
     readonly organSegmentId: string
     readonly vesselSegmentIds: readonly string[]
     readonly name?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
   }): Promise<CoreVascularTerritoryResult> {
-    const data = await this.runOpAndWait('vascular.territory', {
+    const raw = await this.runOpAndWait('vascular.territory', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-vterr-${options.segmentation.id}-${options.segmentation.revision}-${options.organSegmentId}-${Date.now()}`,
       input: {
@@ -3035,31 +3270,27 @@ export class MedicalSpatialCoreClient {
         computeCenterline: false,
         ...(options.name?.trim() ? { name: options.name.trim() } : {}),
       },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
     })
-    const territorySegmentation = extractArtifactRefFromUnknown(data.territorySegmentation)
-    if (!territorySegmentation) {
-      throw new MedicalSpatialCoreClientError('TERRITORY_FAILED', '血管流域分区未返回派生分割工件。', 500)
-    }
-    const rawTerrs = Array.isArray(data.territories) ? data.territories : []
-    const territories: CoreVascularTerritoryEntry[] = []
-    for (const entry of rawTerrs) {
-      const rec = asRecord(entry)
-      if (!rec || typeof rec.territorySegmentId !== 'string') continue
-      territories.push({
-        vesselSegmentId: typeof rec.vesselSegmentId === 'string' ? rec.vesselSegmentId : '',
-        vesselLabel: typeof rec.vesselLabel === 'string' ? rec.vesselLabel : '',
-        territorySegmentId: rec.territorySegmentId,
-        territoryLabel: typeof rec.territoryLabel === 'string' ? rec.territoryLabel : rec.territorySegmentId,
-        volumeMl: typeof rec.volumeMl === 'number' ? rec.volumeMl : 0,
-        fractionOfOrgan: typeof rec.fractionOfOrgan === 'number' ? rec.fractionOfOrgan : 0,
-      })
-    }
+    const data = parseCorePayloadOrThrow(wireVascularTerritoryResultSchema, raw, '血管流域分区')
     return {
-      territorySegmentation,
-      measurement: extractArtifactRefFromUnknown(data.measurement),
-      organVolumeMl: typeof data.organVolumeMl === 'number' ? data.organVolumeMl : 0,
+      territorySegmentation: {
+        id: data.territorySegmentation.id,
+        revision: data.territorySegmentation.revision,
+      },
+      measurement: data.measurement ? { id: data.measurement.id, revision: data.measurement.revision } : null,
+      organVolumeMl: data.organVolumeMl ?? 0,
       conserved: Boolean(data.conserved),
-      territories,
+      territories: data.territories.map(t => ({
+        vesselSegmentId: t.vesselSegmentId,
+        vesselLabel: t.vesselLabel,
+        territorySegmentId: t.territorySegmentId,
+        territoryLabel: t.territoryLabel,
+        volumeMl: t.volumeMl,
+        fractionOfOrgan: t.fractionOfOrgan,
+      })),
     }
   }
 }

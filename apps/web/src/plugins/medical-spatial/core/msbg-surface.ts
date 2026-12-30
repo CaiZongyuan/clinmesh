@@ -480,7 +480,7 @@ export class NativeSurface3DRenderer {
   }
 
   #pruneRemovedBuffers(gl: WebGL2RenderingContext, activeIds: ReadonlySet<string>): void {
-    for (const [id, entry] of [...this.#buffers.entries()]) {
+    for (const [id, entry] of this.#buffers.entries()) {
       if (!activeIds.has(id)) {
         this.#deleteGpu(gl, entry.gpu)
         this.#buffers.delete(id)

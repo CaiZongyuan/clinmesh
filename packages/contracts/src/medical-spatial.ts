@@ -20,7 +20,7 @@ const UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[^\s"'`)\]]+/
 const FILE_URI_RE = /\bfile:\/\/\/?[^\s"'`)\]]+/i
 const POSIX_LOCAL_PATH_RE = /(?:^|[\s"'`(=:[,])\/(?:Users|home|root|var|tmp|opt|etc|usr|Volumes|mnt|srv|media|private\/var)\/[^\s"'`)\]]+/
 const DOT_DATA_PATH_RE = /(?:^|[\s"'`(=:[,/\\])\.data[\\/][^\s"'`)\]]+/
-const SECRET_TOKEN_RE = /\b(?:Bearer\s+[A-Za-z0-9._-]{8,}|ms_(?:browser|cli|agent|service)_[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]{20,})\b/i
+const SECRET_TOKEN_RE = /\b(?:Bearer\s+[A-Za-z0-9._-]{8,}|ms_(?:browser|cli|agent|service|tok)_[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]{20,})\b/i
 
 export function containsLocalFilesystemPath(value: string): boolean {
   return (
@@ -215,13 +215,12 @@ export type MedicalSpatialCreateStudySessionRequest = z.infer<typeof medicalSpat
  * are intentionally excluded.
  */
 export const ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new Set([
-  // Workspace & project discovery / exchange
+  // Workspace & project discovery / exchange (superseded Base64 project.import excluded in favor of binary POST /v1/projects/import)
   'workspace.inspect',
   'project.list',
   'project.inspect',
   'project.create',
   'project.export',
-  'project.import',
   // Volume & segmentation import / read
   'study.import',
   'nifti.inspectHeader',
@@ -231,7 +230,6 @@ export const ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new 
   'segmentation.inspect',
   'segmentation.readMask',
   'segmentation.updateSegmentSemantics',
-  'segmentation.applyPatch',
   // Draft editing & history
   'draft.list',
   'draft.create',
@@ -241,7 +239,6 @@ export const ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new 
   'draft.submitReview',
   'annotation.applyStroke',
   'annotation.applyContour',
-  'annotation.createPoint',
   'checkpoint.compact',
   'history.diff',
   'history.restore',
@@ -252,15 +249,12 @@ export const ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new 
   'review.getApprovedHead',
   'review.approve',
   'review.reject',
-  'review.adoptToDraft',
-  'review.submitAsIs',
   'review.setPolicy',
   'comment.list',
   'comment.inspect',
   'comment.create',
   'comment.reply',
   'comment.resolve',
-  'comment.relocate',
   // 3D reconstruction, geometry, P1 spatial operators & registration
   'spatial.reconstruct',
   'spatial.inspectMesh',
@@ -268,7 +262,6 @@ export const ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new 
   'spatial.distance',
   'spatial.inspectDistance',
   'spatial.compareGrids',
-  'spatial.transformPoint',
   'spatial.resample',
   'spatial.register',
   'spatial.importFlirtRegistration',
@@ -294,7 +287,6 @@ export const ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new 
   'run.inspect',
   'run.listEvents',
   'run.replay',
-  'run.archive',
   'scene.list',
   'scene.inspect',
   'scene.save',
@@ -316,11 +308,9 @@ const READ_ONLY_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new Set([
   'review.getApprovedHead',
   'comment.list',
   'comment.inspect',
-  'comment.relocate',
   'spatial.inspectMesh',
   'spatial.inspectDistance',
   'spatial.compareGrids',
-  'spatial.transformPoint',
   'ai.listModels',
   'export.inspect',
   'run.list',

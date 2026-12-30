@@ -64,6 +64,7 @@ describe('medical-spatial contracts', () => {
 
     expect(containsMedicalSpatialSecret('Authorization: Bearer secret_token_123456')).toBe(true)
     expect(containsMedicalSpatialSecret('Token ms_browser_abc123def456 rejected')).toBe(true)
+    expect(containsMedicalSpatialSecret('Token ms_tok_abc123def456 rejected')).toBe(true)
     expect(containsMedicalSpatialSecret('Study unavailable')).toBe(false)
 
     expect(sanitizeMedicalSpatialPublicMessage(new Error('ENOENT C:\\secret\\file.dcm'), 'Safe fallback')).toBe('Safe fallback')
@@ -127,6 +128,7 @@ describe('medical-spatial contracts', () => {
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/spatial.register')).toBe(true)
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/export.volumeNifti')).toBe(true)
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/workspace.restore')).toBe(false)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/project.import')).toBe(false)
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/workspace.backup')).toBe(false)
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/workspace.inspectBackup')).toBe(false)
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/exec.run')).toBe(false)

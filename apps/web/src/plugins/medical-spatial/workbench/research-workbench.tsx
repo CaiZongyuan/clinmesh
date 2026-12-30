@@ -43,6 +43,7 @@ import {
   type CoreArtifactSummary,
   type CoreComponentsResult,
   type CoreDraftSummary,
+  type CoreJobSnapshot,
   type CoreProjectSummary,
   type CoreResearchRunItem,
   type CoreReviewRequestItem,
@@ -78,6 +79,7 @@ import {
 } from '../core/msbg-surface.ts'
 import { SequentialMutationQueue } from '../core/stroke-queue.ts'
 import { NativeVolumeStore, type SegmentIntensityStats } from '../core/volume-store.ts'
+import { getMedicalSpatialStatus } from '../medical-spatial-api.ts'
 import { AiSegmentationDialog } from './ai-segmentation-dialog.tsx'
 import { CommentsReviewPanel } from './comments-review-panel.tsx'
 import { GeometryPanel, type SurfaceQueueEntry } from './geometry-panel.tsx'
@@ -151,8 +153,13 @@ export function ResearchWorkbench({
   const activeDraftRef = useRef<CoreDraftSummary | null>(null)
   const reconstructGenRef = useRef(0)
   const reconstructAbortRef = useRef<AbortController | null>(null)
+  const p1AbortRef = useRef<AbortController | null>(null)
+  const p1JobIdRef = useRef<string | null>(null)
   draftHeadRef.current = activeDraft?.head ?? activeSegmentationRef
   activeDraftRef.current = activeDraft
+
+  const [p1ProgressPct, setP1ProgressPct] = useState<number | null>(null)
+  const [p1StageText, setP1StageText] = useState<string | null>(null)
 
   // M4 3D surface reconstruction & quantitative geometry state
   const [surfaceQueue, setSurfaceQueue] = useState<Record<string, SurfaceQueueEntry>>({})
@@ -395,6 +402,11 @@ export function ResearchWorkbench({
     reconstructGenRef.current += 1
     reconstructAbortRef.current?.abort()
     reconstructAbortRef.current = null
+    p1AbortRef.current?.abort()
+    p1AbortRef.current = null
+    p1JobIdRef.current = null
+    setP1ProgressPct(null)
+    setP1StageText(null)
     activeDraftRef.current = null
     draftHeadRef.current = null
     setActiveSegmentationRef(null)
@@ -429,6 +441,7 @@ export function ResearchWorkbench({
   useEffect(() => () => {
     reconstructGenRef.current += 1
     reconstructAbortRef.current?.abort()
+    p1AbortRef.current?.abort()
   }, [])
 
   const handleOpenVolume = useCallback((projectId: string, artifact: CoreArtifactSummary) => {
@@ -1009,116 +1022,164 @@ export function ResearchWorkbench({
     volumeStore?.grid && currentCrosshairVoxel ? voxelToWorldLPS(volumeStore.grid, currentCrosshairVoxel) : null
   ), [currentCrosshairVoxel, volumeHasGrid, volumeStore])
 
-  const handleRunMorphology = useCallback((
-    operation: 'dilate' | 'erode' | 'open' | 'close' | 'fillHoles',
-    radiusMm: number,
-  ) => {
+  const handleCancelP1Op = useCallback(() => {
+    p1AbortRef.current?.abort()
+    p1AbortRef.current = null
+    if (p1JobIdRef.current) {
+      void client.cancelJob(p1JobIdRef.current).catch(() => undefined)
+      p1JobIdRef.current = null
+    }
+    setP1ProgressPct(null)
+    setP1StageText(null)
+    setSegBusyAction(null)
+  }, [client])
+
+  const runDraftP1Operator = useCallback((options: {
+    readonly busyKey: string
+    readonly initialStage: string
+    readonly execute: (ctx: {
+      readonly projectId: string
+      readonly draftId: string
+      readonly expectedHead: ArtifactRef
+      readonly segmentId: string
+      readonly signal: AbortSignal
+      readonly onJobId: (jobId: string) => void
+      readonly onJobProgress: (snap: CoreJobSnapshot) => void
+    }) => Promise<{ readonly nextHead: ArtifactRef; readonly summary: string }>
+  }) => {
     if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId) return
     const queue = mutationQueueRef.current
     if (!queue) return
     const projectId = openStudy.projectId
     const segId = activeSegmentId
     void queue.enqueue(async () => {
-      setSegBusyAction('morphology')
+      const controller = new AbortController()
+      p1AbortRef.current?.abort()
+      p1AbortRef.current = controller
+      p1JobIdRef.current = null
+      setSegBusyAction(options.busyKey)
       setSegErrorMessage(null)
+      setP1ProgressPct(10)
+      setP1StageText(options.initialStage)
       try {
         const baseRef = draftHeadRef.current ?? activeSegmentationRef
         const draft = await ensureOpenDraft(projectId, baseRef)
         const expectedHead = draftHeadRef.current ?? draft.head
-        const res = await client.runSegmentationMorphology({
+        const { nextHead, summary } = await options.execute({
           projectId,
           draftId: draft.draftId,
           expectedHead,
           segmentId: segId,
-          operation,
-          radiusMm,
+          signal: controller.signal,
+          onJobId: (jobId) => { p1JobIdRef.current = jobId },
+          onJobProgress: (snap) => {
+            if (controller.signal.aborted) return
+            if (typeof snap.progress === 'number') setP1ProgressPct(Math.min(95, Math.round(snap.progress * 100)))
+            if (snap.stage) setP1StageText(snap.stage)
+          },
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
-        setActionBanner({
-          kind: 'info',
-          message: zh ? `形态学处理（${operation}）完成，当前体素 ${res.voxelCountAfter.toLocaleString()}。` : `Morphology (${operation}) complete.`,
-        })
+        if (controller.signal.aborted) return
+        setVolumeReport(null)
+        await syncAfterDraftMutation(projectId, draft.draftId, nextHead, { prevHead: expectedHead })
+        setActionBanner({ kind: 'info', message: summary })
       } catch (error) {
-        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+        if (!controller.signal.aborted) {
+          setSegErrorMessage(error instanceof Error ? error.message : String(error))
+        }
       } finally {
+        if (p1AbortRef.current === controller) {
+          p1AbortRef.current = null
+          p1JobIdRef.current = null
+        }
+        setP1ProgressPct(null)
+        setP1StageText(null)
         setSegBusyAction(null)
       }
     })
-  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+  }, [activeSegmentId, activeSegmentationRef, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation])
+
+  const handleRunMorphology = useCallback((
+    operation: 'dilate' | 'erode' | 'open' | 'close' | 'fillHoles',
+    radiusMm: number,
+  ) => {
+    runDraftP1Operator({
+      busyKey: 'morphology',
+      initialStage: zh ? `正在执行形态学运算（${operation}）…` : `Running morphology (${operation})…`,
+      execute: async (ctx) => {
+        const res = await client.runSegmentationMorphology({
+          projectId: ctx.projectId,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
+          operation,
+          radiusMm,
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
+        })
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
+            ? `形态学处理（${operation}）完成，当前体素 ${res.voxelCountAfter.toLocaleString()}。`
+            : `Morphology (${operation}) complete.`,
+        }
+      },
+    })
+  }, [client, runDraftP1Operator, zh])
 
   const handleRunFilterIslands = useCallback((
     mode: 'keep-largest' | 'keep-top-k' | 'min-volume-mm3',
     value: number,
   ) => {
-    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId) return
-    const queue = mutationQueueRef.current
-    if (!queue) return
-    const projectId = openStudy.projectId
-    const segId = activeSegmentId
-    void queue.enqueue(async () => {
-      setSegBusyAction('filter-islands')
-      setSegErrorMessage(null)
-      try {
-        const baseRef = draftHeadRef.current ?? activeSegmentationRef
-        const draft = await ensureOpenDraft(projectId, baseRef)
-        const expectedHead = draftHeadRef.current ?? draft.head
+    runDraftP1Operator({
+      busyKey: 'filter-islands',
+      initialStage: zh ? '正在执行连通岛屿过滤…' : 'Filtering islands…',
+      execute: async (ctx) => {
         const res = await client.runSegmentationFilterIslands({
-          projectId,
-          draftId: draft.draftId,
-          expectedHead,
-          segmentId: segId,
+          projectId: ctx.projectId,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
           mode,
           ...(mode === 'keep-top-k' ? { topK: value } : {}),
           ...(mode === 'min-volume-mm3' ? { minVolumeMm3: value } : {}),
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
-        setActionBanner({
-          kind: 'info',
-          message: zh
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
             ? `岛屿过滤完成：保留 ${res.keptComponentCount} 个连通块，清除 ${res.removedComponentCount} 个噪点。`
             : `Filtered islands: kept ${res.keptComponentCount}, removed ${res.removedComponentCount}.`,
-        })
-      } catch (error) {
-        setSegErrorMessage(error instanceof Error ? error.message : String(error))
-      } finally {
-        setSegBusyAction(null)
-      }
+        }
+      },
     })
-  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+  }, [client, runDraftP1Operator, zh])
 
   const handleRunInterpolate = useCallback(() => {
-    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId) return
-    const queue = mutationQueueRef.current
-    if (!queue) return
-    const projectId = openStudy.projectId
-    const segId = activeSegmentId
-    void queue.enqueue(async () => {
-      setSegBusyAction('interpolate')
-      setSegErrorMessage(null)
-      try {
-        const baseRef = draftHeadRef.current ?? activeSegmentationRef
-        const draft = await ensureOpenDraft(projectId, baseRef)
-        const expectedHead = draftHeadRef.current ?? draft.head
+    runDraftP1Operator({
+      busyKey: 'interpolate',
+      initialStage: zh ? '正在执行层间形态插值…' : 'Interpolating slices…',
+      execute: async (ctx) => {
         const res = await client.runSegmentationInterpolate({
-          projectId,
-          draftId: draft.draftId,
-          expectedHead,
-          segmentId: segId,
+          projectId: ctx.projectId,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
-        setActionBanner({
-          kind: 'info',
-          message: zh
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
             ? `层间插值完成：补全 ${res.interpolatedSliceCount} 层（新增 ${res.addedVoxelCount.toLocaleString()} 体素）。`
             : `Interpolated ${res.interpolatedSliceCount} slices.`,
-        })
-      } catch (error) {
-        setSegErrorMessage(error instanceof Error ? error.message : String(error))
-      } finally {
-        setSegBusyAction(null)
-      }
+        }
+      },
     })
-  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+  }, [client, runDraftP1Operator, zh])
 
   const handleRunRegionGrow = useCallback((params: {
     readonly lower: number
@@ -1126,26 +1187,19 @@ export function ResearchWorkbench({
     readonly maxRadiusMm: number
     readonly maxGrowthVoxels: number
   }) => {
-    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId || !currentCrosshairLps) return
-    const queue = mutationQueueRef.current
-    if (!queue) return
-    const projectId = openStudy.projectId
+    if (!openStudy || !currentCrosshairLps) return
     const volume = openStudy.volumeRef
-    const segId = activeSegmentId
     const seed = currentCrosshairLps
-    void queue.enqueue(async () => {
-      setSegBusyAction('region-grow')
-      setSegErrorMessage(null)
-      try {
-        const baseRef = draftHeadRef.current ?? activeSegmentationRef
-        const draft = await ensureOpenDraft(projectId, baseRef)
-        const expectedHead = draftHeadRef.current ?? draft.head
+    runDraftP1Operator({
+      busyKey: 'region-grow',
+      initialStage: zh ? '正在执行有界 3D 区域生长…' : 'Running bounded region grow…',
+      execute: async (ctx) => {
         const res = await client.runSegmentationRegionGrow({
-          projectId,
+          projectId: ctx.projectId,
           volume,
-          draftId: draft.draftId,
-          expectedHead,
-          segmentId: segId,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
           seedsLPS: [seed],
           method: 'connected-threshold',
           lowerIntensity: params.lower,
@@ -1153,61 +1207,105 @@ export function ResearchWorkbench({
           combineMode: 'union',
           maxRadiusMm: params.maxRadiusMm,
           maxGrowthVoxels: params.maxGrowthVoxels,
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
-        setActionBanner({
-          kind: 'info',
-          message: zh
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
             ? `区域生长完成：新增 ${res.grownVoxelCount.toLocaleString()} 体素（${res.grownVolumeMl.toFixed(2)} mL）。`
             : `Region grow complete (${res.grownVolumeMl.toFixed(2)} mL).`,
-        })
-      } catch (error) {
-        setSegErrorMessage(error instanceof Error ? error.message : String(error))
-      } finally {
-        setSegBusyAction(null)
-      }
+        }
+      },
     })
-  }, [activeSegmentId, activeSegmentationRef, client, currentCrosshairLps, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+  }, [client, currentCrosshairLps, openStudy, runDraftP1Operator, zh])
 
   const handleRunComponents = useCallback(async () => {
     if (!openStudy || !activeSegmentationRef || !activeSegmentId) return
+    const controller = new AbortController()
+    p1AbortRef.current?.abort()
+    p1AbortRef.current = controller
+    p1JobIdRef.current = null
     setSegBusyAction('components')
     setSegErrorMessage(null)
+    setP1ProgressPct(20)
+    setP1StageText(zh ? '正在统计三维连通分量…' : 'Analyzing connected components…')
     try {
       const segRef = draftHeadRef.current ?? activeSegmentationRef
       const report = await client.computeSegmentationComponents({
         projectId: openStudy.projectId,
         segmentation: segRef,
         segmentId: activeSegmentId,
+        signal: controller.signal,
+        onJobId: (jobId) => { p1JobIdRef.current = jobId },
+        onJobProgress: (snap) => {
+          if (typeof snap.progress === 'number') setP1ProgressPct(Math.min(95, Math.round(snap.progress * 100)))
+        },
       })
-      setComponentsReport(report)
+      if (!controller.signal.aborted) {
+        setComponentsReport(report)
+      }
     } catch (error) {
-      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      if (!controller.signal.aborted) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      }
     } finally {
+      if (p1AbortRef.current === controller) {
+        p1AbortRef.current = null
+        p1JobIdRef.current = null
+      }
+      setP1ProgressPct(null)
+      setP1StageText(null)
       setSegBusyAction(null)
     }
-  }, [activeSegmentId, activeSegmentationRef, client, openStudy])
+  }, [activeSegmentId, activeSegmentationRef, client, openStudy, zh])
 
   const handleComputeSurfaceDistance = useCallback(async (segIdA: string, segIdB: string) => {
-    if (!openStudy) return
+    if (readOnly || !openStudy) return
     const meshA = surfaceQueue[segIdA]?.result?.mesh
     const meshB = surfaceQueue[segIdB]?.result?.mesh
     if (!meshA || !meshB) return
     setSurfaceDistanceBusy(true)
     setGeomErrorMessage(null)
     try {
-      const report = await client.computeSurfaceDistance({
+      const computed = await client.computeSurfaceDistance({
         projectId: openStudy.projectId,
         meshA,
         meshB,
       })
-      setSurfaceDistanceReport(report)
+      const inspected = computed.measurement
+        ? await client.inspectSurfaceDistance(openStudy.projectId, computed.measurement).catch(() => computed)
+        : computed
+      setSurfaceDistanceReport(inspected)
+      if (volumeStore?.grid) {
+        const mid: Vec3 = [
+          (inspected.pointA[0] + inspected.pointB[0]) / 2,
+          (inspected.pointA[1] + inspected.pointB[1]) / 2,
+          (inspected.pointA[2] + inspected.pointB[2]) / 2,
+        ]
+        const midVox = clampVoxel(volumeStore.grid, worldLPSToVoxel(volumeStore.grid, mid))
+        setCrosshairOverride(midVox)
+        const axDesc = describePlaneGeometry(volumeStore.grid, 'axial')
+        setMeasurements(prev => [
+          ...prev.filter(m => !m.id.startsWith('sdist-')),
+          {
+            id: `sdist-${Date.now()}`,
+            label: `${surfaceQueue[segIdA]?.result?.label ?? segIdA}↔${surfaceQueue[segIdB]?.result?.label ?? segIdB}`,
+            pointALps: inspected.pointA,
+            pointBLps: inspected.pointB,
+            distanceMm: inspected.distanceMm,
+            plane: 'axial',
+            sliceIndex: midVox[axDesc.sliceAxis],
+          },
+        ])
+      }
     } catch (error) {
       setGeomErrorMessage(error instanceof Error ? error.message : String(error))
     } finally {
       setSurfaceDistanceBusy(false)
     }
-  }, [client, openStudy, surfaceQueue])
+  }, [client, openStudy, readOnly, surfaceQueue, volumeStore])
 
   const handleComputeVascularTerritory = useCallback(async (organSegmentId: string, vesselSegmentIds: readonly string[]) => {
     if (readOnly || !openStudy || !activeSegmentationRef) return
@@ -1340,9 +1438,27 @@ export function ResearchWorkbench({
     }
   }, [activeSegmentationRef, client, openStudy, spatialSession.exportAllowed, zh])
 
+  const assertLiveExportAllowed = useCallback(async (): Promise<boolean> => {
+    if (!spatialSession.exportAllowed || readOnly) {
+      setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return false
+    }
+    try {
+      const liveStatus = await getMedicalSpatialStatus()
+      if (!liveStatus.exportAllowed) {
+        setGeomErrorMessage(zh ? '当前部署策略已关闭本机文件导出权限，已拦截下载。' : 'Local file export has been disabled by deployment policy.')
+        return false
+      }
+      return true
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : (zh ? '无法核验本机导出策略，已拒绝导出。' : 'Unable to verify export policy.'))
+      return false
+    }
+  }, [readOnly, spatialSession.exportAllowed, zh])
+
   const handleExportVtp = useCallback(async (entry: SurfaceQueueEntry) => {
     if (!openStudy || !entry.result) return
-    if (!spatialSession.exportAllowed) {
+    if (!spatialSession.exportAllowed || readOnly) {
       setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
       return
     }
@@ -1357,7 +1473,12 @@ export function ResearchWorkbench({
         triggerBrowserDownload(exported.blob, exported.fileName)
         return
       } catch (formalErr) {
+        // Never bypass server 403 policy or read-only rejection via unguarded readAsset fallback
+        if (formalErr instanceof MedicalSpatialCoreClientError && formalErr.status === 403) {
+          throw formalErr
+        }
         if (!entry.result.vtpAssetId) throw formalErr
+        if (!(await assertLiveExportAllowed())) return
       }
       const asset = await client.readAsset(entry.result.vtpAssetId, { projectId: openStudy.projectId })
       triggerBrowserDownload(
@@ -1367,13 +1488,10 @@ export function ResearchWorkbench({
     } catch (error) {
       setGeomErrorMessage(error instanceof Error ? error.message : String(error))
     }
-  }, [client, openStudy, spatialSession.exportAllowed, zh])
+  }, [assertLiveExportAllowed, client, openStudy, readOnly, spatialSession.exportAllowed, zh])
 
-  const handleExportStl = useCallback((entry: SurfaceQueueEntry) => {
-    if (!spatialSession.exportAllowed) {
-      setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
-      return
-    }
+  const handleExportStl = useCallback(async (entry: SurfaceQueueEntry) => {
+    if (!(await assertLiveExportAllowed())) return
     const surface = parsedSurfaces[entry.segmentId]
     if (!surface || surface.triangleCount === 0) {
       setGeomErrorMessage(zh ? '当前三维表面尚未加载或为空，无法导出 STL。' : 'Surface mesh is not loaded or empty.')
@@ -1382,13 +1500,10 @@ export function ResearchWorkbench({
     const label = entry.result?.label || entry.segmentId
     const stlBytes = serializeMsbgToBinaryStl(surface, `ClinMesh ${label} LPS mm`)
     triggerBrowserDownload(new Blob([new Uint8Array(stlBytes)], { type: 'model/stl' }), `${label}.stl`)
-  }, [parsedSurfaces, spatialSession.exportAllowed, zh])
+  }, [assertLiveExportAllowed, parsedSurfaces, zh])
 
-  const handleExportObj = useCallback((entry: SurfaceQueueEntry) => {
-    if (!spatialSession.exportAllowed) {
-      setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
-      return
-    }
+  const handleExportObj = useCallback(async (entry: SurfaceQueueEntry) => {
+    if (!(await assertLiveExportAllowed())) return
     const surface = parsedSurfaces[entry.segmentId]
     if (!surface || surface.triangleCount === 0) {
       setGeomErrorMessage(zh ? '当前三维表面尚未加载或为空，无法导出 OBJ。' : 'Surface mesh is not loaded or empty.')
@@ -1397,7 +1512,7 @@ export function ResearchWorkbench({
     const label = entry.result?.label || entry.segmentId
     const objText = serializeMsbgToObj(surface, label)
     triggerBrowserDownload(new Blob([objText], { type: 'text/plain;charset=utf-8' }), `${label}.obj`)
-  }, [parsedSurfaces, spatialSession.exportAllowed, zh])
+  }, [assertLiveExportAllowed, parsedSurfaces, zh])
 
   const handleJumpToMeasurement = useCallback((record: DistanceMeasurementRecord) => {
     if (!volumeStore?.grid) return
@@ -1491,6 +1606,7 @@ export function ResearchWorkbench({
           || t.startsWith('artifact.')
           || t.startsWith('draft.')
           || t.startsWith('scene.')
+          || t === 'job.succeeded'
         const collabChanged = t.startsWith('comment.')
           || t.startsWith('review.')
           || t.startsWith('run.')
@@ -2152,6 +2268,30 @@ export function ResearchWorkbench({
                 </div>
               </div>
             ) : null}
+            {activeRegistrations.length > 0 ? (
+              <div>
+                <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+                  {zh ? `配准变换 (${activeRegistrations.length})` : `Registrations (${activeRegistrations.length})`}
+                </div>
+                <div className="flex flex-col gap-1">
+                  {activeRegistrations.map(reg => (
+                    <Button
+                      className="h-auto justify-start gap-1.5 px-2 py-1 text-left text-xs"
+                      data-testid={`ms-registration-item-${reg.id}`}
+                      key={`${reg.id}@${reg.latestRevision}`}
+                      onClick={() => { if (!readOnly) setRegistrationDialogOpen(true) }}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <GitCompareArrowsIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
+                      <span className="min-w-0 flex-1 truncate">{reg.name ?? reg.id}</span>
+                      <span className="font-mono text-[10px] text-muted-foreground">v{reg.latestRevision}</span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -2348,10 +2488,13 @@ export function ResearchWorkbench({
                         onRunInterpolate={handleRunInterpolate}
                         onRunMorphology={handleRunMorphology}
                         onRunRegionGrow={handleRunRegionGrow}
+                        onCancelP1Op={handleCancelP1Op}
                         onSelectSegment={setActiveSegmentId}
                         onToggleSegmentVisible={segId => setSegmentVisibility(prev => ({ ...prev, [segId]: !(prev[segId] ?? true) }))}
                         onUndo={handleUndo}
                         overlays={segments}
+                        p1ProgressPct={p1ProgressPct}
+                        p1StageText={p1StageText}
                         pendingEdits={pendingEdits}
                         readOnly={readOnly}
                         segments={segmentSummaries}
@@ -2370,9 +2513,10 @@ export function ResearchWorkbench({
                         onComputeVascularTerritory={(org, vessels) => void handleComputeVascularTerritory(org, vessels)}
                         onComputeVolume={() => void handleComputeVolume()}
                         onDeleteMeasurement={id => setMeasurements(prev => prev.filter(m => m.id !== id))}
-                        onExportObj={handleExportObj}
-                        onExportStl={handleExportStl}
+                        onExportObj={entry => void handleExportObj(entry)}
+                        onExportStl={entry => void handleExportStl(entry)}
                         onExportVtp={entry => void handleExportVtp(entry)}
+                        onJumpToLps={handleJumpToLps}
                         onJumpToMeasurement={handleJumpToMeasurement}
                         onReconstructAll={handleReconstructAll}
                         onReconstructSegment={(segId, iter) => void handleReconstructSegment(segId, iter)}
@@ -2730,15 +2874,22 @@ export function ResearchWorkbench({
           locale={locale}
           onImported={({ volumeRef, segmentationRef }) => {
             void refreshWorkspace(activeProject.projectId)
-            if (segmentationRef) {
-              setActiveSegmentationRef(segmentationRef)
-            }
             if (volumeRef) {
+              const isDifferentVolume = !openStudy
+                || openStudy.projectId !== activeProject.projectId
+                || openStudy.volumeRef.id !== volumeRef.id
+                || openStudy.volumeRef.revision !== volumeRef.revision
+              if (isDifferentVolume) {
+                resetStudyTransientState()
+              }
               setOpenStudy({
                 projectId: activeProject.projectId,
                 volumeRef,
                 title: volumeRef.id,
               })
+            }
+            if (segmentationRef) {
+              setActiveSegmentationRef(segmentationRef)
             }
             setActionBanner({
               kind: 'info',

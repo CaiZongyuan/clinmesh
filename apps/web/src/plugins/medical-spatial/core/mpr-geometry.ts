@@ -431,6 +431,47 @@ export function voxelToPlanePixel(
   return [u, v]
 }
 
+/**
+ * Extracts a 2D plane slice (`width * height`) from a packed `[nx, ny, nz]`
+ * `Uint8Array` volume following the axis mapping and flip flags in `desc`.
+ */
+export function extractAxisMappedPlaneUint8(
+  volume3D: Uint8Array,
+  grid: RegularGrid,
+  desc: PlaneGeometryDescriptor,
+  sliceIndex: number,
+): Uint8Array | null {
+  const [nx, ny, nz] = grid.dimensionsXYZ
+  const slicePixels = nx * ny
+  if (volume3D.length < slicePixels * nz || sliceIndex < 0 || sliceIndex >= desc.sliceCount) {
+    return null
+  }
+  if (desc.sliceAxis === 2 && desc.uAxis === 0 && desc.vAxis === 1 && !desc.flipU && !desc.flipV) {
+    const start = sliceIndex * slicePixels
+    return volume3D.subarray(start, start + slicePixels)
+  }
+  const imgW = desc.width
+  const imgH = desc.height
+  const out = new Uint8Array(imgW * imgH)
+  const dims = [nx, ny, nz] as const
+  const strides = [1, nx, slicePixels] as const
+  const sliceOffset = sliceIndex * strides[desc.sliceAxis]
+  const uDim = dims[desc.uAxis]
+  const vDim = dims[desc.vAxis]
+  const uStride = strides[desc.uAxis]
+  const vStride = strides[desc.vAxis]
+  for (let v = 0; v < imgH; v += 1) {
+    const vc = desc.flipV ? vDim - 1 - v : v
+    const rowBase = sliceOffset + vc * vStride
+    const dstRow = v * imgW
+    for (let u = 0; u < imgW; u += 1) {
+      const uc = desc.flipU ? uDim - 1 - u : u
+      out[dstRow + u] = volume3D[rowBase + uc * uStride]!
+    }
+  }
+  return out
+}
+
 export function planePixelToWorldLPS(
   grid: RegularGrid,
   plane: MprPlane,

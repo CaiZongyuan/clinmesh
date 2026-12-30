@@ -48,6 +48,7 @@ import { ResearchHistoryPanel } from './workbench/research-history-panel.tsx'
 import {
   MedicalSpatialEngineSettings,
   MedicalSpatialViewerPreferencesSettings,
+  isValidPublicAiModelEndpoint,
 } from './settings/medical-spatial-settings.tsx'
 import {
   getMedicalSpatialViewerPreferences,
@@ -1763,7 +1764,7 @@ describe('Medical Spatial native web plugin (M1)', () => {
         onToggleSurfaceVisible={vi.fn()}
         readOnly={false}
         segmentStats={{
-          liver: { voxelCount: 100, meanHu: 55, stdHu: 8, boundingDiagonalMm: 24.5, maxDiameterMm: 24.5 },
+          liver: { voxelCount: 100, meanHu: 55, stdHu: 8, boundingDiagonalMm: 24.5 },
         }}
         segments={[{ segmentId: 'liver', segmentNumber: 1, label: 'Liver', voxelCount: 100, volumeMm3: 100, volumeMl: 0.1 }]}
         surfaceQueue={{}}
@@ -2762,5 +2763,188 @@ describe('Medical Spatial native web plugin (M1)', () => {
     await waitFor(() => expect(screen.getByTestId('ms-grid-compare-result').textContent).toContain('different-grid'))
     fireEvent.click(screen.getByTestId('ms-run-register-btn'))
     await waitFor(() => expect(onRegDone).toHaveBeenCalled())
+  })
+
+  it('validates public AI model endpoints, preserves 0 HU threshold, locates surface-distance points, and hides write ops in readOnly mode (#1165/#1168)', async () => {
+    // 1. Public AI modelEndpoint validation rejects loopback, private IP, creds, empty & local paths
+    expect(isValidPublicAiModelEndpoint('')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('http://127.0.0.1:8088/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('http://localhost:8088/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('http://192.168.1.20:8088/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('https://user:secret@ai.example.org/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('C:\\models\\infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('https://ai-inference.example.org/v1/infer')).toBe(true)
+
+    // 2. Region grow preserves 0 HU lower threshold (never coerced to -200) and P1 section hidden in readOnly
+    const onGrow = vi.fn()
+    const writableSeg = render(
+      <SegmentationPanel
+        activeDraft={null}
+        activeSegmentId="tumor"
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        busyAction={null}
+        canCreateBlank
+        crosshairLps={[1, 2, 3]}
+        editCount={0}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={vi.fn()}
+        onCreateBlankSegmentation={vi.fn()}
+        onOpenDraft={vi.fn()}
+        onRedo={vi.fn()}
+        onRenameSegment={vi.fn()}
+        onRunRegionGrow={onGrow}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={vi.fn()}
+        overlays={[]}
+        pendingEdits={0}
+        readOnly={false}
+        segments={[{ segmentId: 'tumor', segmentNumber: 1, label: 'Tumor', voxelCount: 50, volumeMm3: 50, volumeMl: 0.05 }]}
+      />,
+    )
+    fireEvent.change(screen.getByLabelText('灰度下限'), { target: { value: '0' } })
+    fireEvent.change(screen.getByLabelText('灰度上限'), { target: { value: '120' } })
+    fireEvent.click(screen.getByTestId('ms-region-grow-run-btn'))
+    expect(onGrow).toHaveBeenCalledWith(expect.objectContaining({ lower: 0, upper: 120 }))
+    writableSeg.unmount()
+
+    const readOnlySeg = render(
+      <SegmentationPanel
+        activeDraft={null}
+        activeSegmentId="tumor"
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        busyAction={null}
+        canCreateBlank
+        crosshairLps={[1, 2, 3]}
+        editCount={0}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={vi.fn()}
+        onCreateBlankSegmentation={vi.fn()}
+        onOpenDraft={vi.fn()}
+        onRedo={vi.fn()}
+        onRenameSegment={vi.fn()}
+        onRunMorphology={vi.fn()}
+        onRunRegionGrow={vi.fn()}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={vi.fn()}
+        overlays={[]}
+        pendingEdits={0}
+        readOnly
+        segments={[{ segmentId: 'tumor', segmentNumber: 1, label: 'Tumor', voxelCount: 50, volumeMm3: 50, volumeMl: 0.05 }]}
+      />,
+    )
+    expect(screen.queryByTestId('ms-p1-seg-ops-section')).toBeNull()
+    readOnlySeg.unmount()
+
+    // 3. GeometryPanel locates pointA/pointB on surface distance and hides write sections in readOnly
+    const onJumpToLps = vi.fn()
+    const readyEntry = (id: string) => ({
+      segmentId: id,
+      status: 'ready' as const,
+      progressPct: 100,
+      visible: true,
+      result: {
+        mesh: { id: `mesh-${id}`, revision: 1 },
+        segmentId: id,
+        label: id,
+        isEmpty: false,
+        cacheHit: false,
+        vertexCount: 10,
+        triangleCount: 12,
+        surfaceAreaMm2: 100,
+        meshEnclosedVolumeMm3: 100,
+        sourceMaskVolumeMm3: 100,
+        sourceMaskVolumeMl: 0.1,
+        boundsLPS: [0, 10, 0, 10, 0, 10] as const,
+        binaryGeometryAssetId: `bin-${id}`,
+        vtpAssetId: `vtp-${id}`,
+      },
+    })
+    const geomWritable = render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        errorMessage={null}
+        exportAllowed
+        locale="zh-CN"
+        measurements={[]}
+        onComputeSurfaceDistance={vi.fn()}
+        onComputeVascularTerritory={vi.fn()}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToLps={onJumpToLps}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly={false}
+        segments={[
+          { segmentId: 'a', segmentNumber: 1, label: 'A', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'b', segmentNumber: 2, label: 'B', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'c', segmentNumber: 3, label: 'C', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+        ]}
+        surfaceDistanceReport={{
+          measurement: { id: 'm1', revision: 1 },
+          distanceMm: 5.5,
+          pointA: [1, 2, 3],
+          pointB: [4, 5, 6],
+          surfacesIntersect: false,
+          approximationMode: 'exact-continuous-triangle',
+        }}
+        surfaceQueue={{ a: readyEntry('a'), b: readyEntry('b') }}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-surface-distance-jump-a'))
+    fireEvent.click(screen.getByTestId('ms-surface-distance-jump-b'))
+    expect(onJumpToLps).toHaveBeenNthCalledWith(1, [1, 2, 3])
+    expect(onJumpToLps).toHaveBeenNthCalledWith(2, [4, 5, 6])
+    geomWritable.unmount()
+
+    render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        errorMessage={null}
+        exportAllowed={false}
+        locale="zh-CN"
+        measurements={[]}
+        onComputeSurfaceDistance={vi.fn()}
+        onComputeVascularTerritory={vi.fn()}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly
+        segments={[
+          { segmentId: 'a', segmentNumber: 1, label: 'A', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'b', segmentNumber: 2, label: 'B', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'c', segmentNumber: 3, label: 'C', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+        ]}
+        surfaceQueue={{ a: readyEntry('a'), b: readyEntry('b') }}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    expect(screen.queryByTestId('ms-surface-distance-section')).toBeNull()
+    expect(screen.queryByTestId('ms-vascular-territory-section')).toBeNull()
+
+    // 4. Schema validation rejects malformed spatial.inspectDistance payload cleanly
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, data: { distanceMm: 'bad' } }), { status: 200 }),
+    )
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-val/core',
+      workspaceId: 'ws-ms-1',
+    })
+    await expect(client.inspectSurfaceDistance('p1', { id: 'm1', revision: 1 })).rejects.toThrow('校验失败')
   })
 })

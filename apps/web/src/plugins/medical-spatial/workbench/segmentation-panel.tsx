@@ -2,6 +2,7 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Input } from '@clinmesh/ui/components/input'
+import { Progress } from '@clinmesh/ui/components/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
 import { Slider } from '@clinmesh/ui/components/slider'
 import {
@@ -61,6 +62,16 @@ export interface SegmentationPanelProps {
   readonly onRunRegionGrow?: ((params: { readonly lower: number; readonly upper: number; readonly maxRadiusMm: number; readonly maxGrowthVoxels: number }) => void) | undefined
   readonly onRunComponents?: (() => void) | undefined
   readonly onJumpToLps?: ((pointLps: Vec3) => void) | undefined
+  readonly p1ProgressPct?: number | null | undefined
+  readonly p1StageText?: string | null | undefined
+  readonly onCancelP1Op?: (() => void) | undefined
+}
+
+function parseFiniteNumber(raw: string, fallback: number): number {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return fallback
+  const num = Number(trimmed)
+  return Number.isFinite(num) ? num : fallback
 }
 
 export function SegmentationPanel({
@@ -98,6 +109,9 @@ export function SegmentationPanel({
   onRunRegionGrow,
   onRunComponents,
   onJumpToLps,
+  p1ProgressPct = null,
+  p1StageText = null,
+  onCancelP1Op,
 }: SegmentationPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [newLabel, setNewLabel] = useState('Target_Lesion')
@@ -445,7 +459,7 @@ export function SegmentationPanel({
         )}
       </div>
 
-      {/* Deterministic P1 Segmentation Post-Processing Operators */}
+      {/* Deterministic 3D Segmentation Post-Processing Operators */}
       {!readOnly && activeSegmentationRef && activeSegmentId && (
         onRunMorphology || onRunFilterIslands || onRunInterpolate || onRunRegionGrow || onRunComponents
       ) ? (
@@ -453,10 +467,29 @@ export function SegmentationPanel({
           <div className="flex items-center justify-between gap-1.5">
             <span className="inline-flex items-center gap-1 font-semibold text-foreground">
               <WandSparklesIcon aria-hidden="true" className="size-3.5 text-info" />
-              <span>{zh ? '三维分割后处理算子' : '3D Post-Processing Ops'}</span>
+              <span>{zh ? '三维分割后处理' : '3D Post-Processing'}</span>
             </span>
-            <Badge variant="outline">P1</Badge>
           </div>
+
+          {p1ProgressPct !== null ? (
+            <div className="space-y-1 rounded-md border bg-muted/30 p-2" data-testid="ms-p1-progress-bar">
+              <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                <span className="inline-flex min-w-0 items-center gap-1 truncate text-foreground">
+                  <LoaderCircleIcon aria-hidden="true" className="size-3 shrink-0 animate-spin text-info" />
+                  <span className="truncate">{p1StageText ?? (zh ? '正在执行三维分割算子…' : 'Running 3D operator…')}</span>
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{p1ProgressPct}%</span>
+                  {onCancelP1Op ? (
+                    <Button data-testid="ms-p1-cancel-btn" onClick={onCancelP1Op} size="xs" type="button" variant="ghost">
+                      {zh ? '取消' : 'Cancel'}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+              <Progress value={p1ProgressPct} />
+            </div>
+          ) : null}
 
           {onRunMorphology ? (
             <div className="space-y-1.5 rounded-md border bg-muted/15 p-2">
@@ -487,7 +520,7 @@ export function SegmentationPanel({
                   agentResponsibility
                   data-testid="ms-morph-run-btn"
                   disabled={busyAction !== null || pendingEdits > 0}
-                  onClick={() => onRunMorphology(morphOp, Math.max(0.2, Number(morphRadiusMm) || 2))}
+                  onClick={() => onRunMorphology(morphOp, Math.max(0.2, parseFiniteNumber(morphRadiusMm, 2)))}
                   size="xs"
                   type="button"
                   variant="outline"
@@ -524,7 +557,7 @@ export function SegmentationPanel({
                   agentResponsibility
                   data-testid="ms-islands-run-btn"
                   disabled={busyAction !== null || pendingEdits > 0}
-                  onClick={() => onRunFilterIslands(islandMode, Math.max(1, Number(islandValue) || 1))}
+                  onClick={() => onRunFilterIslands(islandMode, Math.max(0.1, parseFiniteNumber(islandValue, 2)))}
                   size="xs"
                   type="button"
                   variant="outline"
@@ -607,12 +640,16 @@ export function SegmentationPanel({
                 className="w-full"
                 data-testid="ms-region-grow-run-btn"
                 disabled={busyAction !== null || pendingEdits > 0 || !crosshairLps}
-                onClick={() => onRunRegionGrow({
-                  lower: Number(growLower) || -200,
-                  upper: Number(growUpper) || 200,
-                  maxRadiusMm: Math.max(1, Number(growMaxRadius) || 25),
-                  maxGrowthVoxels: Math.max(10, Math.round(Number(growMaxVoxels) || 50000)),
-                })}
+                onClick={() => {
+                  const lowerVal = parseFiniteNumber(growLower, -200)
+                  const upperVal = parseFiniteNumber(growUpper, 200)
+                  onRunRegionGrow({
+                    lower: Math.min(lowerVal, upperVal),
+                    upper: Math.max(lowerVal, upperVal),
+                    maxRadiusMm: Math.max(1, parseFiniteNumber(growMaxRadius, 25)),
+                    maxGrowthVoxels: Math.max(10, Math.round(parseFiniteNumber(growMaxVoxels, 50000))),
+                  })
+                }}
                 size="xs"
                 type="button"
                 variant="outline"

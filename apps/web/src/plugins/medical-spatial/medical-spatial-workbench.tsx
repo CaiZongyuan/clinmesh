@@ -267,6 +267,7 @@ function ActiveNativeWorkbenchHost({
         <span>{zh ? '恢复引擎' : 'Recover'}</span>
       </Button>
       <Button
+        agentResponsibility
         data-testid="medical-spatial-reconnect-btn"
         onClick={onReconnect}
         size="xs"

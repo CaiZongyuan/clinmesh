@@ -5,6 +5,7 @@ import {
 } from './core-client.ts'
 import {
   describePlaneGeometry,
+  extractAxisMappedPlaneUint8,
   isHuStudy,
   voxelToWorldLPS,
   type ArtifactRef,
@@ -20,8 +21,6 @@ export interface SegmentIntensityStats {
   readonly stdHu: number
   /** Diagonal length of the axis-aligned bounding box in LPS mm (upper bound on diameter). */
   readonly boundingDiagonalMm: number | null
-  /** @deprecated Alias kept for backward compatibility; equals boundingDiagonalMm. */
-  readonly maxDiameterMm: number | null
 }
 
 export interface MaskCacheStats {
@@ -522,7 +521,7 @@ export class NativeVolumeStore {
     const prefix = `${artifactId}@`
     const keepPrefix = keepRevision === undefined ? null : `${artifactId}@${keepRevision}:`
     let evicted = 0
-    for (const key of [...this.#masks3D.keys()]) {
+    for (const key of this.#masks3D.keys()) {
       if (!key.startsWith(prefix)) continue
       if (keepPrefix !== null && key.startsWith(keepPrefix)) continue
       if (this.#deleteMaskLru(key)) {
@@ -629,7 +628,7 @@ export class NativeVolumeStore {
       if (prevSegRef && prevSegRef.id === nextSegRef.id && prevSegRef.revision !== nextSegRef.revision) {
         // Carry forward untouched sibling segment masks under the new revision key and evict stale ones.
         const oldPrefix = `${prevSegRef.id}@${prevSegRef.revision}:`
-        for (const [key, buf] of [...this.#masks3D.entries()]) {
+        for (const [key, buf] of Array.from(this.#masks3D.entries())) {
           if (!key.startsWith(oldPrefix)) continue
           const siblingSegId = key.slice(oldPrefix.length)
           if (siblingSegId === segmentId) continue
@@ -694,35 +693,9 @@ export class NativeVolumeStore {
   extractPlaneMask(segRef: ArtifactRef, segmentId: string, plane: MprPlane, sliceIndex: number): Uint8Array | null {
     const mask3D = this.#touchMaskLru(this.#maskCacheKey(segRef, segmentId))
     const planeDesc = this.#planeDescs?.[plane]
-    if (!mask3D || !planeDesc || this.#nz === 0) return null
-    if (sliceIndex < 0 || sliceIndex >= planeDesc.sliceCount) return null
-
-    if (planeDesc.sliceAxis === 2 && planeDesc.uAxis === 0 && planeDesc.vAxis === 1 && !planeDesc.flipU && !planeDesc.flipV) {
-      const start = sliceIndex * this.#slicePixels
-      return mask3D.subarray(start, start + this.#slicePixels)
-    }
-
-    const imgW = planeDesc.width
-    const imgH = planeDesc.height
-    const out = new Uint8Array(imgW * imgH)
-    const dims = [this.#nx, this.#ny, this.#nz] as const
-    const strides = [1, this.#nx, this.#slicePixels] as const
-    const sliceOffset = sliceIndex * strides[planeDesc.sliceAxis]
-    const uDim = dims[planeDesc.uAxis]
-    const vDim = dims[planeDesc.vAxis]
-    const uStride = strides[planeDesc.uAxis]
-    const vStride = strides[planeDesc.vAxis]
-
-    for (let v = 0; v < imgH; v += 1) {
-      const vc = planeDesc.flipV ? vDim - 1 - v : v
-      const rowBase = sliceOffset + vc * vStride
-      const dstRow = v * imgW
-      for (let u = 0; u < imgW; u += 1) {
-        const uc = planeDesc.flipU ? uDim - 1 - u : u
-        out[dstRow + u] = mask3D[rowBase + uc * uStride]!
-      }
-    }
-    return out
+    const grid = this.#descriptor?.grid
+    if (!mask3D || !planeDesc || !grid || this.#nz === 0) return null
+    return extractAxisMappedPlaneUint8(mask3D, grid, planeDesc, sliceIndex)
   }
 
   computeSegmentIntensityStats(segRef: ArtifactRef, segmentId: string): SegmentIntensityStats | null {
@@ -771,7 +744,6 @@ export class NativeVolumeStore {
       meanHu: mean,
       stdHu: count > 1 ? Math.sqrt(m2 / count) : 0,
       boundingDiagonalMm: safeDiag,
-      maxDiameterMm: safeDiag,
     }
   }
 

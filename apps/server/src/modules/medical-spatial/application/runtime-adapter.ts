@@ -775,12 +775,20 @@ function createHeadlessCoreRuntime(
       },
     }
 
+    const formatDiagnosticSuffix = (): string => {
+      diagnosticBuffer.flush()
+      const recent = diagnosticBuffer.snapshot()
+      const tail = recent[recent.length - 1]
+      return tail ? ` (${tail})` : ''
+    }
+
     const timeout = setTimeout(() => {
-      failStartupAfterStop(new Error('Medical Spatial Core startup timed out'))
+      diagnosticBuffer.pushChunk('Medical Spatial Core startup timed out')
+      failStartupAfterStop(new Error(`Medical Spatial Core startup timed out${formatDiagnosticSuffix()}`))
     }, STARTUP_TIMEOUT_MS)
     instances.set(key, instance)
 
-    const cleanup = () => {
+    const cleanup = (code?: number | null, signalName?: NodeJS.Signals | null) => {
       clearTimeout(timeout)
       clearTimeout(termTimer)
       clearTimeout(killTimer)
@@ -788,11 +796,24 @@ function createHeadlessCoreRuntime(
       for (const timer of instance.leases.values()) clearTimeout(timer)
       instance.leases.clear()
       instances.delete(key)
-      settleStartupError(pendingStartupError ?? new Error('Medical Spatial Core sidecar closed'))
+      diagnosticBuffer.flush()
+      if (!instance.stopping && (code !== 0 || signalName)) {
+        diagnosticBuffer.pushChunk(`Sidecar exited abnormally (code=${code ?? 'null'}, signal=${signalName ?? 'none'})`)
+      }
+      settleStartupError(
+        pendingStartupError ?? new Error(`Medical Spatial Core sidecar closed${formatDiagnosticSuffix()}`),
+      )
       finish()
     }
-    child.once('error', () => (child.pid ? void instance.stop() : cleanup()))
-    child.once('exit', cleanup)
+    child.once('error', (err) => {
+      diagnosticBuffer.pushChunk(`Sidecar process error: ${err.message}`)
+      if (child.pid) {
+        void instance.stop()
+      } else {
+        cleanup()
+      }
+    })
+    child.once('exit', (code, signalName) => cleanup(code, signalName))
 
     if (child.connected) {
       child.send({
