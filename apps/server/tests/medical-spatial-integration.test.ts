@@ -27,6 +27,7 @@ import {
   loadOptionalPluginEntry,
 } from '../src/optional-plugin-loader.ts'
 import {
+  buildMedicalSpatialWorkerEnv,
   importCtDicomFilesToCore,
   MEDICAL_SPATIAL_PORT,
   type MedicalSpatialRuntimeFactory,
@@ -1099,6 +1100,40 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(attemptsByFile.get('00002.dcm')).toBe(3)
     expect(committedByFile.get('00001.dcm')?.equals(slice1Bytes)).toBe(true)
     expect(committedByFile.get('00002.dcm')?.equals(slice2Bytes)).toBe(true)
+  })
+
+  it('passes safe AI weight/GPU/proxy env vars to headless worker while blocking ClinMesh secrets', () => {
+    const built = buildMedicalSpatialWorkerEnv({
+      PATH: 'C:\\Windows\\System32',
+      USERPROFILE: 'C:\\Users\\demo',
+      TOTALSEG_WEIGHTS_PATH: 'D:\\weights\\totalseg',
+      TOTALSEG_HOME_DIR: 'D:\\weights\\home',
+      CUDA_VISIBLE_DEVICES: '0',
+      TORCH_HOME: 'D:\\cache\\torch',
+      HF_ENDPOINT: 'https://hf-mirror.example',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: '127.0.0.1,localhost',
+      MS_WORKER_COMMAND: 'python-from-env',
+      BETTER_AUTH_SECRET: 'super-secret-auth',
+      OPENAI_API_KEY: 'sk-secret',
+      DATABASE_URL: 'file:.data/secret.sqlite',
+      CLINMESH_MEDICAL_SPATIAL_ROOT: 'E:\\secret',
+    }, { hasExplicitWorkerCommand: true })
+
+    expect(built.TOTALSEG_WEIGHTS_PATH).toBe('D:\\weights\\totalseg')
+    expect(built.TOTALSEG_HOME_DIR).toBe('D:\\weights\\home')
+    expect(built.CUDA_VISIBLE_DEVICES).toBe('0')
+    expect(built.TORCH_HOME).toBe('D:\\cache\\torch')
+    expect(built.HF_ENDPOINT).toBe('https://hf-mirror.example')
+    expect(built.HTTPS_PROXY).toBe('http://127.0.0.1:7890')
+    expect(built.NO_PROXY).toBe('127.0.0.1,localhost')
+    expect(built.PYTHONUTF8).toBe('1')
+    expect(built.PYTHONIOENCODING).toBe('utf-8')
+    expect(built.MS_WORKER_COMMAND).toBeUndefined()
+    expect(built.BETTER_AUTH_SECRET).toBeUndefined()
+    expect(built.OPENAI_API_KEY).toBeUndefined()
+    expect(built.DATABASE_URL).toBeUndefined()
+    expect(built.CLINMESH_MEDICAL_SPATIAL_ROOT).toBeUndefined()
   })
 
   it('proxies allowlisted Core routes with Range 206, enforces lease ownership, blocks non-allowlisted paths, and enforces local-file-export policy', async () => {

@@ -38,7 +38,28 @@ const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../../../../../..')
 const DEFAULT_WORKER_ARGS = ['-m', 'medical_spatial_engine.worker'] as const
 const STARTUP_TIMEOUT_MS = 60_000
 const MAX_LEASES_PER_WORKSPACE = 32
-const ALLOWED_WORKER_ENV_RE = /^(path|systemroot|comspec|pathext|userprofile|home|temp|tmp|localappdata|appdata|lang|ms_worker_command)$/i
+const ALLOWED_WORKER_ENV_RE = /^(path|systemroot|comspec|pathext|userprofile|home|temp|tmp|localappdata|appdata|lang|ms_worker_command|totalseg_weights_path|totalseg_home_dir|cuda_visible_devices|torch_home|hf_home|hf_endpoint|huggingface_hub_cache|http_proxy|https_proxy|no_proxy)$/i
+
+/**
+ * Builds the narrow allowlisted environment for the headless Medical Spatial Core child process.
+ * Passes through OS runtime vars plus safe local AI weight/GPU/proxy settings while blocking
+ * ClinMesh secrets, auth tokens, and database credentials.
+ */
+export function buildMedicalSpatialWorkerEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>>,
+  options: { readonly hasExplicitWorkerCommand?: boolean | undefined } = {},
+): Record<string, string> {
+  const filtered: Record<string, string> = {}
+  for (const [name, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue
+    if (!ALLOWED_WORKER_ENV_RE.test(name)) continue
+    if (options.hasExplicitWorkerCommand && /^ms_worker_command$/i.test(name)) continue
+    filtered[name] = value
+  }
+  filtered.PYTHONUTF8 = '1'
+  filtered.PYTHONIOENCODING = 'utf-8'
+  return filtered
+}
 
 export interface ResolvedMedicalSpatialConfig {
   readonly root?: string | undefined
@@ -576,15 +597,9 @@ function createHeadlessCoreRuntime(
       throw new MedicalSpatialError('MEDICAL_SPATIAL_BUSY', '三维影像服务并发会话已达上限，请关闭闲置窗口后重试。', 503, 'SIDECAR_UNAVAILABLE')
     }
 
-    const childEnv = {
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(
-          ([name]) => ALLOWED_WORKER_ENV_RE.test(name) && (!options.workerCommand || !/^ms_worker_command$/i.test(name)),
-        ),
-      ),
-      PYTHONUTF8: '1',
-      PYTHONIOENCODING: 'utf-8',
-    }
+    const childEnv = buildMedicalSpatialWorkerEnv(process.env, {
+      hasExplicitWorkerCommand: Boolean(options.workerCommand),
+    })
 
     const child = spawn(process.execPath, ['--input-type=module', '-e', HEADLESS_CORE_WORKER_SCRIPT], {
       cwd: workerCwd,

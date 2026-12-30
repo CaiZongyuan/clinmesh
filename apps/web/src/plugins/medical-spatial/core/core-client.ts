@@ -314,6 +314,19 @@ export interface CoreAiRunSegmentationResult {
   readonly durationMs: number
 }
 
+export interface CoreAiPrepareWeightsResult {
+  readonly modelId: string
+  readonly displayName: string
+  readonly ready: boolean
+  readonly verifiedAt: string | null
+  readonly weightsSha256: string | null
+  readonly datasets: ReadonlyArray<{
+    readonly datasetId: string
+    readonly ready: boolean
+    readonly sha256: string | null
+  }>
+}
+
 export interface CoreSpatialCommentItem {
   readonly commentId: string
   readonly message: string
@@ -1511,6 +1524,46 @@ export class MedicalSpatialCoreClient {
       },
     })
     return parseAiModelsState(asRecord(env.data) ?? {})
+  }
+
+  async prepareAiWeights(options: {
+    readonly modelId: string
+    readonly verifyOnly?: boolean | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+  }): Promise<CoreAiPrepareWeightsResult> {
+    const verifyOnly = options.verifyOnly === true
+    const data = await this.runOpAndWait('ai.prepareWeights', {
+      idempotencyKey: `clinmesh-ai-weights-${options.modelId}-${verifyOnly ? 'verify' : 'download'}-${Date.now()}`,
+      input: {
+        modelId: options.modelId,
+        verifyOnly,
+      },
+      signal: options.signal,
+      timeoutMs: 600_000,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
+    })
+    const rawDatasets = Array.isArray(data.datasets) ? data.datasets : []
+    const datasets: Array<{ readonly datasetId: string; readonly ready: boolean; readonly sha256: string | null }> = []
+    for (const entry of rawDatasets) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.datasetId !== 'string') continue
+      datasets.push({
+        datasetId: rec.datasetId,
+        ready: Boolean(rec.ready),
+        sha256: typeof rec.sha256 === 'string' && rec.sha256.length > 0 ? rec.sha256 : null,
+      })
+    }
+    return {
+      modelId: typeof data.modelId === 'string' ? data.modelId : options.modelId,
+      displayName: typeof data.displayName === 'string' ? data.displayName : options.modelId,
+      ready: Boolean(data.ready),
+      verifiedAt: typeof data.verifiedAt === 'string' ? data.verifiedAt : null,
+      weightsSha256: typeof data.weightsSha256 === 'string' && data.weightsSha256.length > 0 ? data.weightsSha256 : null,
+      datasets,
+    }
   }
 
   async runAiSegmentation(options: {

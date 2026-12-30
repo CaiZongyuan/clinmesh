@@ -542,6 +542,20 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
       const approveBtn = page.locator('[data-testid^="ms-review-approve-btn-"]').first()
       await approveBtn.click()
       await expect(page.getByTestId('ms-comments-review-panel')).toContainText('已批准', { timeout: 30_000 })
+
+      // M5: Real heuristic-smoke AI auto-segmentation end-to-end (Core -> Python adapter -> candidate masks -> auto 3D -> MPR)
+      await page.getByRole('tab', { name: '分割' }).click()
+      await page.getByTestId('ms-open-ai-seg-btn').click()
+      await expect(page.getByTestId('ms-ai-segmentation-dialog')).toBeVisible({ timeout: 15_000 })
+      await page.getByTestId('ms-ai-model-select').click()
+      await page.getByRole('option', { name: /肺结节|lung_nodules/i }).click()
+      await page.getByTestId('ms-ai-backend-select').click()
+      await page.getByRole('option', { name: /快速烟测引擎|Heuristic Smoke|heuristic-smoke/i }).click()
+      await page.getByTestId('ms-ai-auto-3d-switch').click()
+      await page.getByTestId('ms-ai-run-submit-btn').click()
+      await expect(page.getByTestId('ms-ai-segmentation-dialog')).toHaveCount(0, { timeout: 60_000 })
+      await expect(page.getByTestId('ms-segmentation-panel')).toContainText('AI Lung', { timeout: 30_000 })
+      await expect(page.getByTestId('ms-segmentation-panel')).toContainText(/[1-9]\d*\s+vox/, { timeout: 10_000 })
     } finally {
       await rm(synthDir, { recursive: true, force: true })
     }

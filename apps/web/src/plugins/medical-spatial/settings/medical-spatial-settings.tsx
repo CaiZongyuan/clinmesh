@@ -3,6 +3,7 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Kbd } from '@clinmesh/ui/components/kbd'
+import { Progress } from '@clinmesh/ui/components/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
 import { Slider } from '@clinmesh/ui/components/slider'
 import { Switch } from '@clinmesh/ui/components/switch'
@@ -12,12 +13,14 @@ import {
   AlertTriangleIcon,
   BoxIcon,
   CpuIcon,
+  DownloadIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SaveIcon,
+  ShieldCheckIcon,
 } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SettingsCard, SettingsRow, SettingsSection } from '../../../shell/settings-layout.tsx'
 import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
 import { MedicalSpatialCoreClient, type CoreAiModelsState } from '../core/core-client.ts'
@@ -164,8 +167,13 @@ export function MedicalSpatialEngineSettings({
   const [aiState, setAiState] = useState<CoreAiModelsState | null>(null)
   const [aiLoading, setAiLoading] = useState(false)
   const [aiSaving, setAiSaving] = useState(false)
+  const [weightsBusy, setWeightsBusy] = useState<'verify' | 'download' | null>(null)
+  const [weightsProgressPct, setWeightsProgressPct] = useState(0)
+  const [weightsStageText, setWeightsStageText] = useState<string | null>(null)
   const [aiMessage, setAiMessage] = useState<string | null>(null)
   const [aiError, setAiError] = useState<string | null>(null)
+  const weightsAbortRef = useRef<AbortController | null>(null)
+  const weightsJobIdRef = useRef<string | null>(null)
 
   const [draftModelId, setDraftModelId] = useState('')
   const [draftBackend, setDraftBackend] = useState<'totalsegmentator' | 'heuristic-smoke' | 'http' | 'external-cli' | 'interactive-prompt'>('totalsegmentator')
@@ -178,9 +186,16 @@ export function MedicalSpatialEngineSettings({
     retry: false,
   })
 
+  useEffect(() => () => {
+    weightsAbortRef.current?.abort()
+  }, [])
+
   useMedicalSpatialLeaseLifecycle({
     session: aiSession,
     onInvalidated: () => {
+      weightsAbortRef.current?.abort()
+      weightsJobIdRef.current = null
+      setWeightsBusy(null)
       setAiSession(null)
       setAiState(null)
     },
@@ -243,6 +258,87 @@ export function MedicalSpatialEngineSettings({
       setAiSaving(false)
     }
   }, [aiSession, draftAuto3d, draftBackend, draftDevice, draftModelId, zh])
+
+  const cancelPrepareWeights = useCallback(() => {
+    weightsAbortRef.current?.abort()
+    if (aiSession && weightsJobIdRef.current) {
+      const client = new MedicalSpatialCoreClient({
+        coreProxyBasePath: aiSession.coreProxyBasePath,
+        workspaceId: aiSession.workspaceId,
+      })
+      void client.cancelJob(weightsJobIdRef.current).catch(() => undefined)
+      weightsJobIdRef.current = null
+    }
+    setWeightsBusy(null)
+    setWeightsStageText(null)
+  }, [aiSession])
+
+  const runPrepareWeights = useCallback(async (verifyOnly: boolean) => {
+    if (!aiSession || !draftModelId) return
+    setWeightsBusy(verifyOnly ? 'verify' : 'download')
+    setWeightsProgressPct(10)
+    setWeightsStageText(
+      verifyOnly
+        ? (zh ? '正在校验本地模型权重完整性…' : 'Verifying local model weights…')
+        : (zh ? '正在下载并校验模型权重…' : 'Downloading and verifying model weights…'),
+    )
+    setAiError(null)
+    setAiMessage(null)
+
+    const controller = new AbortController()
+    weightsAbortRef.current = controller
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: aiSession.coreProxyBasePath,
+      workspaceId: aiSession.workspaceId,
+    })
+
+    try {
+      const result = await client.prepareAiWeights({
+        modelId: draftModelId,
+        verifyOnly,
+        signal: controller.signal,
+        onJobId: (jobId) => {
+          weightsJobIdRef.current = jobId
+        },
+        onJobProgress: (snap) => {
+          const pct = typeof snap.progress === 'number'
+            ? Math.max(12, Math.min(98, Math.round(snap.progress > 1 ? snap.progress : snap.progress * 100)))
+            : 50
+          setWeightsProgressPct(pct)
+          if (snap.stage) {
+            setWeightsStageText(snap.stage)
+          }
+        },
+      })
+      setWeightsProgressPct(100)
+      const refreshed = await client.listAiModels(controller.signal).catch(() => null)
+      if (refreshed) {
+        setAiState(refreshed)
+      }
+      if (result.ready) {
+        const shaSuffix = result.weightsSha256 ? ` (SHA-256 ${result.weightsSha256.slice(0, 12)})` : ''
+        setAiMessage(
+          zh
+            ? `模型「${result.displayName}」权重已就绪${shaSuffix}`
+            : `Weights ready for "${result.displayName}"${shaSuffix}`,
+        )
+      } else {
+        const missing = result.datasets.filter(d => !d.ready).map(d => d.datasetId)
+        setAiMessage(
+          zh
+            ? `模型「${result.displayName}」尚未检测到完整本地权重${missing.length > 0 ? `（缺失：${missing.join(', ')}）` : ''}，安装 TotalSegmentator 后可点「下载权重」获取。`
+            : `Local weights not ready for "${result.displayName}"${missing.length > 0 ? ` (missing: ${missing.join(', ')})` : ''}.`,
+        )
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setAiError(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      setWeightsBusy(null)
+      weightsJobIdRef.current = null
+    }
+  }, [aiSession, draftModelId, zh])
 
   const statusData = statusQuery.data
 
@@ -423,6 +519,30 @@ export function MedicalSpatialEngineSettings({
               </div>
             </div>
 
+            {weightsBusy !== null ? (
+              <div className="space-y-1.5 rounded-md border bg-muted/30 p-2.5" data-testid="ms-settings-weights-progress">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-foreground">
+                    <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin text-info" />
+                    <span>{weightsStageText ?? (zh ? '正在处理模型权重…' : 'Processing model weights…')}</span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-muted-foreground tabular-nums">{weightsProgressPct}%</span>
+                    <Button
+                      data-testid="ms-settings-cancel-weights-btn"
+                      onClick={cancelPrepareWeights}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {zh ? '取消' : 'Cancel'}
+                    </Button>
+                  </div>
+                </div>
+                <Progress value={weightsProgressPct} />
+              </div>
+            ) : null}
+
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex items-center gap-2">
                 <Switch
@@ -433,17 +553,43 @@ export function MedicalSpatialEngineSettings({
                 />
                 <span>{zh ? 'AI 分割后默认自动重建 3D 表面' : 'Auto-reconstruct 3D after AI segmentation'}</span>
               </div>
-              <Button
-                agentResponsibility
-                data-testid="ms-settings-save-ai-btn"
-                disabled={aiSaving || aiSession?.readOnly === true}
-                onClick={() => void saveAiConfig()}
-                size="xs"
-                type="button"
-              >
-                <SaveIcon aria-hidden="true" className="size-3" />
-                <span>{aiSaving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存 AI 配置' : 'Save AI Config')}</span>
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  agentResponsibility
+                  data-testid="ms-settings-verify-weights-btn"
+                  disabled={weightsBusy !== null || !draftModelId || aiSession?.readOnly === true}
+                  onClick={() => void runPrepareWeights(true)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <ShieldCheckIcon aria-hidden="true" className="size-3" />
+                  <span>{weightsBusy === 'verify' ? (zh ? '校验中…' : 'Verifying…') : (zh ? '校验权重' : 'Verify Weights')}</span>
+                </Button>
+                <Button
+                  agentResponsibility
+                  data-testid="ms-settings-download-weights-btn"
+                  disabled={weightsBusy !== null || !draftModelId || aiSession?.readOnly === true}
+                  onClick={() => void runPrepareWeights(false)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <DownloadIcon aria-hidden="true" className="size-3" />
+                  <span>{weightsBusy === 'download' ? (zh ? '下载中…' : 'Downloading…') : (zh ? '下载权重' : 'Download Weights')}</span>
+                </Button>
+                <Button
+                  agentResponsibility
+                  data-testid="ms-settings-save-ai-btn"
+                  disabled={aiSaving || weightsBusy !== null || aiSession?.readOnly === true}
+                  onClick={() => void saveAiConfig()}
+                  size="xs"
+                  type="button"
+                >
+                  <SaveIcon aria-hidden="true" className="size-3" />
+                  <span>{aiSaving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存 AI 配置' : 'Save AI Config')}</span>
+                </Button>
+              </div>
             </div>
           </div>
         ) : null}

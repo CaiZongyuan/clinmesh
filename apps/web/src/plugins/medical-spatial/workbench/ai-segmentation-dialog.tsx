@@ -102,7 +102,10 @@ export function AiSegmentationDialog({
           activeJobIdRef.current = jobId
         },
         onJobProgress: (snap) => {
-          const p = typeof snap.progress === 'number' ? Math.max(15, Math.min(98, Math.round(snap.progress * 100))) : 55
+          const rawPct = typeof snap.progress === 'number'
+            ? (snap.progress > 1 ? snap.progress : snap.progress * 100)
+            : 55
+          const p = Math.max(15, Math.min(98, Math.round(rawPct)))
           setProgressPct(p)
           setStageText(snap.stage ? `${zh ? '推理阶段' : 'Stage'}: ${snap.stage}` : (zh ? '本地模型推理与掩膜生成中…' : 'Running local inference…'))
         },
@@ -193,7 +196,7 @@ export function AiSegmentationDialog({
                 <div className="space-y-1">
                   <Label>{zh ? '推理后端' : 'Inference backend'}</Label>
                   <Select onValueChange={v => { if (v) setSelectedBackend(v) }} value={selectedBackend}>
-                    <SelectTrigger className="w-full" size="sm">
+                    <SelectTrigger className="w-full" data-testid="ms-ai-backend-select" size="sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -246,6 +249,7 @@ export function AiSegmentationDialog({
                 <Switch
                   aria-label={zh ? '完成后自动重建 3D 表面' : 'Auto reconstruct 3D surfaces'}
                   checked={autoReconstruct3d}
+                  data-testid="ms-ai-auto-3d-switch"
                   onCheckedChange={setAutoReconstruct3d}
                 />
               </div>

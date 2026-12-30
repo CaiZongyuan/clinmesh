@@ -872,7 +872,9 @@ describe('Medical Spatial native web plugin (M1)', () => {
     cleanup()
 
     let configureCalled = false
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    let weightsPrepared = false
+    const prepareCalls: Array<{ modelId: string; verifyOnly: boolean }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString()
       if (url.includes('/api/medical-spatial/v1/status')) {
         return new Response(JSON.stringify({
@@ -905,7 +907,25 @@ describe('Medical Spatial native web plugin (M1)', () => {
             config: { defaultModelId: 'lung_nodules', backend: 'heuristic-smoke', device: 'cpu', autoReconstruct3d: false, gpuConcurrencyLimit: 1 },
             runtime: { torchInstalled: false, totalsegmentatorInstalled: false, cudaAvailable: false, gpuName: null, installAiHint: '' },
             backends: [{ id: 'heuristic-smoke', label: 'Heuristic Smoke', available: true }],
-            models: [{ id: 'lung_nodules', displayName: '肺结节分割', organLabel: '肺', modality: 'CT', category: 'thorax', enabled: true, isDefault: true, weightsReady: true, runtimeReady: true, description: '' }],
+            models: [{ id: 'lung_nodules', displayName: '肺结节分割', organLabel: '肺', modality: 'CT', category: 'thorax', enabled: true, isDefault: true, weightsReady: weightsPrepared, runtimeReady: true, description: '' }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/ai.prepareWeights')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { input?: { modelId?: string; verifyOnly?: boolean } }
+        prepareCalls.push({ modelId: body.input?.modelId ?? '', verifyOnly: Boolean(body.input?.verifyOnly) })
+        if (!body.input?.verifyOnly) {
+          weightsPrepared = true
+        }
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            modelId: 'lung_nodules',
+            displayName: '肺结节分割',
+            ready: weightsPrepared,
+            verifiedAt: '2026-12-30T03:45:00.000Z',
+            weightsSha256: weightsPrepared ? 'abcdef0123456789'.repeat(4) : null,
+            datasets: [{ datasetId: 'Dataset913', ready: weightsPrepared, sha256: weightsPrepared ? 'abcdef0123456789'.repeat(4) : null }],
           },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -917,7 +937,7 @@ describe('Medical Spatial native web plugin (M1)', () => {
             config: { defaultModelId: 'lung_nodules', backend: 'heuristic-smoke', device: 'cpu', autoReconstruct3d: true, gpuConcurrencyLimit: 1 },
             runtime: { torchInstalled: false, totalsegmentatorInstalled: false, cudaAvailable: false, gpuName: null, installAiHint: '' },
             backends: [{ id: 'heuristic-smoke', label: 'Heuristic Smoke', available: true }],
-            models: [{ id: 'lung_nodules', displayName: '肺结节分割', organLabel: '肺', modality: 'CT', category: 'thorax', enabled: true, isDefault: true, weightsReady: true, runtimeReady: true, description: '' }],
+            models: [{ id: 'lung_nodules', displayName: '肺结节分割', organLabel: '肺', modality: 'CT', category: 'thorax', enabled: true, isDefault: true, weightsReady: weightsPrepared, runtimeReady: true, description: '' }],
           },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -935,6 +955,26 @@ describe('Medical Spatial native web plugin (M1)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('ms-settings-ai-config-panel')).toBeTruthy()
     })
+    expect(screen.getByText('权重待下载')).toBeTruthy()
+
+    // Verify weights (verifyOnly: true) reports missing dataset without mutating ready state
+    fireEvent.click(screen.getByTestId('ms-settings-verify-weights-btn'))
+    await waitFor(() => {
+      expect(prepareCalls).toEqual([{ modelId: 'lung_nodules', verifyOnly: true }])
+    })
+    expect(screen.getByText(/Dataset913/)).toBeTruthy()
+
+    // Download weights (verifyOnly: false) refreshes model catalog and displays SHA-256 summary
+    fireEvent.click(screen.getByTestId('ms-settings-download-weights-btn'))
+    await waitFor(() => {
+      expect(prepareCalls).toEqual([
+        { modelId: 'lung_nodules', verifyOnly: true },
+        { modelId: 'lung_nodules', verifyOnly: false },
+      ])
+      expect(screen.getByText('权重已就绪')).toBeTruthy()
+      expect(screen.getByText(/SHA-256 abcdef012345/)).toBeTruthy()
+    })
+
     fireEvent.click(screen.getByTestId('ms-settings-save-ai-btn'))
     await waitFor(() => {
       expect(configureCalled).toBe(true)

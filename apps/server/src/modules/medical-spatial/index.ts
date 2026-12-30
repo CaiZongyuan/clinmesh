@@ -20,6 +20,7 @@ export {
   type MedicalSpatialWriteOutContext,
 } from './application/egress-policy.ts'
 export {
+  buildMedicalSpatialWorkerEnv,
   createDefaultMedicalSpatialRuntimeFactory,
   diagnoseMedicalSpatialRuntime,
   importCtDicomFilesToCore,
