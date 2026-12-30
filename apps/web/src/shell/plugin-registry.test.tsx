@@ -14,6 +14,8 @@ import {
   CollaborationCanvasSettingsSlot,
   DEFAULT_WEB_ENABLED_PLUGINS,
   ImagingViewerSlot,
+  MedicalSpatialClinicalViewerSlot,
+  MedicalSpatialWorkbenchSlot,
   PluginRegistryProvider,
   listInstalledWebPlugins,
   isWebPluginInstalled,
@@ -106,11 +108,12 @@ afterEach(() => {
 })
 
 describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
-  it('discovers all 4 optional frontend plugins lazily via import.meta.glob', () => {
+  it('discovers all 5 optional frontend plugins lazily via import.meta.glob', () => {
     expect(listInstalledWebPlugins().toSorted()).toEqual([
       'collaboration-canvas',
       'imaging-viewer',
       'lakehouse',
+      'medical-spatial',
       'remote-distribution',
     ])
   })
@@ -167,7 +170,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
     expect(screen.getByRole('button', { name: '打开影像' })).toBeTruthy()
   })
 
-  it('hides clinical research rail entry when lakehouse plugin is disabled and shows it when enabled', () => {
+  it('controls research and 3D imaging rail entries independently by lakehouse and medical-spatial plugin enablement', () => {
     renderWithProviders(
       <PluginRegistryProvider enabledModules={['imaging-viewer']}>
         <AppRail
@@ -179,6 +182,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       </PluginRegistryProvider>,
     )
     expect(screen.queryByRole('button', { name: '临床科研' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '三维影像工作台' })).toBeNull()
 
     cleanup()
 
@@ -193,6 +197,22 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       </PluginRegistryProvider>,
     )
     expect(screen.getByRole('button', { name: '临床科研' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '三维影像工作台' })).toBeNull()
+
+    cleanup()
+
+    renderWithProviders(
+      <PluginRegistryProvider enabledModules={['imaging-viewer', 'medical-spatial']}>
+        <AppRail
+          activeSpace="clinical"
+          locale="zh-CN"
+          onOpenCommandPalette={() => undefined}
+          onSelectSpace={() => undefined}
+        />
+      </PluginRegistryProvider>,
+    )
+    expect(screen.queryByRole('button', { name: '临床科研' })).toBeNull()
+    expect(screen.getByRole('button', { name: '三维影像工作台' })).toBeTruthy()
   })
 
   it('hides personal agent canvas tab when collaboration-canvas is disabled and renders disabled notices for disabled plugin pages', () => {
@@ -222,12 +242,15 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
         <ClinicalResearchSpaceSlot locale="zh-CN" onNavigate={() => undefined} session={makeSession('outpatient-doctor')} />
         <ArtifactRemotesSettingsSlot locale="zh-CN" session={makeSession('administrator')} />
         <CollaborationCanvasSettingsSlot locale="zh-CN" />
+        <MedicalSpatialWorkbenchSlot locale="zh-CN" session={makeSession('outpatient-doctor')} />
+        <MedicalSpatialClinicalViewerSlot locale="zh-CN" scopeKey="s1" studyId="study-1" />
       </PluginRegistryProvider>,
     )
-    expect(screen.getAllByTestId('plugin-disabled-notice')).toHaveLength(3)
+    expect(screen.getAllByTestId('plugin-disabled-notice')).toHaveLength(4)
     expect(screen.getByText('临床科研（湖仓）插件未启用')).toBeTruthy()
     expect(screen.getByText('远端分发插件未启用')).toBeTruthy()
     expect(screen.getByText('协作画布插件未启用')).toBeTruthy()
+    expect(screen.getByText('Medical Spatial 三维影像工作台插件未启用')).toBeTruthy()
 
     cleanup()
 

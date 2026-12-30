@@ -97,6 +97,7 @@ function inferModuleIdFromPath(rawPath: string | undefined): ContractModuleId | 
     return 'agent-runtime'
   }
   if (pathname === '/api/data/v1/lakehouse' || pathname.startsWith('/api/data/v1/lakehouse/') || pathname === '/api/lakehouse' || pathname.startsWith('/api/lakehouse/')) return 'lakehouse'
+  if (pathname === '/api/medical-spatial' || pathname.startsWith('/api/medical-spatial/')) return 'medical-spatial'
   if (pathname === '/api/agent/mirage' || pathname.startsWith('/api/agent/mirage/') || pathname === '/api/mirage' || pathname.startsWith('/api/mirage/')) return 'agent-mirage'
   if (/^\/api\/his\/v1\/inpatient\/admissions\/[^/]+\/(?:material-reservations|material-estimates|payments|financial-adjustments)(?:\/|$)/.test(pathname)) {
     return 'billing'
@@ -218,7 +219,9 @@ export function isSpaceEnabled(
   if (space === 'chat' || space === 'agents') {
     return isModuleEnabled(enabledModules, 'agent-runtime', runtimeDisabled)
   }
-  // Research space requires the lakehouse optional plugin.
+  if (space === 'imaging') {
+    return isModuleEnabled(enabledModules, 'medical-spatial', runtimeDisabled)
+  }
   return isModuleEnabled(enabledModules, 'lakehouse', runtimeDisabled)
 }
 
@@ -229,6 +232,7 @@ export function isPlatformSpaceSectionEnabled(
 ): boolean {
   if (section === 'chatSpace') return isSpaceEnabled('chat', enabledModules, runtimeDisabled)
   if (section === 'agentsSpace') return isSpaceEnabled('agents', enabledModules, runtimeDisabled)
+  if (section === 'imagingSpace') return isSpaceEnabled('imaging', enabledModules, runtimeDisabled)
   return isSpaceEnabled('research', enabledModules, runtimeDisabled)
 }
 
@@ -282,6 +286,7 @@ export function isPathEnabled(
   if (path === '/chat' || path.startsWith('/chat/')) return isSpaceEnabled('chat', enabledModules, runtimeDisabled)
   if (path === '/agents' || path.startsWith('/agents/')) return isSpaceEnabled('agents', enabledModules, runtimeDisabled)
   if (path === '/research' || path.startsWith('/research/')) return isSpaceEnabled('research', enabledModules, runtimeDisabled)
+  if (path === '/imaging' || path.startsWith('/imaging/')) return isSpaceEnabled('imaging', enabledModules, runtimeDisabled)
   if (path === '/care-operations' || path.startsWith('/care-operations/')) {
     if (isDemoProfileCapabilityDisabled(demoProfile, 'followup-work-items')) return false
     return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
@@ -338,7 +343,7 @@ export function isAppSectionEnabled(
   runtimeDisabled?: readonly ContractModuleId[],
   demoProfile?: DemoProfileId,
 ): boolean {
-  if (section === 'chatSpace' || section === 'agentsSpace' || section === 'researchSpace') {
+  if (section === 'chatSpace' || section === 'agentsSpace' || section === 'researchSpace' || section === 'imagingSpace') {
     return isPlatformSpaceSectionEnabled(section, enabledModules, runtimeDisabled)
   }
   if (

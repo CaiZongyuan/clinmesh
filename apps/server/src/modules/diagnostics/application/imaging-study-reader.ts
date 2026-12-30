@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
   administratorImagingAssetSchema,
@@ -10,9 +11,9 @@ import type { InstalledImagingSeries } from '../../../infrastructure/imaging-ass
 import type { ImagingCatalogAsset } from '../../../infrastructure/imaging-assets/imaging-catalog.ts'
 import { checkImagingReport, imagingAssetPublication } from '../../../infrastructure/imaging-assets/imaging-report-check.ts'
 import type { ActorContext } from '../../../kernel/index.ts'
-import { ImagingStudyReadError, type ImagingStudyAccess } from '../ports.ts'
+import { ImagingStudyReadError, type ImagingStudyAccess, type VerifiedCtDicomSource } from '../ports.ts'
 
-export { ImagingStudyReadError, type ImagingStudyAccess }
+export { ImagingStudyReadError, type ImagingStudyAccess, type VerifiedCtDicomSource }
 
 function seriesView(series: InstalledImagingSeries): ImagingSeriesView {
   const { geometry } = series
@@ -72,6 +73,50 @@ export class ImagingStudyReader {
       throw new ImagingStudyReadError('IMAGING_STUDY_UNAVAILABLE', 'The imaging study pixels are not available')
     }
     return await this.#readBlock(series, position)
+  }
+
+  /**
+   * 仅供服务端受控桥接使用：经完整角色、Epoch 与 ACCESS_JUDGMENT_PORT 权限裁决后，
+   * 核验胸部 CT 的保留原始 `.dcm` 文件完整性并返回内部桥接描述（不含 assetId 或仿真匹配原因）。
+   */
+  async resolveVerifiedCtDicomSource(
+    context: ActorContext,
+    studyId: string,
+  ): Promise<VerifiedCtDicomSource> {
+    const access = this.#requiredAccess(context, studyId)
+    if (access.examCode !== 'chest-ct-plain') {
+      throw new ImagingStudyReadError(
+        'IMAGING_STUDY_UNAVAILABLE',
+        'Only chest CT studies support 3D MPR reconstruction',
+      )
+    }
+    const asset = (await this.#library.catalog())?.assets.find(candidate => candidate.assetId === access.assetId)
+    if (asset === undefined || !isDeepStrictEqual(asset.output, access.assetOutput)) {
+      throw new ImagingStudyReadError(
+        'IMAGING_STUDY_UNAVAILABLE',
+        'The imaging study source DICOM files are unavailable',
+      )
+    }
+    const dicomFiles = await this.#library.verifyRetainedSourceFiles(asset, 0)
+    if (dicomFiles === undefined || dicomFiles.length < 2) {
+      throw new ImagingStudyReadError(
+        'IMAGING_STUDY_UNAVAILABLE',
+        'The imaging study source DICOM files are unavailable',
+      )
+    }
+    const assetOutputHash = createHash('sha256')
+      .update(JSON.stringify({
+        examCode: access.examCode,
+        output: access.assetOutput,
+        files: dicomFiles.map(file => [file.sha256, file.bytes]),
+      }))
+      .digest('hex')
+    return {
+      studyId,
+      examCode: 'chest-ct-plain',
+      assetOutputHash,
+      dicomFiles,
+    }
   }
 
   /** 管理员复核素材：标注、报告修订及其自动检查结果、发布状态和可直接阅片的读取描述。 */

@@ -346,9 +346,11 @@ describe('runtime-assembly contracts', () => {
     expect(p03.optionalOutpatientSupported).toBe(true)
     expect(p03.defaultEnabledModules).toEqual(p02.defaultEnabledModules)
 
-    // Invariant across all presets: live presets strictly require specialist-lite and never include sandbox-only modules.
+    // Invariant across all presets: live presets strictly require specialist-lite and never include sandbox-only modules,
+    // and medical-spatial stays OFF by default in all 6 presets.
     for (const presetId of ASSEMBLY_PRESET_IDS) {
       const def = getAssemblyPresetDefinition(presetId)
+      expect(def.defaultEnabledModules).not.toContain('medical-spatial')
       if (def.worldMode === 'live') {
         expect(def.capabilityScope).toBe('specialist-lite')
         expect(def.defaultEnabledModules).not.toContain('case-simulation')

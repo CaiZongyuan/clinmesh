@@ -14,9 +14,9 @@ export function ShortcutsSettingsPage({ locale }: { locale: WorkspaceLocale }): 
       keys: ['Ctrl', 'K'],
     },
     {
-      label: zh ? '切换顶层空间（工作台 / 聊天 / Agent / 科研）' : 'Switch Top-Level Space',
-      desc: zh ? '按 Alt + 1–4 分别直达临床工作台、全屏聊天、个人 Agent 与临床科研。' : 'Jump directly to Clinical Workbench, Chat, Personal Agent, or Research.',
-      keys: ['Alt', '1–4'],
+      label: zh ? '切换顶层空间（工作台 / 聊天 / Agent / 科研 / 三维影像）' : 'Switch Top-Level Space',
+      desc: zh ? '按 Alt + 1–5 分别直达临床工作台、全屏聊天、个人 Agent、临床科研与三维影像工作台。' : 'Jump directly to Clinical Workbench, Chat, Personal Agent, Research, or 3D Imaging Workbench.',
+      keys: ['Alt', '1–5'],
     },
     {
       label: zh ? '展开 / 折叠左侧主导航轨' : 'Toggle Left Navigation Rail',

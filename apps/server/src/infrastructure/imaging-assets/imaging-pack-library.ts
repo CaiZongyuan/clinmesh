@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -72,6 +74,47 @@ export class ImagingPackLibrary<Asset extends ImagingPackAsset, Catalog extends 
   async verified(asset: Asset): Promise<boolean> {
     return this.#assetDirectory !== undefined
       && await imagingPackAssetVerified({ adapter: this.#adapter, asset, assetDirectory: this.#assetDirectory })
+  }
+
+  /**
+   * 逐字节核对本地 `.data/<pack>/sources/<assetId>/<seriesIndex>/<sopInstanceUid>.dcm` 保留源实例，
+   * 全部存在且字节数与 SHA-256 均与清单一致时返回按安装顺序排列的源文件路径；否则返回 undefined。
+   */
+  async verifyRetainedSourceFiles(
+    asset: Asset,
+    seriesIndex = 0,
+  ): Promise<ReadonlyArray<{ readonly bytes: number; readonly fileName: string; readonly filePath: string; readonly sha256: string }> | undefined> {
+    if (this.#assetDirectory === undefined || asset.output === undefined) return undefined
+    const series = asset.source.series[seriesIndex]
+    const instances = series?.instances
+    if (instances === undefined || instances.length === 0) return undefined
+    if (!await this.verified(asset)) return undefined
+
+    const retainedRoot = join(this.#assetDirectory, 'sources', asset.assetId, String(seriesIndex))
+    const verifiedFiles: Array<{ readonly bytes: number; readonly fileName: string; readonly filePath: string; readonly sha256: string }> = []
+    for (const [index, instance] of instances.entries()) {
+      const filePath = join(retainedRoot, `${instance.sopInstanceUid}.dcm`)
+      const hash = createHash('sha256')
+      let bytes = 0
+      try {
+        for await (const chunk of createReadStream(filePath) as AsyncIterable<Buffer>) {
+          hash.update(chunk)
+          bytes += chunk.byteLength
+        }
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+        throw error
+      }
+      const digest = hash.digest('hex')
+      if (bytes !== instance.bytes || digest !== instance.sha256) return undefined
+      verifiedFiles.push({
+        bytes,
+        fileName: `slice-${String(index + 1).padStart(4, '0')}.dcm`,
+        filePath,
+        sha256: digest,
+      })
+    }
+    return verifiedFiles
   }
 
   /**

@@ -290,6 +290,18 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     howToUseZh: '开启 → 保存 → 一键安全重启生效。全部目录严格只读且多层硬隐藏 Case Truth；非管理员自动隔离 /data/lakehouse 与 /data/catalog。',
     howToUseEn: 'Enable -> Save -> Safe Restart. Strictly read-only with Case Truth hard-hidden; non-admins are isolated from /data/lakehouse & /data/catalog.',
   },
+  'medical-spatial': {
+    titleZh: 'Medical Spatial 三维影像工作台（L4 Optional · 默认关闭）',
+    titleEn: 'Medical Spatial 3D Imaging (L4 Optional · Default OFF)',
+    summaryZh: '以无头 Core 回环侧车 + 同源白名单代理 + ClinMesh 原生 HTML5 2D Canvas MPR / WebGL2 3D 前端集成三维 DICOM / NIfTI 科研分割工作台与临床胸部 CT 只读三维 MPR 阅片；工作空间隔离于 Zone 2 `.data/medical-spatial/`，绝不混写业务库且内置助手默认关闭。',
+    summaryEn: 'Integrates a headless Core loopback sidecar + same-origin allowlisted proxy + native ClinMesh HTML5 Canvas MPR / WebGL2 3D frontend for DICOM/NIfTI research segmentation and strictly read-only clinical chest CT MPR viewing, isolated in Zone 2 `.data/medical-spatial/` with zero built-in third-party assistant.',
+    exampleLabelZh: '入口与配置',
+    exampleLabelEn: 'Entry & Config',
+    exampleCodeZh: '独立空间：/imaging 三维影像工作台 · 临床入口：胸部 CT 报告阅读窗「三维 MPR（只读）」\n环境变量：CLINMESH_MEDICAL_SPATIAL_ROOT（或 SERVER_ENTRY / WORKER_COMMAND）',
+    exampleCodeEn: 'Standalone space: /imaging 3D Imaging Workbench · Clinical: Chest CT report viewer "3D MPR (Read-only)"\nEnv: CLINMESH_MEDICAL_SPATIAL_ROOT (or SERVER_ENTRY / WORKER_COMMAND)',
+    howToUseZh: '按需开启 → 保存 → 重启生效；未安装外部运行时或缺少 Python 3.12 Worker 时返回清晰降级诊断，不影响核心 HIS 与 2D 阅片。',
+    howToUseEn: 'Enable -> Save -> Restart. Gracefully degrades with diagnostics if external runtime or Python 3.12 Worker is missing; core HIS and 2D viewing stay intact.',
+  },
 }
 
 export const PACK_KIND_HOVER_GUIDES: Readonly<Record<PackKind, StructuredHoverGuide>> = {

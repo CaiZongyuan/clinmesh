@@ -62,6 +62,8 @@ export default defineConfig({
         /^@duckdb\//,
         /^@earendil-works\/pi-ai(?:\/|$)/,
         /^@struktoai\/mirage-(?:core|node|pi-durable)(?:\/|$)/,
+        '@medical-spatial/host',
+        /^@medical-spatial\//,
         'quickjs-wasi',
         /^quickjs-wasi(?:\/|$)/,
       ],

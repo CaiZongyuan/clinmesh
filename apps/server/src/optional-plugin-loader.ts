@@ -17,7 +17,7 @@ type PluginEntryLoader = () => Promise<Record<string, unknown>>
 function discoverBundledPluginLoaders(): Readonly<Record<string, PluginEntryLoader>> | undefined {
   try {
     return import.meta.glob(
-      './modules/{drg-cn,remote-distribution,voice,fhir-interop,collaboration-canvas,imaging-viewer,lakehouse,agent-mirage}/index.ts',
+      './modules/{drg-cn,remote-distribution,voice,fhir-interop,collaboration-canvas,imaging-viewer,lakehouse,agent-mirage,medical-spatial}/index.ts',
     )
   } catch {
     return undefined

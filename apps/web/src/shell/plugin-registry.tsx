@@ -17,6 +17,9 @@ import {
   type ArtifactRemotesSettingsPageProps,
   type ClinicalResearchSpaceProps,
   type ImagingViewerSlotProps,
+  type MedicalSpatialClinicalViewerProps,
+  type MedicalSpatialSettingsProps,
+  type MedicalSpatialWorkbenchProps,
   type OpenArtifactCardProps,
   type OpenArtifactFrameProps,
   type OpenArtifactSettingsPageProps,
@@ -33,6 +36,9 @@ export {
   type ClinicalResearchSpaceProps,
   type ImagingViewerSlotProps,
   type ImagingViewerSource,
+  type MedicalSpatialClinicalViewerProps,
+  type MedicalSpatialSettingsProps,
+  type MedicalSpatialWorkbenchProps,
   type OpenArtifactCardProps,
   type OpenArtifactCardTarget,
   type OpenArtifactContentBlock,
@@ -175,6 +181,10 @@ const LazyCollaborationCanvasSettings = createPluginLazyComponent('collaboration
 const LazyCollaborationCanvasCard = createPluginLazyComponent('collaboration-canvas', mod => mod.OpenArtifactCard)
 const LazyCollaborationCanvasFrame = createPluginLazyComponent('collaboration-canvas', mod => mod.OpenArtifactFrame)
 const LazyCollaborationCanvasPersonalTab = createPluginLazyComponent('collaboration-canvas', mod => mod.PersonalAgentCanvasTab)
+const LazyMedicalSpatialWorkbench = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialWorkbench)
+const LazyMedicalSpatialClinicalViewer = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialClinicalViewer)
+const LazyMedicalSpatialEngineSettings = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialEngineSettings ?? (() => null))
+const LazyMedicalSpatialViewerPreferencesSettings = createPluginLazyComponent('medical-spatial', mod => mod.MedicalSpatialViewerPreferencesSettings ?? (() => null))
 
 function PluginDisabledNotice({
   locale,
@@ -242,6 +252,61 @@ export function ClinicalResearchSpaceSlot(props: ClinicalResearchSpaceProps): Re
   return (
     <Suspense fallback={<div className="p-6"><Skeleton className="h-32 w-full" /></div>}>
       <LazyClinicalResearchSpace {...props} />
+    </Suspense>
+  )
+}
+
+export function MedicalSpatialWorkbenchSlot(props: MedicalSpatialWorkbenchProps): React.JSX.Element {
+  const registry = usePluginRegistry()
+  if (!registry.isEnabled('medical-spatial')) {
+    return (
+      <PluginDisabledNotice
+        installed={registry.isInstalled('medical-spatial')}
+        locale={props.locale}
+        pluginNameEn="Medical Spatial 3D Imaging"
+        pluginNameZh="Medical Spatial 三维影像工作台"
+      />
+    )
+  }
+  return (
+    <Suspense fallback={<div className="p-6"><Skeleton className="h-64 w-full" /></div>}>
+      <LazyMedicalSpatialWorkbench {...props} />
+    </Suspense>
+  )
+}
+
+export function MedicalSpatialClinicalViewerSlot(props: MedicalSpatialClinicalViewerProps): React.JSX.Element | null {
+  const registry = usePluginRegistry()
+  if (!registry.isEnabled('medical-spatial')) return null
+  return (
+    <Suspense
+      fallback={(
+        <p className="p-4 text-sm text-muted-foreground" role="status">
+          {props.locale === 'zh-CN' ? '正在加载三维 MPR 阅片插件…' : 'Loading 3D MPR viewer plugin…'}
+        </p>
+      )}
+    >
+      <LazyMedicalSpatialClinicalViewer {...props} />
+    </Suspense>
+  )
+}
+
+export function MedicalSpatialEngineSettingsSlot(props: MedicalSpatialSettingsProps): React.JSX.Element | null {
+  const registry = usePluginRegistry()
+  if (!registry.isEnabled('medical-spatial')) return null
+  return (
+    <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+      <LazyMedicalSpatialEngineSettings {...props} />
+    </Suspense>
+  )
+}
+
+export function MedicalSpatialViewerPreferencesSettingsSlot(props: MedicalSpatialSettingsProps): React.JSX.Element | null {
+  const registry = usePluginRegistry()
+  if (!registry.isEnabled('medical-spatial')) return null
+  return (
+    <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+      <LazyMedicalSpatialViewerPreferencesSettings {...props} />
     </Suspense>
   )
 }

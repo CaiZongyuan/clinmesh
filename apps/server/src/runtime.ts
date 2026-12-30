@@ -233,6 +233,8 @@ import type {
   RuntimeFhirInteropHandle,
   RuntimeImagingViewerHandle,
   RuntimeLakehouseHandle,
+  RuntimeMedicalSpatialHandle,
+  RuntimeMedicalSpatialOptions,
   RuntimeRemoteDistributionHandle,
   RuntimeVoiceHandle,
 } from './optional-plugin-ports.ts'
@@ -262,6 +264,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** Test-only lazy codemode runtime loader override. */
   codemodeRuntimeLoader?: CodemodeRuntimeLoader
   openArtifact?: RuntimeCollaborationCanvasOptions
+  medicalSpatial?: RuntimeMedicalSpatialOptions
   /** Optional directory override for checking/loading optional plugins (used by plugin deletability tests). */
   pluginsRootDir?: string
   llmAllowPrivateHosts?: readonly string[]
@@ -518,6 +521,7 @@ export interface ClinMeshFullRuntime {
   readonly investigation: CaseSimulationService['investigation']
   readonly laboratoryServicePublisher: LaboratoryServicePublisher
   readonly lakehouse: RuntimeLakehouseHandle | undefined
+  readonly medicalSpatial: RuntimeMedicalSpatialHandle | undefined
   readonly moduleHost: ModuleHost
   readonly openArtifact: RuntimeCollaborationCanvasHandle | undefined
   readonly outpatient: OutpatientService
@@ -890,6 +894,7 @@ async function bootClinMeshRuntime(
   let imagingViewerPortToken: PortToken<RuntimeImagingViewerHandle> | undefined
   let lakehousePortToken: PortToken<RuntimeLakehouseHandle> | undefined
   let agentMiragePortToken: PortToken<RuntimeAgentMirageHandle> | undefined
+  let medicalSpatialPortToken: PortToken<RuntimeMedicalSpatialHandle> | undefined
 
   const resolveDrgCn = (): RuntimeDrgCnHandle | undefined => (
     drgCnPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(drgCnPortToken)
@@ -914,6 +919,9 @@ async function bootClinMeshRuntime(
   )
   const resolveAgentMirage = (): RuntimeAgentMirageHandle | undefined => (
     agentMiragePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(agentMiragePortToken)
+  )
+  const resolveMedicalSpatial = (): RuntimeMedicalSpatialHandle | undefined => (
+    medicalSpatialPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(medicalSpatialPortToken)
   )
   const ownsTelemetry = !(options.telemetry instanceof ClinMeshTelemetry)
   let telemetryRef: ClinMeshTelemetry | undefined
@@ -1444,6 +1452,19 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         })
       }),
+      registerOptionalPlugin('medical-spatial', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createMedicalSpatialModule: (opts?: Record<string, unknown>) => ModuleDefinition
+          MEDICAL_SPATIAL_PORT: PortToken<RuntimeMedicalSpatialHandle>
+        }>('medical-spatial', pluginLocationOptions)
+        medicalSpatialPortToken = mod.MEDICAL_SPATIAL_PORT
+        return mod.createMedicalSpatialModule({
+          trustedOrigins: options.trustedOrigins,
+          runtimeDataDir: resolvedRuntimeDataDir,
+          ...(options.medicalSpatial === undefined ? {} : { medicalSpatial: options.medicalSpatial }),
+          ...clockOptions,
+        })
+      }),
     ])
 
     const runtimeAssemblyPath = options.dataGovernance?.runtimeAssemblyPath
@@ -1698,6 +1719,9 @@ async function bootClinMeshRuntime(
     }
     if (moduleHost.bootedModules.includes('agent-mirage') && agentMiragePortToken === undefined) {
       agentMiragePortToken = (await loadOptionalPluginEntry<{ AGENT_MIRAGE_PORT: PortToken<RuntimeAgentMirageHandle> }>('agent-mirage', pluginLocationOptions)).AGENT_MIRAGE_PORT
+    }
+    if (moduleHost.bootedModules.includes('medical-spatial') && medicalSpatialPortToken === undefined) {
+      medicalSpatialPortToken = (await loadOptionalPluginEntry<{ MEDICAL_SPATIAL_PORT: PortToken<RuntimeMedicalSpatialHandle> }>('medical-spatial', pluginLocationOptions)).MEDICAL_SPATIAL_PORT
     }
 
     const identity = moduleHost.ports.resolve(IDENTITY_PORT)
@@ -2306,6 +2330,9 @@ async function bootClinMeshRuntime(
       laboratoryServicePublisher: resolvedLabPublisher,
       get lakehouse(): RuntimeLakehouseHandle | undefined {
         return resolveLakehouse()
+      },
+      get medicalSpatial(): RuntimeMedicalSpatialHandle | undefined {
+        return resolveMedicalSpatial()
       },
       moduleHost,
       get openArtifact(): RuntimeCollaborationCanvasHandle | undefined {

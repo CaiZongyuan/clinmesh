@@ -61,6 +61,7 @@ async function main(): Promise<void> {
     ...(config.launch === undefined ? {} : { launch: config.launch }),
     pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
+    ...(config.medicalSpatial === undefined ? {} : { medicalSpatial: config.medicalSpatial }),
     localProviders: { enabled: config.localCliProvidersEnabled },
     integrationProbeEndpoints: config.integrationProbeEndpoints,
     llmAllowPrivateHosts: config.llmAllowPrivateHosts,

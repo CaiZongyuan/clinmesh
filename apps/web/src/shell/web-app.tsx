@@ -61,6 +61,7 @@ import {
 } from './page-practitioner-role.ts'
 import {
   ClinicalResearchSpaceSlot,
+  MedicalSpatialWorkbenchSlot,
   PluginRegistryProvider,
 } from './plugin-registry.tsx'
 import { WebPreferencesProvider, useWebPreferences } from './preferences-context.tsx'
@@ -133,6 +134,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
+  const [mountedImagingScopeKey, setMountedImagingScopeKey] = useState<string | null>(null)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
 
   const session = useQuery({
@@ -183,6 +185,27 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const worldMode = session.data?.worldMode
   const enabledModules = session.data?.enabledModules
   const demoProfile = session.data?.demoProfile
+  const sessionScopeKey = getSessionScopeKey(session.data)
+  const medicalSpatialPluginEnabled = pluginEnabledModules.includes('medical-spatial')
+  const imagingSectionVisible = session.data !== undefined
+    && activeSection === 'imagingSpace'
+    && isAppSectionEnabled('imagingSpace', session.data.enabledModules, runtimeDisabled, session.data.demoProfile)
+
+  useEffect(() => {
+    if (sessionScopeKey === null || !medicalSpatialPluginEnabled) {
+      setMountedImagingScopeKey(null)
+      return
+    }
+    if (imagingSectionVisible) {
+      setMountedImagingScopeKey(sessionScopeKey)
+      return
+    }
+    if (isSettingsSection(activeSection)) {
+      setMountedImagingScopeKey(null)
+      return
+    }
+    setMountedImagingScopeKey(current => (current === sessionScopeKey ? current : null))
+  }, [activeSection, imagingSectionVisible, medicalSpatialPluginEnabled, sessionScopeKey])
 
   useEffect(() => {
     if (worldMode !== 'sandbox') return
@@ -281,6 +304,13 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const sectionDisabledByDemoProfile = !sectionEnabled
     && session.data.demoProfile === 'm1-outpatient'
     && (effectiveSection === 'careOperations' || effectiveSection === 'inpatient')
+  const showImagingSpace = sectionEnabled && effectiveSection === 'imagingSpace'
+  const keepImagingMounted = showImagingSpace || (
+    !isSettingsSection(effectiveSection)
+    && medicalSpatialPluginEnabled
+    && sessionScopeKey !== null
+    && mountedImagingScopeKey === sessionScopeKey
+  )
   const zh = preferences.locale === 'zh-CN'
 
   return (
@@ -314,7 +344,23 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             <AlertDescription>{getWorkspaceErrorMessage(signOutRequest.error, messages)}</AlertDescription>
           </Alert>
         ) : null}
-        {!sectionEnabled ? (
+        {keepImagingMounted ? (
+          <div
+            aria-hidden={!showImagingSpace || undefined}
+            className={showImagingSpace ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+            data-keepalive-hidden={showImagingSpace ? undefined : 'true'}
+            data-testid="imaging-space-keepalive-host"
+            inert={!showImagingSpace || undefined}
+          >
+            <MedicalSpatialWorkbenchSlot
+              headerActive={showImagingSpace}
+              key={sessionScopeKey ?? 'imaging-space'}
+              locale={preferences.locale}
+              session={session.data}
+            />
+          </div>
+        ) : null}
+        {showImagingSpace ? null : !sectionEnabled ? (
           <section className="mx-auto flex w-full max-w-lg flex-col justify-center gap-3 p-6">
             <Card>
               <CardHeader>
@@ -376,7 +422,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             onNavigate={path => handleJump(path)}
             session={session.data}
           />
-        ) : (
+        ) : effectiveSection === 'imagingSpace' ? null : (
           <RoleWorkspace
             activeSection={effectiveSection}
             locale={preferences.locale}

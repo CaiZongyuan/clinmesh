@@ -48,6 +48,8 @@ export {
   type ImagingResult,
   type ImagingStudyAccess,
   type ImagingStudyReadErrorCode,
+  type VerifiedCtDicomFile,
+  type VerifiedCtDicomSource,
   type LaboratorySimulationResultSnapshot,
   type PathologyResult,
   type PathologyStudyAccess,

@@ -36,6 +36,7 @@ const EXTRACTED_PLUGIN_IDS = [
   'remote-distribution',
   'imaging-viewer',
   'lakehouse',
+  'medical-spatial',
 ] as const satisfies readonly OptionalPluginModuleId[]
 
 async function signIn(
@@ -154,8 +155,8 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
     }
   })
 
-  it('unifies preset defaults across all 8 optional plugins and eliminates DEFAULT_ENABLED_MODULE_IDS vs startup-seed divergence', async () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(23)
+  it('unifies preset defaults across all 9 optional plugins and eliminates DEFAULT_ENABLED_MODULE_IDS vs startup-seed divergence', async () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(24)
     expect([...OPTIONAL_PLUGIN_MODULE_IDS]).toEqual([
       'drg-cn',
       'remote-distribution',
@@ -165,6 +166,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
       'imaging-viewer',
       'lakehouse',
       'agent-mirage',
+      'medical-spatial',
     ])
     expect([...NON_OPTIONAL_MODULE_IDS]).toHaveLength(15)
 
@@ -183,7 +185,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
     const fullHospitalDefaults = getPresetDefaultEnabledModuleIds({ preset: 'full-hospital' })
     expect(fullHospitalDefaults).toEqual([...DEFAULT_ENABLED_MODULE_IDS])
     expect(fullHospitalDefaults).toEqual(expect.arrayContaining(['drg-cn', 'voice', 'fhir-interop', 'imaging-viewer']))
-    for (const offByDefault of ['collaboration-canvas', 'remote-distribution', 'lakehouse', 'agent-mirage'] as const) {
+    for (const offByDefault of ['collaboration-canvas', 'remote-distribution', 'lakehouse', 'agent-mirage', 'medical-spatial'] as const) {
       expect(fullHospitalDefaults).not.toContain(offByDefault)
     }
 
@@ -221,6 +223,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
     expect(runtime.remoteDistribution).toBeUndefined()
     expect(runtime.lakehouse).toBeUndefined()
     expect(runtime.agentMirage).toBeUndefined()
+    expect(runtime.medicalSpatial).toBeUndefined()
 
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
@@ -231,6 +234,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
       ['/api/data/v1/remotes/local-dev/packs', 'remote-distribution'],
       ['/api/data/v1/lakehouse/status', 'lakehouse'],
       ['/api/agent/mirage/v1/status', 'agent-mirage'],
+      ['/api/medical-spatial/v1/status', 'medical-spatial'],
     ] as const) {
       const resp = await runtime.app.request(path, { headers: { cookie: adminCookie } })
       expect(resp.status, `${path} should be 503`).toBe(503)
@@ -254,6 +258,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
     expect(opsPayload.bootedModules).not.toContain('collaboration-canvas')
     expect(opsPayload.bootedModules).not.toContain('remote-distribution')
     expect(opsPayload.bootedModules).not.toContain('lakehouse')
+    expect(opsPayload.bootedModules).not.toContain('medical-spatial')
   })
 
   it('rejects enabling missing plugins with PLUGIN_NOT_INSTALLED while booting cleanly when missing plugins stay disabled', async () => {
@@ -293,6 +298,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
     expect(runtime.moduleHost.bootedModules).not.toContain('collaboration-canvas')
     expect(runtime.moduleHost.bootedModules).not.toContain('remote-distribution')
     expect(runtime.moduleHost.bootedModules).not.toContain('lakehouse')
+    expect(runtime.moduleHost.bootedModules).not.toContain('medical-spatial')
 
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 

@@ -24,6 +24,7 @@ import {
   newIdempotencyKey,
   resolveAdministratorRoleId,
 } from '../../shell/api-client.ts'
+import { buildClinicalImagingScopeKey } from '../../shell/plugin-contracts.ts'
 import {
   ImagingViewerSlot,
   useIsPluginEnabled,
@@ -258,7 +259,15 @@ function ImagingRequestItem({ actionContext, actions, active, locale, request, s
             </Alert>
           ) : (
             <div className="mt-2">
-              <ImagingViewerSlot key={display.generation} locale={locale} onFrameShown={handleFrameShown} source={source} />
+              <ImagingViewerSlot
+                clinicalContext={{
+                  scopeKey: buildClinicalImagingScopeKey(actions.session?.actor, request.id, studyId),
+                }}
+                key={buildClinicalImagingScopeKey(actions.session?.actor, String(display.generation))}
+                locale={locale}
+                onFrameShown={handleFrameShown}
+                source={source}
+              />
             </div>
           )}
           {request.previousReports.length === 0 ? null : (

@@ -29,12 +29,15 @@ export function GlobalCommandPalette({
   onToggleAssistant,
 }: CommandPaletteProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const lakehouseEnabled = usePluginRegistry().isEnabled('lakehouse')
+  const registry = usePluginRegistry()
+  const lakehouseEnabled = registry.isEnabled('lakehouse')
+  const medicalSpatialEnabled = registry.isEnabled('medical-spatial')
   const enabledModules = useActiveEnabledModules(session)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const chatEnabled = isSpaceEnabled('chat', enabledModules, runtimeDisabled)
   const agentsEnabled = isSpaceEnabled('agents', enabledModules, runtimeDisabled)
   const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', enabledModules, runtimeDisabled)
+  const imagingEnabled = medicalSpatialEnabled && isSpaceEnabled('imaging', enabledModules, runtimeDisabled)
   const { appearance, resolvedColorMode, setRailMode, setColorMode, stopThemePreview } = useAppearance()
   const closePalette = () => {
     stopThemePreview()
@@ -88,6 +91,11 @@ export function GlobalCommandPalette({
     event.preventDefault()
     onNavigate('/research')
   })
+  useShortcut('alt+5', event => {
+    if (!imagingEnabled) return
+    event.preventDefault()
+    onNavigate('/imaging')
+  })
 
   return (
     <CommandDialog
@@ -104,6 +112,7 @@ export function GlobalCommandPalette({
           chatEnabled={chatEnabled}
           clinicalHomePath={clinicalHomePath}
           closePalette={closePalette}
+          imagingEnabled={imagingEnabled}
           locale={locale}
           onNavigate={onNavigate}
           researchEnabled={researchEnabled}

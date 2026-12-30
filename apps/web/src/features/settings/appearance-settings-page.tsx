@@ -77,6 +77,7 @@ import {
   useConsultationPipPreferences,
   type ConsultationPipSnapPreset,
 } from '../../shell/consultation-pip-preferences.ts'
+import { MedicalSpatialViewerPreferencesSettingsSlot } from '../../shell/plugin-registry.tsx'
 import type { FontSizePreference } from '../../shell/preferences.ts'
 import {
   SettingsCard,
@@ -898,6 +899,8 @@ export function AppearanceSettingsPage({
             </SettingsRow>
           </SettingsCard>
         </SettingsSection>
+
+        <MedicalSpatialViewerPreferencesSettingsSlot locale={locale} />
       </div>
 
       {/* Live Preview Floating Pill */}

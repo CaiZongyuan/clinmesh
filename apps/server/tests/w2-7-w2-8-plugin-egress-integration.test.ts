@@ -78,8 +78,8 @@ async function updatePolicy(
   return response.json()
 }
 
-describe('W2-7 × W2-8 插件出口部署策略接线与 8 插件能力矩阵端到端回归', () => {
-  it('在 /api/assembly/v1/capabilities 动态回显全部 8 个可选插件，并在 plugin-write-business-db 关闭时阻断 PUT /api/assembly/v1/profile 开启 collaboration-canvas', async () => {
+describe('W2-7 × W2-8 插件出口部署策略接线与 9 插件能力矩阵端到端回归', () => {
+  it('在 /api/assembly/v1/capabilities 动态回显全部 9 个可选插件，并在 plugin-write-business-db 关闭时阻断 PUT /api/assembly/v1/profile 开启 collaboration-canvas', async () => {
     const dir = makeTempDir('clinmesh-batch-b-cap-profile-')
     const runtime = await createClinMeshRuntime({
       ...TEST_AUTH_DEFAULTS,
@@ -96,14 +96,14 @@ describe('W2-7 × W2-8 插件出口部署策略接线与 8 插件能力矩阵端
     try {
       const adminCookie = await signIn(runtime.app, 'admin@demo.clinmesh.local')
 
-      // 1. 能力矩阵列出全部 8 个 optional 插件（含 W2-7 新增 3 个插件）及默认启停状态
+      // 1. 能力矩阵列出全部 9 个 optional 插件及默认启停状态
       const capResp = await runtime.app.request('/api/assembly/v1/capabilities', {
         headers: { cookie: adminCookie },
       })
       expect(capResp.status).toBe(200)
       const cap = capabilityMatrixResponseSchema.parse(await capResp.json())
 
-      expect(cap.plugins).toHaveLength(8)
+      expect(cap.plugins).toHaveLength(9)
       expect(cap.plugins.map(p => p.moduleId)).toEqual([...OPTIONAL_PLUGIN_MODULE_IDS])
       expect(Object.fromEntries(cap.plugins.map(p => [p.moduleId, p.enabled]))).toEqual({
         'drg-cn': true,
@@ -114,6 +114,7 @@ describe('W2-7 × W2-8 插件出口部署策略接线与 8 插件能力矩阵端
         'imaging-viewer': true,
         lakehouse: false,
         'agent-mirage': false,
+        'medical-spatial': false,
       })
       expect(cap.deploymentPolicy.find(item => item.item === 'plugin-write-business-db')?.allowed).toBe(false)
 
@@ -404,7 +405,7 @@ describe('W2-7 × W2-8 插件出口部署策略接线与 8 插件能力矩阵端
           headers: { cookie: adminCookie },
         })).json(),
       )
-      expect(cap.plugins).toHaveLength(8)
+      expect(cap.plugins).toHaveLength(9)
       expect(cap.plugins.find(p => p.moduleId === 'remote-distribution')?.enabled).toBe(true)
       expect(cap.plugins.find(p => p.moduleId === 'lakehouse')?.enabled).toBe(true)
       expect(cap.deploymentPolicy.find(p => p.item === 'remote-distribution')?.allowed).toBe(false)

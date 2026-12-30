@@ -17,6 +17,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   | 'previsitMultiStepProvider'
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
+  | 'medicalSpatial'
   | 'mockResponder' | 'mockTokensPerSecond' | 'enabledModules' | 'deploymentPolicy' | 'demoProfile' | 'voice' | 'onPremSpeechEndpoints'
 >> & {
   readonly extraEnabledModules?: readonly ClinMeshModuleId[] | undefined

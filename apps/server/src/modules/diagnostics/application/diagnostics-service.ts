@@ -572,6 +572,13 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#imagingReader.readStudyBlock(context, studyId, position)
   }
 
+  async resolveVerifiedCtDicomSource(
+    context: ActorContext,
+    studyId: string,
+  ) {
+    return this.#imagingReader.resolveVerifiedCtDicomSource(context, studyId)
+  }
+
   async describeImagingAsset(context: ActorContext, assetId: string) {
     return this.#imagingReader.describeAsset(context, assetId)
   }

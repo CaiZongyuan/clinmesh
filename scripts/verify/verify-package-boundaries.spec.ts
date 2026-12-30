@@ -2210,6 +2210,7 @@ export const leaked = refAdapter
       'fhir-interop',
       'imaging-viewer',
       'lakehouse',
+      'medical-spatial',
       'remote-distribution',
       'voice',
     ])
@@ -2217,6 +2218,7 @@ export const leaked = refAdapter
       'collaboration-canvas',
       'imaging-viewer',
       'lakehouse',
+      'medical-spatial',
       'remote-distribution',
     ])
 
@@ -2237,13 +2239,24 @@ import { x } from '../../drg-cn/index.ts'
 export const badDrg = x
 `,
       'apps/server/src/modules/drg-cn/index.ts': 'export const x = 1\n',
+      'apps/server/src/modules/medical-spatial/index.ts': 'export const ms = 1\n',
+      'apps/server/src/modules/diagnostics/application/bad-spatial.ts': `
+import { ms } from '../../medical-spatial/index.ts'
+import { createStudioRuntime } from '@medical-spatial/host/runtime'
+import { init } from '@cornerstonejs/core'
+export const badSpatial = [ms, createStudioRuntime, init]
+`,
       'apps/web/src/plugins/imaging-viewer/plugin.tsx': 'export const ImagingViewer = () => null\n',
       'apps/web/src/plugins/collaboration-canvas/plugin.tsx': 'export const OpenArtifactFrame = () => null\n',
+      'apps/web/src/plugins/medical-spatial/plugin.tsx': 'export const MedicalSpatialWorkbench = () => null\n',
       'apps/web/src/plugins/unknown-plugin/plugin.tsx': 'export const nope = 1\n',
       'apps/web/src/features/outpatient/bad-imaging.tsx': `
 import { ImagingViewer } from '../../plugins/imaging-viewer/plugin.tsx'
+import { MedicalSpatialWorkbench } from '../../plugins/medical-spatial/plugin.tsx'
 import OpenSeadragon from 'openseadragon'
-export const bad = [ImagingViewer, OpenSeadragon]
+import { init as initCs } from '@cornerstonejs/core'
+import { MedicalSpatial } from '@medical-spatial/host/react'
+export const bad = [ImagingViewer, MedicalSpatialWorkbench, OpenSeadragon, initCs, MedicalSpatial]
 `,
       'apps/web/src/shell/bad-canvas.tsx': `
 import { OpenArtifactFrame } from '../plugins/collaboration-canvas/plugin.tsx'
@@ -2257,8 +2270,14 @@ export const bad = [OpenArtifactFrame, embedArtifact]
     expect(badResult.errors.some(e => e.includes('agent-runtime/application/bad-canvas.ts') && e.includes('@open-artifact/harness-kit'))).toBe(true)
     expect(badResult.errors.some(e => e.includes('data-governance/application/bad-remote.ts') && e.includes('remote-distribution'))).toBe(true)
     expect(badResult.errors.some(e => e.includes('inpatient/application/bad-drg.ts') && e.includes('drg-cn'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('diagnostics/application/bad-spatial.ts') && e.includes('medical-spatial'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('diagnostics/application/bad-spatial.ts') && e.includes('@medical-spatial/host/runtime'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('diagnostics/application/bad-spatial.ts') && e.includes('@cornerstonejs/core'))).toBe(true)
     expect(badResult.errors.some(e => e.includes('plugins/unknown-plugin/plugin.tsx') && e.includes('WEB_PLUGIN_IDS'))).toBe(true)
     expect(badResult.errors.some(e => e.includes('features/outpatient/bad-imaging.tsx') && e.includes('imaging-viewer'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('features/outpatient/bad-imaging.tsx') && e.includes('medical-spatial'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('features/outpatient/bad-imaging.tsx') && e.includes('@medical-spatial/host/react'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('features/outpatient/bad-imaging.tsx') && e.includes('@cornerstonejs/core'))).toBe(true)
     expect(badResult.errors.some(e => e.includes('features/outpatient/bad-imaging.tsx') && e.includes('openseadragon'))).toBe(true)
     expect(badResult.errors.some(e => e.includes('shell/bad-canvas.tsx') && e.includes('collaboration-canvas'))).toBe(true)
     expect(badResult.errors.some(e => e.includes('shell/bad-canvas.tsx') && e.includes('@open-artifact/harness-kit/embed'))).toBe(true)
@@ -2267,6 +2286,10 @@ export const bad = [OpenArtifactFrame, embedArtifact]
       'apps/server/src/modules/collaboration-canvas/application/svc.ts': `
 import type { Protocol } from '@open-artifact/protocol'
 export type GoodServerCanvas = Protocol
+`,
+      'apps/server/src/modules/medical-spatial/application/adapter.ts': `
+import type { StudioRuntime } from '@medical-spatial/host/runtime'
+export type GoodServerSpatial = StudioRuntime
 `,
       'apps/web/src/shell/plugin-contracts.ts': 'export interface ViewerProps { id: string }\n',
       'apps/web/src/shell/plugin-registry.tsx': `
@@ -2326,7 +2349,7 @@ export async function loadAllowlistedPlugin(url: string) {
   })
 })
 
-it.each(['preact', 'zod', 'chart.js', '@clinmesh/openui/clinical', '@tanstack/react-query', '../../web/src/app.tsx', '@clinmesh/contracts', '@clinmesh/core'])('blocks indirect patient dependency %s', dep => {
+it.each(['preact', 'zod', 'chart.js', '@clinmesh/openui/clinical', '@tanstack/react-query', '../../web/src/app.tsx', '@clinmesh/contracts', '@clinmesh/core', '@medical-spatial/host/react', '@cornerstonejs/core'])('blocks indirect patient dependency %s', dep => {
   const root = createFixture({
     'apps/patient-h5/src/main.tsx': "import './helper.ts'",
     'apps/patient-h5/src/helper.ts': 'void import(' + JSON.stringify(dep) + ')',
