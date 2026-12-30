@@ -198,6 +198,37 @@ function staffModuleManifest(): Plugin {
 }
 
 const contractsRoot = `${resolve(import.meta.dirname, '../../packages/contracts/src').replaceAll('\\', '/')}/`
+
+// Rollup keeps every top-level `z.object(...)` of an included module because it cannot prove the call pure.
+// Contract declarations only construct values, so unreferenced ones may be dropped.
+export function pureContractDeclarationsPlugin(): Plugin {
+  return {
+    name: 'clinmesh-pure-contract-declarations',
+    apply: 'build',
+    transform(code, id) {
+      if (!id.startsWith(contractsRoot)) return null
+      const starts = new Set<number>()
+      const visit = (value: unknown): void => {
+        if (Array.isArray(value)) return value.forEach(visit)
+        if (value === null || typeof value !== 'object') return
+        const node = value as { type?: string; start?: number }
+        if (node.type !== undefined && /Function|Class/.test(node.type)) return
+        if ((node.type === 'CallExpression' || node.type === 'NewExpression') && node.start !== undefined) starts.add(node.start)
+        Object.values(node).forEach(visit)
+      }
+      for (const statement of this.parse(code).body) {
+        const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement
+        if (declaration?.type === 'VariableDeclaration') visit(declaration)
+      }
+      let result = code
+      for (const start of [...starts].sort((a, b) => b - a)) {
+        result = `${result.slice(0, start)}/*#__PURE__*/ ${result.slice(start)}`
+      }
+      return { code: result, map: null }
+    },
+  }
+}
+
 const declarationOnlyModules = new Set([
   '../../packages/ui/src/components/message-scroller.tsx',
   'src/features/pharmacy/index.ts',
@@ -236,7 +267,7 @@ export function createWebDevProxy(
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin(), retryFailedImports(), staffModuleManifest()],
+  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin(), retryFailedImports(), pureContractDeclarationsPlugin(), staffModuleManifest()],
   build: {
     manifest: true,
     rollupOptions: {
