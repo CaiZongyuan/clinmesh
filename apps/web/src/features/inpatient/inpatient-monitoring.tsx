@@ -428,13 +428,13 @@ export function InpatientMonitoring({
           : formatShortShanghaiDay(activeDailyFluidBalance.businessDay))
       : null
   const fluidModeDescription = fluidBalanceMode === 'nursing-day-07'
-    ? t('三甲护理统计日口径：每日 07:00–次日 07:00（北京时间），早交班与三测单同口径汇总', 'Tertiary nursing-day cutoff: 07:00–next day 07:00 (UTC+8)')
+    ? t('三甲护理统计日规则：每日 07:00–次日 07:00（北京时间），早交班与三测单同步汇总', 'Tertiary nursing-day cutoff: 07:00–next day 07:00 (UTC+8)')
     : fluidBalanceMode === 'rolling-24h' && rolling24hBalance
       ? t(
           `滚动 24h 实时窗口：${formatShanghaiMinute(rolling24hBalance.windowStart).slice(5)} 至 ${formatShanghaiMinute(rolling24hBalance.windowEnd).slice(5)}（北京时间）`,
           `Rolling 24h window: ${formatShanghaiMinute(rolling24hBalance.windowStart).slice(5)} – ${formatShanghaiMinute(rolling24hBalance.windowEnd).slice(5)} (UTC+8)`,
         )
-      : t('自然日口径：每日 00:00–24:00（北京时间），与床日费及自然日三测单列一致', 'Natural day cutoff: 00:00–24:00 (UTC+8), aligned with daily bed fees')
+      : t('自然日规则：每日 00:00–24:00（北京时间），与床日费及自然日三测单列一致', 'Natural day cutoff: 00:00–24:00 (UTC+8), aligned with daily bed fees')
 
   const glucoseGridDay = singleFocusedDay
     ?? filteredGlucose.at(-1)?.businessDay
@@ -891,7 +891,7 @@ export function InpatientMonitoring({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <ToggleGroup
-                aria-label={t('切换出入量统计口径', 'Switch fluid balance statistical cutoff')}
+                aria-label={t('切换出入量统计周期', 'Switch fluid balance statistical period')}
                 data-testid="fluid-balance-mode-switch"
                 data-view-switch=""
                 size="sm"

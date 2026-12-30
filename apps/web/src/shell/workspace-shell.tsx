@@ -1096,6 +1096,7 @@ function SettingsNavigationSidebar({
 }
 
 const NARROW_RIGHT_RAIL_MEDIA_QUERY = '(max-width: 1023px)'
+const INPATIENT_NARROW_RIGHT_RAIL_MEDIA_QUERY = '(max-width: 1279px)'
 const COMPACT_RAIL_MEDIA_QUERY = '(max-width: 767px)'
 
 function useViewportMediaQuery(query: string): boolean {
@@ -1149,7 +1150,9 @@ export function WorkspaceShell({
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
   const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
-  const isNarrowRightRailViewport = useViewportMediaQuery(NARROW_RIGHT_RAIL_MEDIA_QUERY)
+  const isNarrowRightRailViewport = useViewportMediaQuery(
+    activeSection === 'inpatient' ? INPATIENT_NARROW_RIGHT_RAIL_MEDIA_QUERY : NARROW_RIGHT_RAIL_MEDIA_QUERY,
+  )
   const isCompactRailViewport = useViewportMediaQuery(COMPACT_RAIL_MEDIA_QUERY)
   const showHeaderUserMenu = isCompactRailViewport || appearance.railMode === 'hidden'
   const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
