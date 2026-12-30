@@ -51,6 +51,7 @@ import type { AmbientRunStatusEvent, AmbientVoiceReaderPort } from '../ports.ts'
 import {
   formatTurnProgressSummary,
   hasExplicitReproductiveQuote,
+  mentionsRelativeReproductiveHistory,
   normalizeAmbientError,
   type ConsultationFactsCollectionResult,
 } from '../domain/ambient-reliability.ts'
@@ -282,7 +283,7 @@ function readCurrentFieldValues(
 }
 
 type CandidateProposal = NonNullable<ReturnType<typeof ambientModelOutputSchema.parse>['proposals']>[number]
-/** `patientSelf`：患者本人陈述且说的是本人情况。 */
+/** `patientSelf`：患者本人陈述且未涉及亲友，月经史与孕产史仅采信这类来源。 */
 type DraftSourceEntry = { kind: string; concept?: string; patientSelf?: boolean; text: string; ref: ChangesetSourceReference }
 
 type EvaluatedCandidate =
@@ -1239,7 +1240,7 @@ export class AmbientTriggerService {
           ...baseSources,
           ...speechSlice.map(seg => ({
             kind: 'consultation',
-            patientSelf: seg.speaker === 'patient',
+            patientSelf: seg.speaker === 'patient' && !mentionsRelativeReproductiveHistory(seg.text),
             text: seg.text,
             ref: { reference: `AmbientScribeSegment/${seg.sessionId}.${seg.seq}`, versionId: '1' },
           })),

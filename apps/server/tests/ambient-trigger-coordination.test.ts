@@ -378,6 +378,26 @@ describe('后台病历整理调度与分批起草', () => {
     }
   })
 
+  it('听写中患者谈及亲属的月经生育情况不写入本人病史，谈自己时照常采用', async () => {
+    const cases = [
+      ['我女儿月经正常', '月经正常', false],
+      ['我妈五十岁。她绝经两年了', '绝经两年了', false],
+      ['我月经正常', '月经正常', true],
+      ['我大姨妈一直很准，月经周期 28 天', '月经周期 28 天', true],
+      ['我顺产了一个女儿', '顺产了一个女儿', true],
+    ] as const
+    for (const [text, sourceQuote, accepted] of cases) {
+      const h = harness()
+      h.state.segments = [{ text, speaker: 'patient' }]
+      h.hooks.draft = () => ({ summaryZh: '已整理', proposals: [
+        { field: 'menstrualHistory', value: sourceQuote, rationale: '自述', sourceQuote, sourceKind: 'consultation' },
+      ] })
+      h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+      await h.idle()
+      expect(h.proposed, text).toEqual(accepted ? [['clinicalNote.menstrualHistory']] : [])
+    }
+  })
+
   it('口述查体排除已标为患者或其他人的句段，未标说话人的实时口述仍可用', async () => {
     for (const [speaker, accepted] of [['doctor', true], [null, true], ['patient', false], ['other', false]] as const) {
       const h = harness()

@@ -85,6 +85,7 @@ export function useAmbientRecordControls(caseId: string, options: {
     && latestAmbient?.outcome !== 'all-rejected'
     && latestAmbient?.outcome !== 'proposal-failed'
     && latestAmbient?.outcome !== 'no-changes'
+    && latestAmbient?.outcome !== 'partial-applied'
     && !latestAmbient?.coverage?.truncated
 
   const summary = reviewQuery.isError
@@ -111,7 +112,9 @@ export function useAmbientRecordControls(caseId: string, options: {
             ? (zh ? '已暂停后台整理' : 'Auto-draft paused')
             : hasGaps
               ? (zh ? '存在待补齐轮次' : 'Pending turns')
-              : (zh ? `已整理 ${count} 个字段` : `${count} fields updated`)
+              : latestAmbient?.outcome === 'partial-applied'
+                ? (zh ? '部分建议未写入' : 'Partially updated')
+                : (zh ? `已整理 ${count} 个字段` : `${count} fields updated`)
 
   const mutationErrorMessage = retryMutation.isError
     ? (zh ? '重试整理失败，请稍后重试' : 'Retry failed')

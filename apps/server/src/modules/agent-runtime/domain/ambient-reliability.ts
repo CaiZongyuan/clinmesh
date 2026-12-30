@@ -279,6 +279,15 @@ export function hasExplicitReproductiveQuote(field: string, quote: string): bool
   return REPRODUCTIVE_HISTORY_CUE_PATTERN.test(quote)
 }
 
+// shortcut: 按称谓识别，亲属先于月经生育线索出现即不采信，宁可漏写；称谓在前一句段时识别不到，需要时改由事实抽取的 subject 判定。
+const RELATIVE_PATTERN = /女儿|闺女|孙女|(?<!姨)妈|母亲|姐|妹|姨(?!妈)|姑|嫂|婆|奶奶|姥姥|妻子|媳妇|爱人|太太|亲戚|朋友|同事|同学|邻居|她/u
+
+/** 患者说的是亲友而非本人的月经或生育情况。 */
+export function mentionsRelativeReproductiveHistory(text: string): boolean {
+  const relative = text.search(RELATIVE_PATTERN)
+  return relative >= 0 && REPRODUCTIVE_HISTORY_CUE_PATTERN.test(text.slice(relative))
+}
+
 export function isDependentOrCorrectionTurn(text: string): boolean {
   return DEPENDENT_CORRECTION_TURN_PATTERN.test(text)
 }
