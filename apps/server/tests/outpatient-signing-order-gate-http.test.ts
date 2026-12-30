@@ -75,7 +75,11 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     await Promise.all(directories.splice(0).map(path => rm(path, { force: true, recursive: true })))
   })
 
-  async function setupBreastAndChestConsultation(visitTypeId?: string) {
+  async function setupBreastAndChestConsultation(
+    visitTypeId?: string,
+    options: { readonly includeImagingAndPathology?: boolean } = {},
+  ) {
+    const includeImagingAndPathology = options.includeImagingAndPathology ?? true
     const bundle = breastCaseBundle({
       name: '合成门禁闭环患者',
       procedures: [lumpectomy],
@@ -165,42 +169,50 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
         } as never,
       })),
     )
-    const created = await createImagingRuntime([bundle], { persona: true })
+    const created = await createImagingRuntime([bundle], {
+      assets: includeImagingAndPathology,
+      catalog: includeImagingAndPathology,
+      persona: true,
+    })
     directories.push(created.directory)
     runtimes.push(created.runtime)
     useSyntheticLaboratoryCatalog(created.runtime)
     created.runtime.database.driver.prepare("UPDATE outpatient_catalog SET price_fen = 1800 WHERE item_id = 'lab-cbc'").run()
 
-    await installSyntheticImagingAssets({
-      assetDirectory: created.assetDirectory,
-      assets: [{ assetId: 'synthetic-chest-normal', examCode: 'chest-radiograph' }],
-      catalogDirectory: created.catalogDirectory,
-      matching: {
-        codeSystem: snomed,
-        profiles: [{
-          ageRange: [18, 89],
-          assets: { 'chest-radiograph': 'synthetic-chest-normal' },
-          finding: 'negative',
-          id: 'breast-followup-chest-normal',
-          indexConditionCodes: ['10509002'],
-          label: '乳腺术后随访胸片未见结节',
-        }],
-        ruleVersion: 1,
-        schemaVersion: 1,
-        sourceExamCodes: {},
-        uncoveredConditions: [],
-      },
-    })
-    await installSyntheticPathologySlides({
-      assetDirectory: created.pathologyAssetDirectory,
-      catalogDirectory: created.pathologyCatalogDirectory,
-      slides: [{ assetId: 'synthetic-slide-luminal' }],
-    })
+    if (includeImagingAndPathology) {
+      await installSyntheticImagingAssets({
+        assetDirectory: created.assetDirectory,
+        assets: [{ assetId: 'synthetic-chest-normal', examCode: 'chest-radiograph' }],
+        catalogDirectory: created.catalogDirectory,
+        matching: {
+          codeSystem: snomed,
+          profiles: [{
+            ageRange: [18, 89],
+            assets: { 'chest-radiograph': 'synthetic-chest-normal' },
+            finding: 'negative',
+            id: 'breast-followup-chest-normal',
+            indexConditionCodes: ['10509002'],
+            label: '乳腺术后随访胸片未见结节',
+          }],
+          ruleVersion: 1,
+          schemaVersion: 1,
+          sourceExamCodes: {},
+          uncoveredConditions: [],
+        },
+      })
+      await installSyntheticPathologySlides({
+        assetDirectory: created.pathologyAssetDirectory,
+        catalogDirectory: created.pathologyCatalogDirectory,
+        slides: [{ assetId: 'synthetic-slide-luminal' }],
+      })
+    }
 
     const admin = await signIn(created.runtime)
     const syntheticCaseId = await generateCase(created.runtime, admin)
-    await prepareImaging(created.runtime, admin, [syntheticCaseId])
-    await preparePathology(created.runtime, admin, [syntheticCaseId])
+    if (includeImagingAndPathology) {
+      await prepareImaging(created.runtime, admin, [syntheticCaseId])
+      await preparePathology(created.runtime, admin, [syntheticCaseId])
+    }
 
     if (visitTypeId) {
       new HospitalCatalogRepository(created.runtime.database).seedEpochOutpatientCatalog('workspace-demo', 'epoch-1', [
@@ -218,7 +230,9 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
   }
 
   async function setupCadReports(auxiliaryExamination = '院外检查待核实。') {
-    const visit = await setupBreastAndChestConsultation('visit-specialist-cad')
+    const visit = await setupBreastAndChestConsultation('visit-specialist-cad', {
+      includeImagingAndPathology: false,
+    })
     const { runtime, doctor, encounterId, outpatientCaseId } = visit
     await signInitialOutpatientDocument(runtime, doctor, outpatientCaseId, { auxiliaryExamination })
     const { encounterVersion } = await confirmPrimaryOutpatientDiagnosis(runtime, doctor, outpatientCaseId)
