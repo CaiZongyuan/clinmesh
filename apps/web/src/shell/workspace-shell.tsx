@@ -54,6 +54,7 @@ import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 import {
   ArrowLeftIcon,
   BotIcon,
+  BoxIcon,
   ChevronDownIcon,
   FlaskConicalIcon,
   LayoutDashboardIcon,
@@ -384,7 +385,8 @@ function UserMenu({
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const chatEnabled = isSpaceEnabled('chat', session.enabledModules, runtimeDisabled)
   const agentsEnabled = isSpaceEnabled('agents', session.enabledModules, runtimeDisabled)
-  const researchEnabled = (lakehouseEnabled || medicalSpatialEnabled) && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
+  const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
+  const imagingEnabled = medicalSpatialEnabled && isSpaceEnabled('imaging', session.enabledModules, runtimeDisabled)
   const cachedScenarios = queryClient.getQueriesData<ScenarioState>({ queryKey: ['scenario-current'] })
   const activeHandoffs = cachedScenarios.find(([, data]) => data?.epoch === session.actor.epoch)?.[1]?.handoffs ?? []
   const roleTodoCount = (code: RoleCode): number => {
@@ -597,6 +599,12 @@ function UserMenu({
               <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" render={<Link to="/research" />}>
                 <MicroscopeIcon aria-hidden="true" className="text-muted-foreground" />
                 {messages.researchSpace}
+              </DropdownMenuItem>
+            ) : null}
+            {imagingEnabled ? (
+              <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" render={<Link to="/imaging" />}>
+                <BoxIcon aria-hidden="true" className="text-muted-foreground" />
+                {messages.imagingSpace}
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" onClick={() => onSelectSpace('settings')}>
@@ -888,8 +896,11 @@ function CompactSpaceSheet({
     { id: 'clinical', label: zh ? '临床工作台' : 'Clinical Workbench', icon: StethoscopeIcon },
     { id: 'chat', label: zh ? '全屏聊天' : 'Chat', icon: MessageSquareIcon },
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
-    ...(lakehouseEnabled || medicalSpatialEnabled
+    ...(lakehouseEnabled
       ? [{ id: 'research' as const, label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon }]
+      : []),
+    ...(medicalSpatialEnabled
+      ? [{ id: 'imaging' as const, label: zh ? '三维影像工作台' : '3D Imaging Workbench', icon: BoxIcon }]
       : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
@@ -1306,7 +1317,9 @@ export function WorkspaceShell({
             ? '/agents'
             : space === 'research'
               ? '/research'
-              : '/settings'
+              : space === 'imaging'
+                ? '/imaging'
+                : '/settings'
     // Clicking another space restores its last visited path; clicking active space returns to its home.
     const target = space === activeSpace ? home : (spaceLastUrls[space] ?? home)
     handleNavigate(target)

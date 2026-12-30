@@ -15,6 +15,7 @@ import { HighlightText } from '@clinmesh/ui/components/highlight-text'
 import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import {
   BotIcon,
+  BoxIcon,
   CheckIcon,
   ClipboardCheckIcon,
   ClockIcon,
@@ -43,12 +44,13 @@ import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 
 export default function CommandPaletteContent({
-  locale, session, clinicalHomePath, onNavigate, closePalette, chatEnabled, agentsEnabled, researchEnabled,
+  locale, session, clinicalHomePath, onNavigate, closePalette, chatEnabled, agentsEnabled, researchEnabled, imagingEnabled,
 }: Pick<CommandPaletteProps, 'locale' | 'session' | 'clinicalHomePath' | 'onNavigate'> & {
   closePalette: () => void
   chatEnabled: boolean
   agentsEnabled: boolean
   researchEnabled: boolean
+  imagingEnabled: boolean
 }) {
   const zh = locale === 'zh-CN'
   const pluginRegistry = usePluginRegistry()
@@ -231,6 +233,18 @@ export default function CommandPaletteContent({
                   <MicroscopeIcon aria-hidden="true" className="size-4 text-muted-foreground" />
                   <CommandItemText>{zh ? '前往临床科研空间' : 'Go to Clinical Research'}</CommandItemText>
                   <CommandShortcut shortcut="alt+4" />
+                </CommandItem>
+              ) : null}
+              {imagingEnabled ? (
+                <CommandItem
+                  keywords={['imaging', '3d', 'spatial', 'mpr', 'dicom', 'nifti', '三维', '影像', '分割']}
+                  label={zh ? '前往三维影像工作台' : 'Go to 3D Imaging Workbench'}
+                  onSelect={() => { onNavigate('/imaging'); closePalette() }}
+                  value="space:imaging"
+                >
+                  <BoxIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                  <CommandItemText>{zh ? '前往三维影像工作台' : 'Go to 3D Imaging Workbench'}</CommandItemText>
+                  <CommandShortcut shortcut="alt+5" />
                 </CommandItem>
               ) : null}
             </CommandGroup>

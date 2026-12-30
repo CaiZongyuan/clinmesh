@@ -141,6 +141,7 @@ export interface LakehousePluginModule {
 export interface MedicalSpatialWorkbenchProps {
   readonly locale: WorkspaceLocale
   readonly session: SessionContext
+  readonly headerActive?: boolean | undefined
 }
 
 export interface MedicalSpatialClinicalViewerProps {

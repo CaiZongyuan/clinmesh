@@ -80,6 +80,11 @@ export function WorkspaceHeaderActions({ children }: { children: ReactNode }) {
   return element ? createPortal(children, element) : null
 }
 
+export function useHasWorkspaceHeaderSlots(): boolean {
+  const elements = useContext(HeaderSlotsContext)?.elements
+  return Boolean(elements?.patient && elements?.actions)
+}
+
 export interface WorkspaceFlowStep {
   value: string
   label: string

@@ -291,7 +291,7 @@ async function preparePublishedOutpatientCtCase(server: BrowserServer) {
   return { caseDetail, ctStudyId }
 }
 
-test('Medical Spatial plugin exposes module toggle in settings and degrades cleanly in /research without an external sidecar', async ({ page, webRoot }) => {
+test('Medical Spatial plugin exposes module toggle in settings and degrades cleanly in /imaging without an external sidecar', async ({ page, webRoot }) => {
   const pageErrors: string[] = []
   page.on('pageerror', error => pageErrors.push(error.message))
 
@@ -318,11 +318,17 @@ test('Medical Spatial plugin exposes module toggle in settings and degrades clea
     await expect(page.getByTestId('ms-pref-layout-toggle')).toBeVisible({ timeout: 15_000 })
 
     const statusPromise = page.waitForResponse(response => response.url().includes('/api/medical-spatial/v1/status'))
-    await page.goto(`${server.origin}/research`)
+    await page.goto(`${server.origin}/imaging`)
     const statusResp = await statusPromise
     expect(statusResp.status()).toBe(200)
     const statusRaw = await statusResp.text()
     expect(containsLocalFilesystemPath(statusRaw)).toBe(false)
+
+    // Left rail exposes dedicated 3D imaging space without leaking Clinical Research when lakehouse is off
+    const rail = page.locator('[data-cm="app-rail"]')
+    await expect(rail.locator('[data-space="imaging"]')).toBeVisible()
+    await expect(rail.locator('[data-space="research"]')).toHaveCount(0)
+    await expect(page.locator('[data-cm="header"]').getByRole('heading', { level: 1, name: '三维影像工作台' })).toBeVisible()
 
     await expect(page.getByTestId('medical-spatial-workbench')).toBeVisible()
     await expect(page.getByTestId('medical-spatial-workbench-degraded-alert')).toBeVisible()
@@ -333,7 +339,7 @@ test('Medical Spatial plugin exposes module toggle in settings and degrades clea
   }
 })
 
-test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clinical chest CT read-only 3D MPR & Core 403 write refusal', async ({ page, webRoot }) => {
+test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & single top header + clinical chest CT read-only 3D MPR & Core 403 write refusal', async ({ page, webRoot }) => {
   const medicalSpatialRoot = resolveRealMedicalSpatialRoot()
   test.skip(
     medicalSpatialRoot === undefined,
@@ -418,14 +424,22 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     const secondCase = await preparePublishedOutpatientCtCase(server)
     expect(secondCase.caseDetail.patient.name).not.toBe(caseDetail.patient.name)
 
-    // 1. Doctor signs in via browser UI
+    // 1. Doctor signs in via browser UI on standalone /imaging space
     await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto(`${server.origin}/research`)
+    await page.goto(`${server.origin}/imaging`)
     await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
     await page.getByLabel('账户密码').fill(server.password)
     await page.getByRole('button', { name: '登录', exact: true }).click()
 
-    // 2. /research 3D Spatial Workbench: real handshake + zero token in iframe URL + same-scope keep-alive + lease release
+    // 2. /imaging standalone 3D Spatial Workbench: rail entry, single top header, real handshake, keep-alive, lease release
+    const rail = page.locator('[data-cm="app-rail"]')
+    const imagingRailBtn = rail.locator('[data-space="imaging"]')
+    await expect(imagingRailBtn).toBeVisible({ timeout: 20_000 })
+    await expect(imagingRailBtn).toHaveAttribute('aria-current', 'page')
+    await expect(rail.locator('[data-space="research"]')).toHaveCount(0)
+    const railLabelOverflow = await imagingRailBtn.locator('span').evaluate(el => el.scrollWidth > el.clientWidth + 1)
+    expect(railLabelOverflow).toBe(false)
+
     await expect(page.getByTestId('medical-spatial-workbench')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('medical-spatial-workbench')).toContainText('服务就绪')
     await expect(page.getByText('Zone 2 隔离')).toHaveCount(0)
@@ -459,10 +473,15 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     expect(researchSession.coreProxyBasePath).toBe(`/api/medical-spatial/v1/leases/${researchSession.leaseId}/core`)
     expect(researchRaw).not.toContain('sessionToken')
 
-    // Zero Studio iframe anywhere in DOM; native Core workbench connected over same-origin proxy
+    // Zero Studio iframe anywhere in DOM; single unified top header with status & controls (zero stacked second bar)
     await expect(page.locator('iframe')).toHaveCount(0)
     await expect(page.getByTestId('medical-spatial-native-workbench')).toBeVisible()
-    await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByTestId('medical-spatial-inline-header')).toHaveCount(0)
+    const shellHeader = page.locator('[data-cm="header"]')
+    await expect(shellHeader.getByRole('heading', { level: 1, name: '三维影像工作台' })).toBeVisible()
+    await expect(shellHeader.getByTestId('medical-spatial-status-ready')).toBeVisible({ timeout: 60_000 })
+    await expect(shellHeader.getByTestId('medical-spatial-header-meta')).toContainText('科研模式')
+    await expect(shellHeader.getByTestId('medical-spatial-stop-btn')).toBeVisible()
 
     // M2: Create a brand-new research project and upload a synthetic NIfTI-1 volume
     await page.getByTestId('ms-hub-new-project-btn').click()
@@ -527,14 +546,18 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
       await rm(synthDir, { recursive: true, force: true })
     }
 
-    // Option 3 keep-alive: switching to /chat and back to /research within the same scope keeps the native workbench & lease alive
+    // Option 3 keep-alive: switching to /chat and back to /imaging within the same scope keeps the native workbench & lease alive
+    // without leaking /imaging header portals into /chat's top header
     await page.getByRole('button', { name: /聊天/ }).first().click()
-    await expect(page.getByTestId('research-space-keepalive-host')).toHaveAttribute('data-keepalive-hidden', 'true')
+    await expect(page.getByTestId('imaging-space-keepalive-host')).toHaveAttribute('data-keepalive-hidden', 'true')
+    await expect(shellHeader.getByTestId('medical-spatial-header-meta')).toHaveCount(0)
+    await expect(shellHeader.getByTestId('medical-spatial-header-actions')).toHaveCount(0)
     expect(researchLeaseReleasedEarly).toBe(false)
-    await page.getByRole('button', { name: /科研/ }).first().click()
-    await expect(page.getByTestId('research-space-keepalive-host')).not.toHaveAttribute('data-keepalive-hidden', 'true')
+    await imagingRailBtn.click()
+    await expect(page.getByTestId('imaging-space-keepalive-host')).not.toHaveAttribute('data-keepalive-hidden', 'true')
     await expect(page.getByTestId('medical-spatial-native-workbench')).toBeVisible()
-    await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible()
+    await expect(shellHeader.getByTestId('medical-spatial-status-ready')).toBeVisible()
+    await expect(shellHeader.getByTestId('medical-spatial-header-actions')).toBeVisible()
     expect(researchSessionCreateCount).toBe(1)
     expect(researchLeaseReleasedEarly).toBe(false)
     page.off('request', onResearchRequest)

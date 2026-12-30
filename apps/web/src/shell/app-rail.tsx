@@ -5,6 +5,7 @@ import { Kbd } from '@clinmesh/ui/components/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import {
   BotIcon,
+  BoxIcon,
   MessageSquareIcon,
   MicroscopeIcon,
   PanelLeftCloseIcon,
@@ -71,6 +72,15 @@ const MAIN_SPACE_ITEMS: readonly RailItemDef[] = [
     shortcut: 'Alt+4',
     icon: MicroscopeIcon,
   },
+  {
+    id: 'imaging',
+    shortZh: '三维影像',
+    shortEn: '3D',
+    fullZh: '三维影像工作台',
+    fullEn: '3D Imaging Workbench',
+    shortcut: 'Alt+5',
+    icon: BoxIcon,
+  },
 ]
 
 export function AppRail({
@@ -93,13 +103,13 @@ export function AppRail({
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
   const medicalSpatialEnabled = useIsPluginEnabled('medical-spatial')
-  const researchPluginEnabled = lakehouseEnabled || medicalSpatialEnabled
   const assistantUx = useAssistantUxPreferences()
   const enabledModules = useActiveEnabledModules(session)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const visibleSpaceItems = MAIN_SPACE_ITEMS.filter(item =>
     isSpaceEnabled(item.id, enabledModules, runtimeDisabled)
-    && (item.id !== 'research' || researchPluginEnabled),
+    && (item.id !== 'research' || lakehouseEnabled)
+    && (item.id !== 'imaging' || medicalSpatialEnabled),
   )
   const {
     appearance,
@@ -233,8 +243,8 @@ export function AppRail({
                     ? 'relative h-9 w-full justify-start gap-2.5 bg-card px-2.5 font-medium text-foreground shadow-2xs ring-1 ring-border transition-colors'
                     : 'relative h-9 w-full justify-start gap-2.5 px-2.5 font-normal text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground')
                 : (active
-                    ? 'relative h-12 w-12 flex-col gap-0.5 rounded-lg bg-card p-1 text-info shadow-2xs ring-1 ring-border transition-colors'
-                    : 'relative h-12 w-12 flex-col gap-0.5 rounded-lg p-1 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground')}
+                    ? 'relative h-12 w-12 flex-col gap-0.5 rounded-lg bg-card px-0.5 py-1 text-info shadow-2xs ring-1 ring-border transition-colors'
+                    : 'relative h-12 w-12 flex-col gap-0.5 rounded-lg px-0.5 py-1 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground')}
               data-space={item.id}
               key={item.id}
               onClick={() => onSelectSpace(item.id)}

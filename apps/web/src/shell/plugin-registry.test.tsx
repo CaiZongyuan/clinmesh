@@ -170,7 +170,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
     expect(screen.getByRole('button', { name: '打开影像' })).toBeTruthy()
   })
 
-  it('hides clinical research rail entry when lakehouse plugin is disabled and shows it when enabled', () => {
+  it('controls research and 3D imaging rail entries independently by lakehouse and medical-spatial plugin enablement', () => {
     renderWithProviders(
       <PluginRegistryProvider enabledModules={['imaging-viewer']}>
         <AppRail
@@ -182,6 +182,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       </PluginRegistryProvider>,
     )
     expect(screen.queryByRole('button', { name: '临床科研' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '三维影像工作台' })).toBeNull()
 
     cleanup()
 
@@ -196,6 +197,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       </PluginRegistryProvider>,
     )
     expect(screen.getByRole('button', { name: '临床科研' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '三维影像工作台' })).toBeNull()
 
     cleanup()
 
@@ -209,7 +211,8 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
         />
       </PluginRegistryProvider>,
     )
-    expect(screen.getByRole('button', { name: '临床科研' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '临床科研' })).toBeNull()
+    expect(screen.getByRole('button', { name: '三维影像工作台' })).toBeTruthy()
   })
 
   it('hides personal agent canvas tab when collaboration-canvas is disabled and renders disabled notices for disabled plugin pages', () => {

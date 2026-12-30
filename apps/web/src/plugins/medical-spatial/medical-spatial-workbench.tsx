@@ -19,6 +19,11 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isModuleDisabledError } from '../../shell/module-availability.ts'
+import {
+  useHasWorkspaceHeaderSlots,
+  WorkspaceHeaderActions,
+  WorkspaceHeaderPatient,
+} from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { MedicalSpatialCoreClient } from './core/core-client.ts'
@@ -34,6 +39,7 @@ import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 export interface MedicalSpatialWorkbenchProps {
   readonly locale: WorkspaceLocale
   readonly session: SessionContext
+  readonly headerActive?: boolean | undefined
 }
 
 function TechnicalDetailsPopover({
@@ -139,6 +145,7 @@ function TechnicalDetailsPopover({
 }
 
 function ActiveNativeWorkbenchHost({
+  headerActive,
   locale,
   spatialSession,
   practitionerRoleId,
@@ -148,6 +155,7 @@ function ActiveNativeWorkbenchHost({
   onReconnect,
   onClose,
 }: {
+  readonly headerActive: boolean
   readonly locale: WorkspaceLocale
   readonly spatialSession: MedicalSpatialSessionResponse
   readonly practitionerRoleId?: string | null | undefined
@@ -158,6 +166,7 @@ function ActiveNativeWorkbenchHost({
   readonly onClose: () => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const hasShellHeader = useHasWorkspaceHeaderSlots()
   const [dirty, setDirty] = useState(false)
   const { invalidated, renewError } = useMedicalSpatialLeaseLifecycle({
     session: spatialSession,
@@ -178,67 +187,101 @@ function ActiveNativeWorkbenchHost({
     enabled: !invalidated,
   })
 
+  const statusMeta = (
+    <>
+      <Badge variant={spatialSession.readOnly ? 'secondary' : 'outline'}>
+        {spatialSession.readOnly ? (zh ? '只读' : 'Read-only') : (zh ? '科研模式' : 'Research')}
+      </Badge>
+      {dirty && !spatialSession.readOnly ? (
+        <Badge variant="warning">{zh ? '未保存编辑' : 'Unsaved edits'}</Badge>
+      ) : null}
+      {healthQuery.isSuccess && !invalidated ? (
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-success" data-testid="medical-spatial-status-ready">
+          <span aria-hidden="true" className="size-2 rounded-full bg-success" />
+          <span>{zh ? '已连接' : 'Connected'}</span>
+        </span>
+      ) : healthQuery.isLoading ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground" role="status">
+          <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
+          <span>{zh ? '正在连接核心服务…' : 'Connecting to Core…'}</span>
+        </span>
+      ) : (
+        <span className="inline-flex shrink-0 items-center gap-1 text-destructive">
+          <AlertTriangleIcon aria-hidden="true" className="size-3.5" />
+          <span>{zh ? '连接不可用' : 'Unavailable'}</span>
+        </span>
+      )}
+      {statusData !== undefined ? (
+        <TechnicalDetailsPopover
+          compact
+          isFetching={isStatusFetching}
+          locale={locale}
+          onRefresh={onRefreshStatus}
+          statusData={statusData}
+        />
+      ) : null}
+    </>
+  )
+
+  const actionControls = (
+    <>
+      <Button onClick={onReconnect} size="xs" type="button" variant="outline">
+        <RefreshCwIcon aria-hidden="true" className="size-3" />
+        <span>{zh ? '重新连接' : 'Reconnect'}</span>
+      </Button>
+      <Button
+        agentResponsibility
+        data-testid="medical-spatial-stop-btn"
+        onClick={onClose}
+        size="xs"
+        type="button"
+        variant="outline"
+      >
+        <SquareIcon aria-hidden="true" className="size-3" />
+        <span>{zh ? '关闭工作台' : 'Close'}</span>
+      </Button>
+    </>
+  )
+
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card"
+      className={hasShellHeader
+        ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card'
+        : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card'}
       data-agent-hidden="true"
       data-testid="medical-spatial-native-workbench"
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="font-medium text-foreground">
-            {zh ? '三维影像工作台' : '3D Imaging Workbench'}
-          </span>
-          <Badge variant={spatialSession.readOnly ? 'secondary' : 'outline'}>
-            {spatialSession.readOnly ? (zh ? '只读' : 'Read-only') : (zh ? '科研模式' : 'Research')}
-          </Badge>
-          {dirty && !spatialSession.readOnly ? (
-            <Badge variant="warning">{zh ? '未保存编辑' : 'Unsaved edits'}</Badge>
-          ) : null}
-          {healthQuery.isSuccess && !invalidated ? (
-            <span className="inline-flex items-center gap-1.5 text-success" data-testid="medical-spatial-status-ready">
-              <span aria-hidden="true" className="size-2 rounded-full bg-success" />
-              <span>{zh ? '已连接' : 'Connected'}</span>
+      {hasShellHeader ? (
+        headerActive ? (
+          <>
+            <WorkspaceHeaderPatient>
+              <div className="flex min-w-0 items-center gap-2 text-xs" data-testid="medical-spatial-header-meta">
+                {statusMeta}
+              </div>
+            </WorkspaceHeaderPatient>
+            <WorkspaceHeaderActions>
+              <div className="flex shrink-0 items-center gap-1.5" data-testid="medical-spatial-header-actions">
+                {actionControls}
+              </div>
+            </WorkspaceHeaderActions>
+          </>
+        ) : null
+      ) : (
+        <div
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs"
+          data-testid="medical-spatial-inline-header"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="font-medium text-foreground">
+              {zh ? '三维影像工作台' : '3D Imaging Workbench'}
             </span>
-          ) : healthQuery.isLoading ? (
-            <span className="inline-flex items-center gap-1 text-muted-foreground" role="status">
-              <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
-              <span>{zh ? '正在连接核心服务…' : 'Connecting to Core…'}</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 text-destructive">
-              <AlertTriangleIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '连接不可用' : 'Unavailable'}</span>
-            </span>
-          )}
-          {statusData !== undefined ? (
-            <TechnicalDetailsPopover
-              compact
-              isFetching={isStatusFetching}
-              locale={locale}
-              onRefresh={onRefreshStatus}
-              statusData={statusData}
-            />
-          ) : null}
+            {statusMeta}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {actionControls}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button onClick={onReconnect} size="xs" type="button" variant="outline">
-            <RefreshCwIcon aria-hidden="true" className="size-3" />
-            <span>{zh ? '重新连接' : 'Reconnect'}</span>
-          </Button>
-          <Button
-            agentResponsibility
-            data-testid="medical-spatial-stop-btn"
-            onClick={onClose}
-            size="xs"
-            type="button"
-            variant="outline"
-          >
-            <SquareIcon aria-hidden="true" className="size-3" />
-            <span>{zh ? '关闭工作台' : 'Close'}</span>
-          </Button>
-        </div>
-      </div>
+      )}
 
       {!spatialSession.exportAllowed && !spatialSession.readOnly ? (
         <div className="shrink-0 border-b px-3 py-2">
@@ -280,6 +323,7 @@ function ActiveNativeWorkbenchHost({
 }
 
 export function MedicalSpatialWorkbench({
+  headerActive = true,
   locale,
   session,
 }: MedicalSpatialWorkbenchProps): React.JSX.Element {
@@ -367,8 +411,8 @@ export function MedicalSpatialWorkbench({
   return (
     <div
       className={activeSession === null
-        ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto'
-        : 'flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden'}
+        ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-6'
+        : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'}
       data-agent-hidden="true"
       data-testid="medical-spatial-workbench"
     >
@@ -489,13 +533,16 @@ export function MedicalSpatialWorkbench({
       ) : (
         <>
           {sessionError !== null ? (
-            <Alert className="shrink-0" data-testid="medical-spatial-session-error" variant="destructive">
-              <AlertTriangleIcon aria-hidden="true" />
-              <AlertTitle>{zh ? '无法打开三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
-              <AlertDescription className="text-xs">{sessionError}</AlertDescription>
-            </Alert>
+            <div className="shrink-0 border-b px-3 py-2">
+              <Alert data-testid="medical-spatial-session-error" variant="destructive">
+                <AlertTriangleIcon aria-hidden="true" />
+                <AlertTitle>{zh ? '无法打开三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
+                <AlertDescription className="text-xs">{sessionError}</AlertDescription>
+              </Alert>
+            </div>
           ) : null}
           <ActiveNativeWorkbenchHost
+            headerActive={headerActive}
             isStatusFetching={statusQuery.isFetching}
             key={`${scopeKey}:${activeSession.leaseId}`}
             locale={locale}

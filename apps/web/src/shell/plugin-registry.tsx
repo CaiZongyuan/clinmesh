@@ -239,27 +239,20 @@ export function ImagingViewerSlot(props: ImagingViewerSlotProps): React.JSX.Elem
 
 export function ClinicalResearchSpaceSlot(props: ClinicalResearchSpaceProps): React.JSX.Element {
   const registry = usePluginRegistry()
-  if (registry.isEnabled('lakehouse')) {
+  if (!registry.isEnabled('lakehouse')) {
     return (
-      <Suspense fallback={<div className="p-6"><Skeleton className="h-32 w-full" /></div>}>
-        <LazyClinicalResearchSpace {...props} />
-      </Suspense>
-    )
-  }
-  if (registry.isEnabled('medical-spatial')) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
-        <MedicalSpatialWorkbenchSlot locale={props.locale} session={props.session} />
-      </div>
+      <PluginDisabledNotice
+        installed={registry.isInstalled('lakehouse')}
+        locale={props.locale}
+        pluginNameEn="Clinical Research (Lakehouse)"
+        pluginNameZh="临床科研（湖仓）"
+      />
     )
   }
   return (
-    <PluginDisabledNotice
-      installed={registry.isInstalled('lakehouse') || registry.isInstalled('medical-spatial')}
-      locale={props.locale}
-      pluginNameEn="Clinical Research (Lakehouse)"
-      pluginNameZh="临床科研（湖仓）"
-    />
+    <Suspense fallback={<div className="p-6"><Skeleton className="h-32 w-full" /></div>}>
+      <LazyClinicalResearchSpace {...props} />
+    </Suspense>
   )
 }
 

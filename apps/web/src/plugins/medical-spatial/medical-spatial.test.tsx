@@ -7,6 +7,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { runSignOutCleanups } from '../../shell/sign-out-cleanup.ts'
+import {
+  WorkspaceHeaderActionsSlot,
+  WorkspaceHeaderPatientSlot,
+  WorkspaceHeaderProvider,
+} from '../../shell/workspace-card-layout.tsx'
 import { ImagingViewer } from '../imaging-viewer/imaging-viewer.tsx'
 import {
   computeDistance3DLPSMm,
@@ -1037,5 +1042,88 @@ describe('Medical Spatial native web plugin (M1)', () => {
     expect(screen.getByTestId('ms-run-replay-card').textContent).toContain('只读无副作用回放')
     fireEvent.click(screen.getByTestId('ms-run-replay-btn-run-1'))
     expect(onReplay).toHaveBeenCalledWith('run-1')
+  })
+
+  it('portals active workbench status and actions into WorkspaceHeader slots and clears them when hidden in keep-alive', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/medical-spatial/v1/status')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          state: 'ready',
+          available: true,
+          clinicalBridgeAvailable: true,
+          pythonWorkerAvailable: true,
+          pythonWorkerStatus: 'ready',
+          degradedReasonCode: null,
+          degradedMessage: null,
+          writeAllowed: true,
+          exportAllowed: true,
+          assistantEnabled: false,
+          activeLeaseCount: 1,
+          allowedEmbedOrigins: [],
+          workspaceIsolation: 'zone-2-medical-spatial',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/sessions')) {
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: 'lease-hdr', readOnly: false })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/core/v1/health')) {
+        return new Response(JSON.stringify({ ok: true, data: { status: 'ok' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/core/v1/operations/project.list')) {
+        return new Response(JSON.stringify({ ok: true, data: { items: [] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const session = makeSessionContext()
+    const renderHarness = (headerActive: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceHeaderProvider>
+          <header data-testid="test-shell-header">
+            <WorkspaceHeaderPatientSlot />
+            <WorkspaceHeaderActionsSlot />
+          </header>
+          <MedicalSpatialWorkbench headerActive={headerActive} locale="zh-CN" session={session} />
+        </WorkspaceHeaderProvider>
+      </QueryClientProvider>
+    )
+
+    const { rerender } = render(renderHarness(true))
+    const launchBtn = await screen.findByTestId('medical-spatial-launch-btn')
+    await waitFor(() => expect((launchBtn as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(launchBtn)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('medical-spatial-native-workbench')).toBeTruthy()
+      expect(screen.getByTestId('medical-spatial-header-meta')).toBeTruthy()
+      expect(screen.getByTestId('medical-spatial-header-actions')).toBeTruthy()
+    })
+    const shellHeader = screen.getByTestId('test-shell-header')
+    expect(shellHeader.contains(screen.getByTestId('medical-spatial-header-meta'))).toBe(true)
+    expect(shellHeader.contains(screen.getByTestId('medical-spatial-header-actions'))).toBe(true)
+    expect(screen.queryByTestId('medical-spatial-inline-header')).toBeNull()
+
+    // Background keep-alive (headerActive = false) removes header portals so other spaces stay clean
+    rerender(renderHarness(false))
+    expect(screen.queryByTestId('medical-spatial-header-meta')).toBeNull()
+    expect(screen.queryByTestId('medical-spatial-header-actions')).toBeNull()
+    expect(screen.getByTestId('medical-spatial-native-workbench')).toBeTruthy()
   })
 })
