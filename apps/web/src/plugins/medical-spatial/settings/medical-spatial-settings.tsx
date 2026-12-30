@@ -157,6 +157,11 @@ export function MedicalSpatialViewerPreferencesSettings({
   )
 }
 
+function isCoreWorkspaceJobProjectIdReceiptError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error)
+  return msg.includes('"projectId"') && msg.includes('received null')
+}
+
 export function MedicalSpatialEngineSettings({
   locale,
 }: {
@@ -170,7 +175,7 @@ export function MedicalSpatialEngineSettings({
   const [weightsBusy, setWeightsBusy] = useState<'verify' | 'download' | null>(null)
   const [weightsProgressPct, setWeightsProgressPct] = useState(0)
   const [weightsStageText, setWeightsStageText] = useState<string | null>(null)
-  const [aiMessage, setAiMessage] = useState<string | null>(null)
+  const [aiMessage, setAiMessage] = useState<{ readonly tone: 'success' | 'info'; readonly text: string } | null>(null)
   const [aiError, setAiError] = useState<string | null>(null)
   const weightsAbortRef = useRef<AbortController | null>(null)
   const weightsJobIdRef = useRef<string | null>(null)
@@ -251,7 +256,10 @@ export function MedicalSpatialEngineSettings({
         autoReconstruct3d: draftAuto3d,
       })
       setAiState(updated)
-      setAiMessage(zh ? '已保存本地三维 AI 分割模型配置。' : 'Saved local 3D AI model configuration.')
+      setAiMessage({
+        tone: 'success',
+        text: zh ? '已保存本地三维 AI 分割模型配置。' : 'Saved local 3D AI model configuration.',
+      })
     } catch (error) {
       setAiError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -293,8 +301,14 @@ export function MedicalSpatialEngineSettings({
     })
 
     try {
+      // Upstream Core v12 `completeJobResult` validates `OperationReceiptSchema.projectId` as non-null string.
+      // Attach an existing workspace project when available so the job receipt commits cleanly without
+      // creating a stray project in an empty workspace.
+      const existingProjects = await client.listProjects(controller.signal).catch(() => [])
+      const attachedProjectId = existingProjects[0]?.projectId
       const result = await client.prepareAiWeights({
         modelId: draftModelId,
+        projectId: attachedProjectId,
         verifyOnly,
         signal: controller.signal,
         onJobId: (jobId) => {
@@ -317,21 +331,49 @@ export function MedicalSpatialEngineSettings({
       }
       if (result.ready) {
         const shaSuffix = result.weightsSha256 ? ` (SHA-256 ${result.weightsSha256.slice(0, 12)})` : ''
-        setAiMessage(
-          zh
+        setAiMessage({
+          tone: 'success',
+          text: zh
             ? `模型「${result.displayName}」权重已就绪${shaSuffix}`
             : `Weights ready for "${result.displayName}"${shaSuffix}`,
-        )
+        })
       } else {
         const missing = result.datasets.filter(d => !d.ready).map(d => d.datasetId)
-        setAiMessage(
-          zh
+        setAiMessage({
+          tone: 'info',
+          text: zh
             ? `模型「${result.displayName}」尚未检测到完整本地权重${missing.length > 0 ? `（缺失：${missing.join(', ')}）` : ''}，安装 TotalSegmentator 后可点「下载权重」获取。`
             : `Local weights not ready for "${result.displayName}"${missing.length > 0 ? ` (missing: ${missing.join(', ')})` : ''}.`,
-        )
+        })
       }
     } catch (error) {
       if (!controller.signal.aborted) {
+        if (isCoreWorkspaceJobProjectIdReceiptError(error)) {
+          // Core already executed weight inspection/download before its workspace-scoped receipt schema
+          // rejected `projectId: null` on an empty workspace; refresh live model status from Core.
+          const refreshed = await client.listAiModels(controller.signal).catch(() => null)
+          if (refreshed) {
+            setAiState(refreshed)
+            const targetModel = refreshed.models.find(m => m.id === draftModelId)
+            const displayName = targetModel?.displayName ?? draftModelId
+            if (targetModel?.weightsReady) {
+              setAiMessage({
+                tone: 'success',
+                text: zh
+                  ? `模型「${displayName}」本地权重已就绪。`
+                  : `Local weights are ready for "${displayName}".`,
+              })
+            } else {
+              setAiMessage({
+                tone: 'info',
+                text: zh
+                  ? `模型「${displayName}」尚未检测到完整本地权重；安装 TotalSegmentator 后可点击「下载权重」自动获取。`
+                  : `Local weights not ready for "${displayName}"; install TotalSegmentator and click Download Weights.`,
+              })
+            }
+            return
+          }
+        }
         setAiError(error instanceof Error ? error.message : String(error))
       }
     } finally {
@@ -430,8 +472,8 @@ export function MedicalSpatialEngineSettings({
         ) : null}
 
         {aiMessage !== null ? (
-          <div className="px-4 py-2 text-xs text-success" role="status">
-            {aiMessage}
+          <div className={aiMessage.tone === 'success' ? 'px-4 py-2 text-xs text-success' : 'px-4 py-2 text-xs text-info'} role="status">
+            {aiMessage.text}
           </div>
         ) : null}
 

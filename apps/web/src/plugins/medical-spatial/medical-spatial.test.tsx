@@ -873,7 +873,7 @@ describe('Medical Spatial native web plugin (M1)', () => {
 
     let configureCalled = false
     let weightsPrepared = false
-    const prepareCalls: Array<{ modelId: string; verifyOnly: boolean }> = []
+    const prepareCalls: Array<{ modelId: string; verifyOnly: boolean; projectId?: string | undefined }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString()
       if (url.includes('/api/medical-spatial/v1/status')) {
@@ -911,9 +911,15 @@ describe('Medical Spatial native web plugin (M1)', () => {
           },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
+      if (url.includes('/v1/operations/project.list')) {
+        return new Response(JSON.stringify({ ok: true, data: { items: [{ projectId: 'proj-existing', name: 'Existing' }] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
       if (url.includes('/v1/operations/ai.prepareWeights')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { input?: { modelId?: string; verifyOnly?: boolean } }
-        prepareCalls.push({ modelId: body.input?.modelId ?? '', verifyOnly: Boolean(body.input?.verifyOnly) })
+        const body = JSON.parse(String(init?.body ?? '{}')) as { projectId?: string; input?: { modelId?: string; verifyOnly?: boolean } }
+        prepareCalls.push({ modelId: body.input?.modelId ?? '', verifyOnly: Boolean(body.input?.verifyOnly), projectId: body.projectId })
         if (!body.input?.verifyOnly) {
           weightsPrepared = true
         }
@@ -957,10 +963,10 @@ describe('Medical Spatial native web plugin (M1)', () => {
     })
     expect(screen.getByText('权重待下载')).toBeTruthy()
 
-    // Verify weights (verifyOnly: true) reports missing dataset without mutating ready state
+    // Verify weights (verifyOnly: true) attaches existing projectId and reports missing dataset cleanly
     fireEvent.click(screen.getByTestId('ms-settings-verify-weights-btn'))
     await waitFor(() => {
-      expect(prepareCalls).toEqual([{ modelId: 'lung_nodules', verifyOnly: true }])
+      expect(prepareCalls).toEqual([{ modelId: 'lung_nodules', verifyOnly: true, projectId: 'proj-existing' }])
     })
     expect(screen.getByText(/Dataset913/)).toBeTruthy()
 
@@ -968,8 +974,8 @@ describe('Medical Spatial native web plugin (M1)', () => {
     fireEvent.click(screen.getByTestId('ms-settings-download-weights-btn'))
     await waitFor(() => {
       expect(prepareCalls).toEqual([
-        { modelId: 'lung_nodules', verifyOnly: true },
-        { modelId: 'lung_nodules', verifyOnly: false },
+        { modelId: 'lung_nodules', verifyOnly: true, projectId: 'proj-existing' },
+        { modelId: 'lung_nodules', verifyOnly: false, projectId: 'proj-existing' },
       ])
       expect(screen.getByText('权重已就绪')).toBeTruthy()
       expect(screen.getByText(/SHA-256 abcdef012345/)).toBeTruthy()
@@ -979,6 +985,91 @@ describe('Medical Spatial native web plugin (M1)', () => {
     await waitFor(() => {
       expect(configureCalled).toBe(true)
     })
+    view.unmount()
+  })
+
+  it('gracefully recovers from upstream Core workspace-job null projectId receipt error on an empty workspace (M5)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/medical-spatial/v1/status')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          state: 'ready',
+          available: true,
+          clinicalBridgeAvailable: true,
+          pythonWorkerAvailable: true,
+          pythonWorkerStatus: 'ready',
+          degradedReasonCode: null,
+          degradedMessage: null,
+          writeAllowed: true,
+          exportAllowed: true,
+          assistantEnabled: false,
+          activeLeaseCount: 0,
+          allowedEmbedOrigins: [],
+          workspaceIsolation: 'zone-2-medical-spatial',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/sessions')) {
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: 'lease-settings-empty', readOnly: false })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/v1/operations/ai.listModels')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            config: { defaultModelId: 'liver_vessels_and_tumors', backend: 'totalsegmentator', device: 'auto', autoReconstruct3d: false, gpuConcurrencyLimit: 1 },
+            runtime: { torchInstalled: false, totalsegmentatorInstalled: false, cudaAvailable: false, gpuName: null, installAiHint: '' },
+            backends: [{ id: 'totalsegmentator', label: '本机深度学习引擎', available: true }],
+            models: [{ id: 'liver_vessels_and_tumors', displayName: '肝脏血管与病灶分割 (Dataset 008)', organLabel: '肝', modality: 'CT', category: 'abdomen', enabled: true, isDefault: true, weightsReady: false, runtimeReady: false, description: '' }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/project.list')) {
+        return new Response(JSON.stringify({ ok: true, data: { items: [] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/v1/operations/ai.prepareWeights')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          job: { jobId: 'job-prepare-empty', status: 'queued' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/jobs/job-prepare-empty')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            jobId: 'job-prepare-empty',
+            status: 'failed',
+            error: {
+              message: '[{ "expected": "string", "code": "invalid_type", "path": [ "projectId" ], "message": "Invalid input: expected string, received null" }]',
+            },
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ leaseId: 'lease-settings-empty', released: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const view = renderWithQuery(<MedicalSpatialEngineSettings locale="zh-CN" />)
+    await waitFor(() => {
+      expect((screen.getByTestId('ms-settings-load-ai-btn') as HTMLButtonElement).disabled).toBe(false)
+    })
+    fireEvent.click(screen.getByTestId('ms-settings-load-ai-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('ms-settings-ai-config-panel')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByTestId('ms-settings-verify-weights-btn'))
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain('尚未检测到完整本地权重')
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
     view.unmount()
   })
 

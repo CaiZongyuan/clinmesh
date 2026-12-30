@@ -339,7 +339,7 @@ test('Medical Spatial plugin exposes module toggle in settings and degrades clea
   }
 })
 
-test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & single top header + clinical chest CT read-only 3D MPR & Core 403 write refusal', async ({ page, webRoot }) => {
+test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & single top header + clinical chest CT read-only 3D MPR & Core 403 write refusal', async ({ browser, page, webRoot }) => {
   const medicalSpatialRoot = resolveRealMedicalSpatialRoot()
   test.skip(
     medicalSpatialRoot === undefined,
@@ -419,10 +419,27 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
     patientPersonaModel: 'fake-e2e-model',
   })
 
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+
   try {
     const { caseDetail, ctStudyId } = await preparePublishedOutpatientCtCase(server)
     const secondCase = await preparePublishedOutpatientCtCase(server)
     expect(secondCase.caseDetail.patient.name).not.toBe(caseDetail.patient.name)
+
+    // 0. M5 empty-workspace check: admin verifies AI weights before any project exists (must recover cleanly from Core null projectId receipt)
+    const emptyAdminPage = await adminContext.newPage()
+    emptyAdminPage.on('pageerror', error => pageErrors.push(error.message))
+    await emptyAdminPage.goto(`${server.origin}/settings/modules`)
+    await emptyAdminPage.getByLabel('账户邮箱').fill('admin@demo.clinmesh.local')
+    await emptyAdminPage.getByLabel('账户密码').fill(server.password)
+    await emptyAdminPage.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(emptyAdminPage.getByRole('heading', { level: 1, name: '模块与数据包' })).toBeVisible({ timeout: 20_000 })
+    await emptyAdminPage.getByTestId('ms-settings-load-ai-btn').click()
+    await expect(emptyAdminPage.getByTestId('ms-settings-ai-config-panel')).toBeVisible({ timeout: 25_000 })
+    await emptyAdminPage.getByTestId('ms-settings-verify-weights-btn').click()
+    await expect(emptyAdminPage.getByRole('status').filter({ hasText: /权重已就绪|尚未检测到完整本地权重/ })).toBeVisible({ timeout: 30_000 })
+    await expect(emptyAdminPage.getByText(/expected string, received null/)).toHaveCount(0)
+    await emptyAdminPage.close()
 
     // 1. Doctor signs in via browser UI on standalone /imaging space
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -583,6 +600,17 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
     expect((await researchReleasePromise).status()).toBe(200)
     await expect(page.getByTestId('medical-spatial-native-workbench')).toHaveCount(0)
 
+    // M5 existing-project check: admin verifies AI weights once a workspace project exists (Core returns full receipt & missing dataset list)
+    const projectAdminPage = await adminContext.newPage()
+    projectAdminPage.on('pageerror', error => pageErrors.push(error.message))
+    await projectAdminPage.goto(`${server.origin}/settings/modules`)
+    await projectAdminPage.getByTestId('ms-settings-load-ai-btn').click()
+    await expect(projectAdminPage.getByTestId('ms-settings-ai-config-panel')).toBeVisible({ timeout: 25_000 })
+    await projectAdminPage.getByTestId('ms-settings-verify-weights-btn').click()
+    await expect(projectAdminPage.getByRole('status').filter({ hasText: /权重已就绪|尚未检测到完整本地权重/ })).toBeVisible({ timeout: 30_000 })
+    await expect(projectAdminPage.getByText(/expected string, received null/)).toHaveCount(0)
+    await projectAdminPage.close()
+
     // 3. Clinical Outpatient Chest CT Report -> Native 3D MPR (Read-only) -> real canvas first frame -> Core 403 write refusal
     await page.goto(`${server.origin}/consultation`)
     const queueBtn = page.getByRole('button', { name: /^候诊队列 ·/ })
@@ -677,6 +705,7 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
     await expect(page.getByTestId('medical-spatial-clinical-viewer')).toHaveCount(0)
     expect(pageErrors).toEqual([])
   } finally {
+    await adminContext.close()
     await server.close()
     if (tempImagingDir !== undefined) {
       await rm(tempImagingDir, { recursive: true, force: true })

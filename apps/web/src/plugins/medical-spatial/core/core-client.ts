@@ -1528,6 +1528,7 @@ export class MedicalSpatialCoreClient {
 
   async prepareAiWeights(options: {
     readonly modelId: string
+    readonly projectId?: string | undefined
     readonly verifyOnly?: boolean | undefined
     readonly signal?: AbortSignal | undefined
     readonly onJobId?: ((jobId: string) => void) | undefined
@@ -1535,6 +1536,7 @@ export class MedicalSpatialCoreClient {
   }): Promise<CoreAiPrepareWeightsResult> {
     const verifyOnly = options.verifyOnly === true
     const data = await this.runOpAndWait('ai.prepareWeights', {
+      ...(options.projectId ? { projectId: options.projectId } : {}),
       idempotencyKey: `clinmesh-ai-weights-${options.modelId}-${verifyOnly ? 'verify' : 'download'}-${Date.now()}`,
       input: {
         modelId: options.modelId,
