@@ -33,17 +33,18 @@ import type {
   MprSpatialCommentPin,
   MprStrokeEvent,
 } from '../components/mpr-viewport.tsx'
-import type {
-  CoreArtifactSummary,
-  CoreDraftSummary,
-  CoreProjectSummary,
-  CoreResearchRunItem,
-  CoreReviewRequestItem,
-  CoreRunReplaySnapshot,
-  CoreSegmentSummary,
-  CoreSpatialCommentItem,
-  CoreSpatialVolumeResult,
-  MedicalSpatialCoreClient,
+import {
+  MedicalSpatialCoreClientError,
+  type CoreArtifactSummary,
+  type CoreDraftSummary,
+  type CoreProjectSummary,
+  type CoreResearchRunItem,
+  type CoreReviewRequestItem,
+  type CoreRunReplaySnapshot,
+  type CoreSegmentSummary,
+  type CoreSpatialCommentItem,
+  type CoreSpatialVolumeResult,
+  type MedicalSpatialCoreClient,
 } from '../core/core-client.ts'
 import { createBlankNiftiMaskAsset } from '../core/blank-mask.ts'
 import {
@@ -142,6 +143,7 @@ export function ResearchWorkbench({
   const [pendingAnchorLps, setPendingAnchorLps] = useState<Vec3 | null>(null)
   const [reviews, setReviews] = useState<CoreReviewRequestItem[]>([])
   const [activeDiffReviewId, setActiveDiffReviewId] = useState<string | null>(null)
+  const [soloPolicyConfirmReviewId, setSoloPolicyConfirmReviewId] = useState<string | null>(null)
   const [reviewDiff, setReviewDiff] = useState<MprReviewDiffOverlay | null>(null)
   const [reviewBusyAction, setReviewBusyAction] = useState<string | null>(null)
   const [reviewErrorMessage, setReviewErrorMessage] = useState<string | null>(null)
@@ -371,6 +373,7 @@ export function ResearchWorkbench({
     setGeomErrorMessage(null)
     setMeasurements([])
     setActiveDiffReviewId(null)
+    setSoloPolicyConfirmReviewId(null)
     setReviewDiff(null)
     setReviewErrorMessage(null)
     setPendingAnchorLps(null)
@@ -1165,6 +1168,7 @@ export function ResearchWorkbench({
     if (readOnly || !openStudy) return
     setReviewBusyAction('approve')
     setReviewErrorMessage(null)
+    setSoloPolicyConfirmReviewId(null)
     try {
       const approvedHead = await client.approveReview({
         projectId: openStudy.projectId,
@@ -1179,6 +1183,44 @@ export function ResearchWorkbench({
       setActionBanner({
         kind: 'info',
         message: zh ? `已批准修订 ${approvedHead.id}@${approvedHead.revision}` : `Approved revision ${approvedHead.id}@${approvedHead.revision}`,
+      })
+    } catch (error) {
+      if (error instanceof MedicalSpatialCoreClientError && (error.status === 403 || error.status === 409)) {
+        setSoloPolicyConfirmReviewId(review.reviewId)
+        setReviewErrorMessage(
+          zh
+            ? '当前审核策略禁止直接自审：请由另一位协作者审核，或在下方显式确认切换为单人科研自审模式。'
+            : 'Self-approval blocked by review policy. Ask another reviewer or confirm switching to solo-research mode below.',
+        )
+      } else {
+        setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState, refreshWorkspace, zh])
+
+  const handleConfirmSoloPolicyAndApprove = useCallback(async (review: CoreReviewRequestItem) => {
+    if (readOnly || !openStudy) return
+    setReviewBusyAction('approve')
+    setReviewErrorMessage(null)
+    try {
+      await client.setReviewPolicy(openStudy.projectId, 'solo-research')
+      const approvedHead = await client.approveReview({
+        projectId: openStudy.projectId,
+        review,
+        explicitSelfReview: true,
+        reason: zh ? '显式确认单人科研自审通过' : 'Explicitly confirmed solo-research self-review approval',
+      })
+      setActiveSegmentationRef(approvedHead)
+      setSoloPolicyConfirmReviewId(null)
+      setActiveDiffReviewId(null)
+      setReviewDiff(null)
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      void refreshWorkspace(openStudy.projectId)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已切换为单人自审并批准修订 ${approvedHead.id}@${approvedHead.revision}` : `Switched to solo policy and approved ${approvedHead.id}@${approvedHead.revision}`,
       })
     } catch (error) {
       setReviewErrorMessage(error instanceof Error ? error.message : String(error))
@@ -1653,7 +1695,9 @@ export function ResearchWorkbench({
                         errorMessage={reviewErrorMessage}
                         locale={locale}
                         onApproveReview={r => void handleApproveReview(r)}
+                        onCancelSoloPolicyConfirm={() => setSoloPolicyConfirmReviewId(null)}
                         onClearPendingAnchor={() => setPendingAnchorLps(null)}
+                        onConfirmSoloPolicyAndApprove={r => void handleConfirmSoloPolicyAndApprove(r)}
                         onCreateComment={msg => void handleCreateComment(msg)}
                         onJumpToComment={handleJumpToComment}
                         onRejectReview={(r, reason) => void handleRejectReview(r, reason)}
@@ -1663,6 +1707,7 @@ export function ResearchWorkbench({
                         pendingAnchorLps={pendingAnchorLps}
                         readOnly={readOnly}
                         reviews={reviews}
+                        soloPolicyConfirmReviewId={soloPolicyConfirmReviewId}
                       />
                     </TabsContent>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="history">

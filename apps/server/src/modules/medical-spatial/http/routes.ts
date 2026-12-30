@@ -238,7 +238,14 @@ export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono
       if (!isAllowedMedicalSpatialCoreProxyPath(method, corePath)) {
         throw new MedicalSpatialError('MEDICAL_SPATIAL_PROXY_PATH_FORBIDDEN', '不允许访问该三维影像核心接口路径。', 403)
       }
-      const body = method === 'POST' ? await context.req.raw.arrayBuffer() : null
+      if (method === 'POST') {
+        const maxBodyBytes = medicalSpatial.getMaxProxyBodyBytes?.()
+        const declaredLength = Number(context.req.raw.headers.get('content-length'))
+        if (maxBodyBytes !== undefined && Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+          throw new MedicalSpatialError('PAYLOAD_TOO_LARGE', '上传的三维影像数据超出服务端允许的体积上限。', 413)
+        }
+      }
+      const body = method === 'POST' ? context.req.raw.body : null
       return await medicalSpatial.proxyCoreRequest({
         actor,
         leaseId,

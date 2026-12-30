@@ -20,6 +20,7 @@ export {
   type MedicalSpatialWriteOutContext,
 } from './application/egress-policy.ts'
 export {
+  SanitizedDiagnosticRingBuffer,
   buildMedicalSpatialWorkerEnv,
   createDefaultMedicalSpatialRuntimeFactory,
   diagnoseMedicalSpatialRuntime,

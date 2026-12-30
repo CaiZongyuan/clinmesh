@@ -6,6 +6,8 @@ import {
   buildMedicalSpatialCoreProxyBasePath,
   isAllowedMedicalSpatialCoreProxyPath,
   isMedicalSpatialCoreExportPath,
+  isMedicalSpatialCoreSsePath,
+  isMedicalSpatialCoreWritePath,
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
   medicalSpatialCreateSessionRequestSchema,
@@ -88,21 +90,51 @@ interface TrackedLease {
 const FORWARDED_CORE_REQUEST_HEADERS = [
   'accept',
   'content-type',
+  'content-length',
   'range',
+  'idempotency-key',
   'x-ms-file-name',
   'x-ms-workspace-id',
   'x-ms-project-id',
+  'x-ms-duplicate-strategy',
+  'x-ms-project-name',
   'last-event-id',
 ] as const
 
 const FORWARDED_CORE_RESPONSE_HEADERS = [
   'content-type',
+  'content-length',
   'content-range',
   'accept-ranges',
   'content-disposition',
   'x-ms-asset-sha256',
   'x-ms-cache',
+  'x-accel-buffering',
 ] as const
+
+class ProxyBodyLimitExceededError extends Error {
+  constructor() {
+    super('Proxied request body exceeded configured byte limit')
+    this.name = 'ProxyBodyLimitExceededError'
+  }
+}
+
+function createBoundedStream(
+  source: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): ReadableStream<Uint8Array> {
+  let received = 0
+  return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      received += chunk.byteLength
+      if (received > maxBytes) {
+        controller.error(new ProxyBodyLimitExceededError())
+        return
+      }
+      controller.enqueue(chunk)
+    },
+  }))
+}
 
 export interface MedicalSpatialServiceOptions {
   readonly config?: MedicalSpatialRuntimeConfig | undefined
@@ -178,6 +210,21 @@ export class MedicalSpatialService implements MedicalSpatialPort {
 
   getWorkspaceDir(): string {
     return this.#config.workspaceDir
+  }
+
+  getMaxProxyBodyBytes(): number {
+    return this.#config.maxProxyBodyBytes
+  }
+
+  getRecentDiagnostics(): readonly string[] {
+    const collected: string[] = []
+    for (const runtime of this.#runtimes.values()) {
+      const lines = runtime.getRecentDiagnostics?.() ?? []
+      for (const line of lines) {
+        collected.push(line)
+      }
+    }
+    return collected.slice(-20)
   }
 
   #diagnose(): MedicalSpatialRuntimeDiagnosis {
@@ -396,6 +443,22 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       ...(projectId === this.#config.projectId ? [] : [sanitizeSegment(projectId)]),
     )
     await mkdir(sessionWorkspaceDir, { recursive: true })
+
+    if (parsedRequest.forceReconnect === true) {
+      const existingRuntime = this.#runtimes.get(runtimeKey)
+      for (const [existingLeaseId, tracked] of [...this.#leases.entries()]) {
+        if (tracked.workspaceDir === sessionWorkspaceDir && tracked.actorId === input.actor.actorId) {
+          this.#leases.delete(existingLeaseId)
+          existingRuntime?.release(sessionWorkspaceDir, existingLeaseId)
+        }
+      }
+      const hasOtherUserActiveLease = [...this.#leases.values()].some(
+        lease => lease.workspaceDir === sessionWorkspaceDir && lease.actorId !== input.actor.actorId,
+      )
+      if (!hasOtherUserActiveLease && existingRuntime !== undefined) {
+        await existingRuntime.close(sessionWorkspaceDir).catch(() => undefined)
+      }
+    }
 
     const lease = await this.#acquireAndTrackLease({
       runtimeKey,
@@ -670,7 +733,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     readonly corePath: string
     readonly search: string
     readonly headers: Headers
-    readonly body?: ArrayBuffer | null | undefined
+    readonly body?: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | null | undefined
     readonly signal?: AbortSignal | undefined
   }): Promise<Response> {
     this.#assertOpen()
@@ -692,13 +755,31 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       throw new MedicalSpatialError('MEDICAL_SPATIAL_PROXY_PATH_FORBIDDEN', '不允许访问该三维影像核心接口路径。', 403)
     }
     if (isMedicalSpatialCoreExportPath(input.corePath)) {
+      if (tracked.readOnly) {
+        throw new MedicalSpatialError('MEDICAL_SPATIAL_READONLY_FORBIDDEN', '只读三维影像会话不允许执行导出操作。', 403)
+      }
       assertMedicalSpatialExportAllowed(
         { operation: input.corePath, roleCode: input.actor.roleCode },
         this.#deploymentPolicy,
       )
     }
+    if (!tracked.readOnly && isMedicalSpatialCoreWritePath(input.method, input.corePath)) {
+      assertMedicalSpatialWriteOutAllowed(
+        { operation: 'core.proxy.write', roleCode: input.actor.roleCode },
+        this.#deploymentPolicy,
+      )
+    }
     if (!isMedicalSpatialLoopbackOrigin(tracked.coreOrigin)) {
       throw new MedicalSpatialError('MEDICAL_SPATIAL_UNAVAILABLE', '侧车回环地址校验失败。', 503, 'SIDECAR_UNAVAILABLE')
+    }
+
+    const maxBodyBytes = this.#config.maxProxyBodyBytes
+    const declaredLengthRaw = input.headers.get('content-length')
+    if (input.method === 'POST' && declaredLengthRaw !== null) {
+      const declaredLength = Number(declaredLengthRaw)
+      if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+        throw new MedicalSpatialError('PAYLOAD_TOO_LARGE', '上传的三维影像数据超出服务端允许的体积上限。', 413)
+      }
     }
 
     const forwardHeaders = new Headers()
@@ -711,22 +792,44 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       }
     }
 
+    let requestBody: ReadableStream<Uint8Array> | Uint8Array | undefined
+    let isStreamingBody = false
+    if (input.method === 'POST' && input.body !== undefined && input.body !== null) {
+      if (input.body instanceof ReadableStream) {
+        requestBody = createBoundedStream(input.body, maxBodyBytes)
+        isStreamingBody = true
+      } else {
+        const bytes = input.body instanceof Uint8Array ? input.body : new Uint8Array(input.body)
+        if (bytes.byteLength > maxBodyBytes) {
+          throw new MedicalSpatialError('PAYLOAD_TOO_LARGE', '上传的三维影像数据超出服务端允许的体积上限。', 413)
+        }
+        requestBody = bytes
+      }
+    }
+
+    const isSse = isMedicalSpatialCoreSsePath(input.corePath)
     const upstreamUrl = `${tracked.coreOrigin}${input.corePath}${input.search}`
-    const maxAttempts = input.method === 'GET' ? 2 : 1
+    const maxAttempts = input.method === 'GET' && !isSse ? 2 : 1
     let upstream: Response | undefined
     let lastError: unknown
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
-        upstream = await fetch(upstreamUrl, {
+        const fetchInit: RequestInit & { duplex?: 'half' } = {
           method: input.method,
           headers: forwardHeaders,
-          ...(input.method === 'POST' && input.body !== undefined && input.body !== null
-            ? { body: new Uint8Array(input.body) }
-            : {}),
+          ...(requestBody !== undefined ? { body: requestBody as unknown as BodyInit } : {}),
+          ...(isStreamingBody ? { duplex: 'half' } : {}),
           ...(input.signal === undefined ? {} : { signal: input.signal }),
-        })
+        }
+        upstream = await fetch(upstreamUrl, fetchInit)
         break
       } catch (error) {
+        if (
+          error instanceof ProxyBodyLimitExceededError
+          || (error instanceof Error && error.cause instanceof ProxyBodyLimitExceededError)
+        ) {
+          throw new MedicalSpatialError('PAYLOAD_TOO_LARGE', '上传的三维影像数据超出服务端允许的体积上限。', 413)
+        }
         lastError = error
         if (attempt + 1 < maxAttempts && !input.signal?.aborted) {
           await new Promise(resolveWait => setTimeout(resolveWait, 100))
@@ -750,6 +853,9 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       if (val !== null) {
         responseHeaders.set(name, val)
       }
+    }
+    if (isSse) {
+      responseHeaders.set('X-Accel-Buffering', 'no')
     }
 
     return new Response(upstream.body, {
@@ -789,6 +895,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
         degradedReasonCode: diagnosis.degradedReasonCode,
         readOnlyDegraded: writeDisabled,
         activeLeaseCount: this.#leases.size,
+        recentDiagnostics: this.getRecentDiagnostics().slice(-10),
       },
     }
   }

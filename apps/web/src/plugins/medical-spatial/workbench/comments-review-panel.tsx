@@ -26,6 +26,7 @@ export interface CommentsReviewPanelProps {
   readonly activeDraft: CoreDraftSummary | null
   readonly reviews: readonly CoreReviewRequestItem[]
   readonly activeDiffReviewId: string | null
+  readonly soloPolicyConfirmReviewId?: string | null | undefined
   readonly busyAction: string | null
   readonly errorMessage: string | null
   readonly onCreateComment: (message: string) => void
@@ -35,6 +36,8 @@ export interface CommentsReviewPanelProps {
   readonly onSubmitReview: (note: string) => void
   readonly onToggleReviewDiff: (review: CoreReviewRequestItem) => void
   readonly onApproveReview: (review: CoreReviewRequestItem) => void
+  readonly onConfirmSoloPolicyAndApprove?: ((review: CoreReviewRequestItem) => void) | undefined
+  readonly onCancelSoloPolicyConfirm?: (() => void) | undefined
   readonly onRejectReview: (review: CoreReviewRequestItem, reason: string) => void
 }
 
@@ -46,6 +49,7 @@ export function CommentsReviewPanel({
   activeDraft,
   reviews,
   activeDiffReviewId,
+  soloPolicyConfirmReviewId = null,
   busyAction,
   errorMessage,
   onCreateComment,
@@ -55,6 +59,8 @@ export function CommentsReviewPanel({
   onSubmitReview,
   onToggleReviewDiff,
   onApproveReview,
+  onConfirmSoloPolicyAndApprove,
+  onCancelSoloPolicyConfirm,
   onRejectReview,
 }: CommentsReviewPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -305,6 +311,37 @@ export function CommentsReviewPanel({
                       </>
                     ) : null}
                   </div>
+
+                  {!readOnly && soloPolicyConfirmReviewId === review.reviewId && onConfirmSoloPolicyAndApprove ? (
+                    <div
+                      className="space-y-1.5 rounded border border-warning/60 bg-warning/10 p-2 text-[11px]"
+                      data-testid={`ms-review-solo-confirm-${review.reviewId}`}
+                    >
+                      <p className="text-foreground">
+                        {zh
+                          ? '当前项目启用了多人复核策略，禁止提交人直接自审。如确属单人科研场景，请显式确认切换为单人自审策略后再批准。'
+                          : 'Multi-reviewer policy prevents self-approval. Confirm explicitly before switching this project to solo-research mode.'}
+                      </p>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {onCancelSoloPolicyConfirm ? (
+                          <Button onClick={onCancelSoloPolicyConfirm} size="xs" type="button" variant="ghost">
+                            {zh ? '保持多人复核' : 'Cancel'}
+                          </Button>
+                        ) : null}
+                        <Button
+                          agentResponsibility
+                          data-testid={`ms-review-solo-confirm-btn-${review.reviewId}`}
+                          disabled={busyAction !== null}
+                          onClick={() => onConfirmSoloPolicyAndApprove(review)}
+                          size="xs"
+                          type="button"
+                          variant="secondary"
+                        >
+                          <span>{zh ? '确认切换为单人自审并批准' : 'Switch to solo & approve'}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
 
                   {isRejecting ? (
                     <div className="space-y-1.5 border-t pt-2">

@@ -7,6 +7,7 @@ export const MEDICAL_SPATIAL_DEFAULT_RENEW_INTERVAL_MS = 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_IDLE_GRACE_MS = 3_000
 export const MEDICAL_SPATIAL_DEFAULT_MAX_LIFETIME_MS = 60 * 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_MAX_SESSIONS = 4
+export const MEDICAL_SPATIAL_DEFAULT_PROXY_MAX_BODY_BYTES = 512 * 1024 * 1024
 export const MEDICAL_SPATIAL_DEFAULT_RESEARCH_PROJECT_ID = 'research' as const
 export const MEDICAL_SPATIAL_DEFAULT_CLINICAL_PROJECT_ID = 'clinical-study' as const
 
@@ -126,6 +127,7 @@ export const medicalSpatialRuntimeConfigSchema = z.object({
   idleGraceMs: z.number().int().min(0).max(60 * 60 * 1_000).optional(),
   maxLifetimeMs: z.number().int().min(100).max(24 * 60 * 60 * 1_000).optional(),
   maxSessions: z.number().int().min(1).max(32).optional(),
+  maxProxyBodyBytes: z.number().int().min(1_024).max(4 * 1024 * 1024 * 1024).optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.workerArgs !== undefined && value.workerCommand === undefined) {
     ctx.addIssue({
@@ -197,6 +199,7 @@ export type MedicalSpatialStatusResponse = z.infer<typeof medicalSpatialStatusRe
 export const medicalSpatialCreateSessionRequestSchema = z.object({
   projectId: medicalSpatialProjectIdSchema.optional(),
   readOnly: z.boolean().optional(),
+  forceReconnect: z.boolean().optional(),
 }).strict()
 
 export type MedicalSpatialCreateSessionRequest = z.infer<typeof medicalSpatialCreateSessionRequestSchema>
@@ -205,10 +208,133 @@ export const medicalSpatialCreateStudySessionRequestSchema = z.object({}).strict
 
 export type MedicalSpatialCreateStudySessionRequest = z.infer<typeof medicalSpatialCreateStudySessionRequestSchema>
 
+/**
+ * Explicit allowlist of Core operation IDs exposed through the ClinMesh same-origin proxy.
+ * Administrative and arbitrary-code-execution operations (`workspace.backup`, `workspace.restore`,
+ * `workspace.inspectBackup`, `exec.*`, `probe.*`, `comment.send`/`cancelDelivery`/`reassignDelivery`)
+ * are intentionally excluded.
+ */
+export const ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new Set([
+  // Workspace & project discovery / exchange
+  'workspace.inspect',
+  'project.list',
+  'project.inspect',
+  'project.create',
+  'project.export',
+  'project.import',
+  // Volume & segmentation import / read
+  'study.import',
+  'nifti.inspectHeader',
+  'nifti.importVolume',
+  'nifti.importMask',
+  'segmentation.import',
+  'segmentation.inspect',
+  'segmentation.readMask',
+  'segmentation.updateSegmentSemantics',
+  'segmentation.applyPatch',
+  // Draft editing & history
+  'draft.list',
+  'draft.create',
+  'draft.inspect',
+  'draft.undo',
+  'draft.redo',
+  'draft.submitReview',
+  'annotation.applyStroke',
+  'annotation.applyContour',
+  'annotation.createPoint',
+  'checkpoint.compact',
+  'history.diff',
+  'history.restore',
+  // Review & spatial comments
+  'review.validateCandidate',
+  'review.list',
+  'review.inspect',
+  'review.getApprovedHead',
+  'review.approve',
+  'review.reject',
+  'review.adoptToDraft',
+  'review.submitAsIs',
+  'review.setPolicy',
+  'comment.list',
+  'comment.inspect',
+  'comment.create',
+  'comment.reply',
+  'comment.resolve',
+  'comment.relocate',
+  // 3D reconstruction, geometry, P1 spatial operators & registration
+  'spatial.reconstruct',
+  'spatial.inspectMesh',
+  'spatial.volume',
+  'spatial.distance',
+  'spatial.inspectDistance',
+  'spatial.compareGrids',
+  'spatial.transformPoint',
+  'spatial.resample',
+  'spatial.register',
+  'spatial.importFlirtRegistration',
+  'segmentation.components',
+  'segmentation.morphology',
+  'segmentation.filterIslands',
+  'segmentation.interpolate',
+  'segmentation.regionGrow',
+  'vascular.territory',
+  // Local AI segmentation & weights
+  'ai.listModels',
+  'ai.configureModels',
+  'ai.prepareWeights',
+  'ai.runSegmentation',
+  // Authorized exports (independently gated by DeploymentPolicyGuard local-file-export)
+  'export.inspect',
+  'export.nifti',
+  'export.volumeNifti',
+  'export.seg',
+  'export.mesh',
+  // Research runs & saved scenes
+  'run.list',
+  'run.inspect',
+  'run.listEvents',
+  'run.replay',
+  'run.archive',
+  'scene.list',
+  'scene.inspect',
+  'scene.save',
+])
+
+const READ_ONLY_MEDICAL_SPATIAL_CORE_OPERATIONS: ReadonlySet<string> = new Set([
+  'workspace.inspect',
+  'project.list',
+  'project.inspect',
+  'nifti.inspectHeader',
+  'segmentation.inspect',
+  'segmentation.readMask',
+  'draft.list',
+  'draft.inspect',
+  'history.diff',
+  'review.validateCandidate',
+  'review.list',
+  'review.inspect',
+  'review.getApprovedHead',
+  'comment.list',
+  'comment.inspect',
+  'comment.relocate',
+  'spatial.inspectMesh',
+  'spatial.inspectDistance',
+  'spatial.compareGrids',
+  'spatial.transformPoint',
+  'ai.listModels',
+  'export.inspect',
+  'run.list',
+  'run.inspect',
+  'run.listEvents',
+  'run.replay',
+  'scene.list',
+  'scene.inspect',
+])
+
 const ALLOWED_CORE_PROXY_GET_PATTERNS: readonly RegExp[] = [
   /^\/v1\/health$/,
   /^\/v1\/operations$/,
-  /^\/v1\/operations\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/operations\/([A-Za-z0-9._-]+)$/,
   /^\/v1\/jobs\/[A-Za-z0-9._-]+$/,
   /^\/v1\/uploads\/[A-Za-z0-9._-]+$/,
   /^\/v1\/artifacts$/,
@@ -224,7 +350,7 @@ const ALLOWED_CORE_PROXY_GET_PATTERNS: readonly RegExp[] = [
 
 const ALLOWED_CORE_PROXY_POST_PATTERNS: readonly RegExp[] = [
   /^\/v1\/worker\/recover$/,
-  /^\/v1\/operations\/[A-Za-z0-9._-]+$/,
+  /^\/v1\/operations\/([A-Za-z0-9._-]+)$/,
   /^\/v1\/observations\/bundle$/,
   /^\/v1\/jobs\/[A-Za-z0-9._-]+\/cancel$/,
   /^\/v1\/uploads$/,
@@ -233,6 +359,13 @@ const ALLOWED_CORE_PROXY_POST_PATTERNS: readonly RegExp[] = [
   /^\/v1\/workspaces\/[A-Za-z0-9._-]+\/projects$/,
   /^\/v1\/projects\/[A-Za-z0-9_-]+\/export$/,
   /^\/v1\/projects\/import$/,
+]
+
+const CORE_PROXY_OPERATION_PATH_RE = /^\/v1\/operations\/([A-Za-z0-9._-]+)$/
+
+const CORE_PROXY_SSE_PATTERNS: readonly RegExp[] = [
+  /^\/v1\/events$/,
+  /^\/v1\/runs\/[A-Za-z0-9._-]+\/events$/,
 ]
 
 const CORE_PROXY_EXPORT_PATTERNS: readonly RegExp[] = [
@@ -245,7 +378,8 @@ const CORE_PROXY_EXPORT_PATTERNS: readonly RegExp[] = [
 
 /**
  * Validates that a proxied Medical Spatial Core path strictly matches the narrow
- * `/v1/*` allowlist and contains no path traversal, encoded dots, or NUL bytes.
+ * `/v1/*` allowlist (including explicit Core operation IDs) and contains no path
+ * traversal, encoded dots, or NUL bytes.
  */
 export function isAllowedMedicalSpatialCoreProxyPath(method: string, corePath: string): boolean {
   if (
@@ -266,11 +400,39 @@ export function isAllowedMedicalSpatialCoreProxyPath(method: string, corePath: s
       ? ALLOWED_CORE_PROXY_POST_PATTERNS
       : null
   if (patterns === null) return false
-  return patterns.some(re => re.test(corePath))
+  if (!patterns.some(re => re.test(corePath))) return false
+  const opMatch = CORE_PROXY_OPERATION_PATH_RE.exec(corePath)
+  if (opMatch !== null) {
+    return ALLOWED_MEDICAL_SPATIAL_CORE_OPERATIONS.has(opMatch[1]!)
+  }
+  return true
 }
 
 export function isMedicalSpatialCoreExportPath(corePath: string): boolean {
   return CORE_PROXY_EXPORT_PATTERNS.some(re => re.test(corePath))
+}
+
+export function isMedicalSpatialCoreSsePath(corePath: string): boolean {
+  return CORE_PROXY_SSE_PATTERNS.some(re => re.test(corePath))
+}
+
+/**
+ * Returns true when a proxied Core request mutates workspace/project state and must
+ * dynamically satisfy DeploymentPolicyGuard (`plugin-write-business-db`).
+ */
+export function isMedicalSpatialCoreWritePath(method: string, corePath: string): boolean {
+  if (method.toUpperCase() !== 'POST') return false
+  if (corePath === '/v1/observations/bundle' || corePath === '/v1/worker/recover') {
+    return false
+  }
+  if (/^\/v1\/jobs\/[A-Za-z0-9._-]+\/cancel$/.test(corePath)) {
+    return false
+  }
+  const opMatch = CORE_PROXY_OPERATION_PATH_RE.exec(corePath)
+  if (opMatch !== null) {
+    return !READ_ONLY_MEDICAL_SPATIAL_CORE_OPERATIONS.has(opMatch[1]!)
+  }
+  return true
 }
 
 export function buildMedicalSpatialCoreProxyBasePath(leaseId: string): string {

@@ -5,6 +5,8 @@ import {
   containsMedicalSpatialSecret,
   isAllowedMedicalSpatialCoreProxyPath,
   isMedicalSpatialCoreExportPath,
+  isMedicalSpatialCoreSsePath,
+  isMedicalSpatialCoreWritePath,
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
   medicalSpatialCreateSessionRequestSchema,
@@ -122,12 +124,29 @@ describe('medical-spatial contracts', () => {
     expect(isAllowedMedicalSpatialCoreProxyPath('GET', '/v1/health')).toBe(true)
     expect(isAllowedMedicalSpatialCoreProxyPath('GET', '/v1/assets/asset-01')).toBe(true)
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/project.list')).toBe(true)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/spatial.register')).toBe(true)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/export.volumeNifti')).toBe(true)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/workspace.restore')).toBe(false)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/workspace.backup')).toBe(false)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/workspace.inspectBackup')).toBe(false)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/exec.run')).toBe(false)
+    expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/operations/probe.asyncCompute')).toBe(false)
     expect(isAllowedMedicalSpatialCoreProxyPath('POST', '/v1/admin/shutdown')).toBe(false)
     expect(isAllowedMedicalSpatialCoreProxyPath('DELETE', '/v1/assets/asset-01')).toBe(false)
     expect(isAllowedMedicalSpatialCoreProxyPath('GET', '/v1/assets/../../etc/passwd')).toBe(false)
     expect(isMedicalSpatialCoreExportPath('/v1/projects/p1/export')).toBe(true)
     expect(isMedicalSpatialCoreExportPath('/v1/operations/project.export')).toBe(true)
+    expect(isMedicalSpatialCoreExportPath('/v1/operations/export.volumeNifti')).toBe(true)
     expect(isMedicalSpatialCoreExportPath('/v1/operations/project.list')).toBe(false)
+    expect(isMedicalSpatialCoreSsePath('/v1/events')).toBe(true)
+    expect(isMedicalSpatialCoreSsePath('/v1/runs/run-1/events')).toBe(true)
+    expect(isMedicalSpatialCoreSsePath('/v1/health')).toBe(false)
+    expect(isMedicalSpatialCoreWritePath('POST', '/v1/operations/project.list')).toBe(false)
+    expect(isMedicalSpatialCoreWritePath('POST', '/v1/operations/project.create')).toBe(true)
+    expect(isMedicalSpatialCoreWritePath('POST', '/v1/projects/import')).toBe(true)
+    expect(isMedicalSpatialCoreWritePath('POST', '/v1/worker/recover')).toBe(false)
+    expect(isMedicalSpatialCoreWritePath('GET', '/v1/assets/a1')).toBe(false)
+    expect(medicalSpatialCreateSessionRequestSchema.parse({ forceReconnect: true })).toEqual({ forceReconnect: true })
 
     expect(medicalSpatialViewerPreferencesSchema.parse({})).toEqual({
       hangingLayout: '2x2',

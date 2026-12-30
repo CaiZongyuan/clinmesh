@@ -1109,19 +1109,51 @@ export class MedicalSpatialCoreClient {
     readonly duplicateStrategy?: 'prompt' | 'create_new_copy' | undefined
     readonly signal?: AbortSignal | undefined
   }): Promise<{ readonly projectId: string; readonly projectName: string; readonly raw: Record<string, unknown> }> {
-    const raw = await this.runOpAndWait('project.import', {
-      idempotencyKey: `clinmesh-proj-import-${Date.now()}`,
-      input: {
-        source: {
-          kind: 'bundleBase64',
-          bundleBase64: bytesToBase64(options.bytes),
-        },
-        ...(options.projectId?.trim() ? { projectId: options.projectId.trim() } : {}),
-        ...(options.projectName?.trim() ? { projectName: options.projectName.trim() } : {}),
-        duplicateStrategy: options.duplicateStrategy ?? 'create_new_copy',
-      },
-      signal: options.signal,
+    const query = new URLSearchParams({
+      workspaceId: this.workspaceId,
+      duplicateStrategy: options.duplicateStrategy ?? 'create_new_copy',
     })
+    if (options.projectId?.trim()) query.set('projectId', options.projectId.trim())
+    if (options.projectName?.trim()) query.set('projectName', options.projectName.trim())
+
+    const headers = this.#buildHeaders({
+      Accept: 'application/json',
+      'Content-Type': 'application/x-tar',
+      'Idempotency-Key': `clinmesh-proj-import-${Date.now()}`,
+      'X-MS-Workspace-Id': this.workspaceId,
+      'X-MS-Duplicate-Strategy': options.duplicateStrategy ?? 'create_new_copy',
+      ...(options.projectId?.trim() ? { 'X-MS-Project-Id': options.projectId.trim() } : {}),
+      ...(options.projectName?.trim() ? { 'X-MS-Project-Name': options.projectName.trim() } : {}),
+    })
+
+    const response = await fetch(`${this.basePath}/v1/projects/import?${query.toString()}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: new Uint8Array(options.bytes),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    })
+    const parsedJson = await response.json().catch(() => null)
+    const env = coreEnvelopeSchema.safeParse(parsedJson)
+    if (!response.ok || !env.success || env.data.ok === false) {
+      const errObj = env.success ? env.data.error : asRecord(asRecord(parsedJson)?.error)
+      throw new MedicalSpatialCoreClientError(
+        typeof errObj?.code === 'string' ? errObj.code : `HTTP_${response.status}`,
+        typeof errObj?.message === 'string' ? errObj.message : `项目归档包导入失败（HTTP ${response.status}）`,
+        response.status,
+        Boolean(errObj?.retryable),
+      )
+    }
+
+    let raw = asRecord(env.data.data) ?? {}
+    const jobId = typeof env.data.jobId === 'string' && env.data.jobId.length > 0
+      ? env.data.jobId
+      : (typeof raw.jobId === 'string' ? raw.jobId : null)
+    if (jobId) {
+      const job = await this.waitForJob(jobId, { signal: options.signal })
+      raw = asRecord(job.result) ?? {}
+    }
+
     return {
       projectId: typeof raw.projectId === 'string' ? raw.projectId : (options.projectId ?? 'imported-project'),
       projectName: typeof raw.projectName === 'string' ? raw.projectName : (options.projectName ?? '导入项目'),
@@ -1827,13 +1859,24 @@ export class MedicalSpatialCoreClient {
     return out
   }
 
+  async setReviewPolicy(
+    projectId: string,
+    mode: 'solo-research' | 'dual-reviewer',
+  ): Promise<void> {
+    await this.execOp('review.setPolicy', {
+      projectId,
+      idempotencyKey: `clinmesh-review-policy-${mode}-${Date.now()}`,
+      input: { mode },
+    })
+  }
+
   async approveReview(options: {
     readonly projectId: string
     readonly review: CoreReviewRequestItem
     readonly reason?: string | undefined
+    readonly explicitSelfReview?: boolean | undefined
   }): Promise<ArtifactRef> {
-    // Allow solo-research self-review in single-researcher ClinMesh sessions if multi-reviewer policy rejects
-    const tryApprove = () => this.execOp('review.approve', {
+    const env = await this.execOp('review.approve', {
       projectId: options.projectId,
       idempotencyKey: `clinmesh-review-approve-${options.review.reviewId}-${Date.now()}`,
       input: {
@@ -1842,27 +1885,12 @@ export class MedicalSpatialCoreClient {
         expectedBaseApproved: options.review.baseApproved,
         expectedContentHash: options.review.contentHash,
         validationId: options.review.validationId,
-        explicitSelfReview: true,
+        ...(options.explicitSelfReview === true ? { explicitSelfReview: true } : {}),
         ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}),
       },
     })
-    try {
-      const env = await tryApprove()
-      const data = asRecord(env.data) ?? {}
-      return extractArtifactRefFromUnknown(data.approvedHead) ?? options.review.candidate
-    } catch (error) {
-      if (error instanceof MedicalSpatialCoreClientError && (error.status === 403 || error.status === 409)) {
-        await this.execOp('review.setPolicy', {
-          projectId: options.projectId,
-          idempotencyKey: `clinmesh-review-policy-solo-${Date.now()}`,
-          input: { mode: 'solo-research' },
-        })
-        const env = await tryApprove()
-        const data = asRecord(env.data) ?? {}
-        return extractArtifactRefFromUnknown(data.approvedHead) ?? options.review.candidate
-      }
-      throw error
-    }
+    const data = asRecord(env.data) ?? {}
+    return extractArtifactRefFromUnknown(data.approvedHead) ?? options.review.candidate
   }
 
   async rejectReview(options: {

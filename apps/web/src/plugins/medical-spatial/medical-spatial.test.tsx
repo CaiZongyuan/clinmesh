@@ -1850,4 +1850,131 @@ describe('Medical Spatial native web plugin (M1)', () => {
     expect(afterAxialCalls).toBe(initialAxialCalls)
     store.dispose()
   })
+
+  it('streams binary tar archives, never silently overrides review policy on 403/409, and wires worker recovery + forceReconnect (#1166)', async () => {
+    const calledUrls: string[] = []
+    let importContentType: string | null = null
+    let importBodyLen = 0
+    let setPolicyCalls = 0
+    let recoverCalls = 0
+    let lastSessionBody = ''
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      calledUrls.push(url)
+      if (url.includes('/v1/projects/import')) {
+        importContentType = new Headers(init?.headers).get('content-type')
+        importBodyLen = init?.body instanceof Uint8Array ? init.body.byteLength : 0
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { projectId: 'proj-bin', projectName: 'Binary Imported' },
+        }), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/review.approve')) {
+        return new Response(JSON.stringify({
+          ok: false,
+          error: { code: 'PERMISSION_DENIED', message: 'Self-approval forbidden by dual-reviewer policy' },
+        }), { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/review.setPolicy')) {
+        setPolicyCalls += 1
+        return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+      }
+      if (url.includes('/v1/worker/recover')) {
+        recoverCalls += 1
+        return new Response(JSON.stringify({ ok: true, data: { recovered: true } }), { status: 200 })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/status')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          state: 'ready',
+          available: true,
+          clinicalBridgeAvailable: true,
+          pythonWorkerAvailable: true,
+          pythonWorkerStatus: 'ready',
+          degradedReasonCode: null,
+          degradedMessage: null,
+          writeAllowed: true,
+          exportAllowed: true,
+          assistantEnabled: false,
+          activeLeaseCount: 1,
+          allowedEmbedOrigins: [],
+          workspaceIsolation: 'zone-2-medical-spatial',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/sessions')) {
+        lastSessionBody = String(init?.body ?? '')
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: `lease-${calledUrls.length}`, readOnly: false })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-sec/core',
+      workspaceId: 'ws-ms-1',
+    })
+
+    // 1. Binary tar import uses raw application/x-tar rather than Base64 JSON
+    const tarRes = await client.importProjectArchive({
+      bytes: new Uint8Array([1, 2, 3, 4, 5]),
+      projectName: 'Binary Imported',
+    })
+    expect(tarRes.projectId).toBe('proj-bin')
+    expect(importContentType).toBe('application/x-tar')
+    expect(importBodyLen).toBe(5)
+    expect(calledUrls.some(u => u.includes('/v1/operations/project.import'))).toBe(false)
+
+    // 2. approveReview rejects without silently calling review.setPolicy
+    await expect(
+      client.approveReview({
+        projectId: 'proj-bin',
+        review: {
+          reviewId: 'rev-1',
+          draftId: 'draft-1',
+          artifactId: 'seg-1',
+          status: 'pending',
+          base: { id: 'seg-1', revision: 1 },
+          baseApproved: null,
+          candidate: { id: 'seg-1', revision: 2 },
+          comparisonBaseline: { id: 'seg-1', revision: 1 },
+          contentHash: 'a'.repeat(64),
+          validationId: 'val-1',
+          submittedBy: 'researcher',
+          submittedAt: '2026-12-30T00:00:00.000Z',
+          summary: {
+            changedSegmentCount: 1,
+            totalAddedVoxels: 10,
+            totalRemovedVoxels: 0,
+            netVolumeDeltaMl: 0.1,
+            changedSlicesCount: 1,
+          },
+        },
+      }),
+    ).rejects.toThrow('Self-approval forbidden')
+    expect(setPolicyCalls).toBe(0)
+
+    // 3. Workbench header wires Recover Worker and Reconnect(forceReconnect: true)
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MedicalSpatialWorkbench locale="zh-CN" session={makeSessionContext()} />
+      </QueryClientProvider>,
+    )
+    const launchBtn = await screen.findByTestId('medical-spatial-launch-btn')
+    await waitFor(() => expect((launchBtn as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(launchBtn)
+
+    const recoverBtn = await screen.findByTestId('medical-spatial-recover-worker-btn')
+    fireEvent.click(recoverBtn)
+    await waitFor(() => expect(recoverCalls).toBe(1))
+
+    fireEvent.click(screen.getByTestId('medical-spatial-reconnect-btn'))
+    await waitFor(() => expect(lastSessionBody).toContain('"forceReconnect":true'))
+  })
 })
