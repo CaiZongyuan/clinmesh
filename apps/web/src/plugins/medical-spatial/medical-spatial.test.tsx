@@ -43,6 +43,7 @@ import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 import { SegmentationPanel } from './workbench/segmentation-panel.tsx'
 import { GeometryPanel } from './workbench/geometry-panel.tsx'
 import { CommentsReviewPanel } from './workbench/comments-review-panel.tsx'
+import { RegistrationDialog } from './workbench/registration-dialog.tsx'
 import { ResearchHistoryPanel } from './workbench/research-history-panel.tsx'
 import {
   MedicalSpatialEngineSettings,
@@ -2395,5 +2396,371 @@ describe('Medical Spatial native web plugin (M1)', () => {
     expect(onRestoreRevision).toHaveBeenCalledWith(2)
     expect(calledOps).toEqual(['comment.reply', 'history.diff', 'scene.save', 'history.restore'])
     expect(maskReadSegs).toEqual([])
+  })
+
+  it('wires P1 spatial post-processing operators, registration/FLIRT/resampling, surface distance, and vascular territory (#1168)', async () => {
+    const calledOps: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const opMatch = /\/v1\/operations\/([^?]+)/.exec(url)
+      const opId = opMatch ? decodeURIComponent(opMatch[1]!) : ''
+      if (opId) calledOps.push(opId)
+
+      switch (opId) {
+        case 'segmentation.morphology':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 2 }, head: { id: 'seg-1', revision: 2 }, changed: true, addedVoxelCount: 15, removedVoxelCount: 0, voxelCountAfter: 115 },
+          }), { status: 200 })
+        case 'segmentation.filterIslands':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 3 }, head: { id: 'seg-1', revision: 3 }, changed: true, keptComponentCount: 1, removedComponentCount: 2, voxelCountAfter: 90 },
+          }), { status: 200 })
+        case 'segmentation.interpolate':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 4 }, head: { id: 'seg-1', revision: 4 }, changed: true, interpolatedSliceCount: 3, addedVoxelCount: 40 },
+          }), { status: 200 })
+        case 'segmentation.regionGrow':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 5 }, head: { id: 'seg-1', revision: 5 }, changed: true, grownVoxelCount: 60, grownVolumeMl: 0.45 },
+          }), { status: 200 })
+        case 'segmentation.components':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              measurement: { id: 'meas-comp-1', revision: 1 },
+              totalComponentCount: 2,
+              filteredComponentCount: 2,
+              components: [
+                { componentId: 'c1', rank: 1, voxelCount: 80, volumeMm3: 80, volumeMl: 0.08, centroidLPS: [1, 2, 3] },
+              ],
+            },
+          }), { status: 200 })
+        case 'spatial.compareGrids':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { relation: 'different-grid', sameDimensions: false, sameVoxelToWorld: false, requiresResample: true, requiresExplicitFrameTransform: true, explanation: 'Voxel spacing differs' },
+          }), { status: 200 })
+        case 'spatial.register':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { registration: { id: 'reg-1', revision: 1 }, transformType: 'rigid', finalMetricValue: -0.42, iterations: 120, inverseRoundTripMaxErrorMm: 1e-7 },
+          }), { status: 200 })
+        case 'spatial.importFlirtRegistration':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { registration: { id: 'reg-flirt-1', revision: 1 }, transformType: 'affine', determinantMovingToFixed: 1.0, inverseRoundTripMaxErrorMm: 1e-8 },
+          }), { status: 200 })
+        case 'spatial.resample':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { output: { id: 'vol-resampled', revision: 1 }, outputKind: 'volume' },
+          }), { status: 200 })
+        case 'spatial.distance':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              measurement: { id: 'meas-dist-1', revision: 1 },
+              distanceMm: 4.75,
+              pointA: [0, 0, 0],
+              pointB: [4.75, 0, 0],
+              surfacesIntersect: false,
+              approximationMode: 'exact-continuous-triangle',
+            },
+          }), { status: 200 })
+        case 'vascular.territory':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              territorySegmentation: { id: 'seg-terr-1', revision: 1 },
+              measurement: { id: 'meas-terr-1', revision: 1 },
+              organVolumeMl: 1200,
+              conserved: true,
+              territories: [
+                { vesselSegmentId: 'v-left', vesselLabel: 'Left Vein', territorySegmentId: 't-left', territoryLabel: 'Left Territory', volumeMl: 500, fractionOfOrgan: 0.4167 },
+                { vesselSegmentId: 'v-right', vesselLabel: 'Right Vein', territorySegmentId: 't-right', territoryLabel: 'Right Territory', volumeMl: 700, fractionOfOrgan: 0.5833 },
+              ],
+            },
+          }), { status: 200 })
+        default:
+          return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+      }
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-p1/core',
+      workspaceId: 'ws-ms-1',
+    })
+
+    const morph = await client.runSegmentationMorphology({
+      projectId: 'p1',
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 1 },
+      segmentId: 'tumor',
+      operation: 'close',
+      radiusMm: 2,
+    })
+    expect(morph.voxelCountAfter).toBe(115)
+
+    const islands = await client.runSegmentationFilterIslands({
+      projectId: 'p1',
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 2 },
+      segmentId: 'tumor',
+      mode: 'keep-largest',
+    })
+    expect(islands.removedComponentCount).toBe(2)
+
+    const interp = await client.runSegmentationInterpolate({
+      projectId: 'p1',
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 3 },
+      segmentId: 'tumor',
+    })
+    expect(interp.interpolatedSliceCount).toBe(3)
+
+    const grown = await client.runSegmentationRegionGrow({
+      projectId: 'p1',
+      volume: { id: 'vol-1', revision: 1 },
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 4 },
+      segmentId: 'tumor',
+      seedsLPS: [[10, 20, 30]],
+      method: 'connected-threshold',
+      lowerIntensity: -100,
+      upperIntensity: 150,
+      maxRadiusMm: 20,
+      maxGrowthVoxels: 10000,
+    })
+    expect(grown.grownVolumeMl).toBeCloseTo(0.45)
+
+    const comps = await client.computeSegmentationComponents({
+      projectId: 'p1',
+      segmentation: { id: 'seg-1', revision: 5 },
+      segmentId: 'tumor',
+    })
+    expect(comps.components[0]?.rank).toBe(1)
+
+    const cmp = await client.compareSpatialGrids('p1', { id: 'vol-mr', revision: 1 }, { id: 'vol-ct', revision: 1 })
+    expect(cmp.requiresResample).toBe(true)
+
+    const reg = await client.registerVolumes({
+      projectId: 'p1',
+      fixedVolume: { id: 'vol-ct', revision: 1 },
+      movingVolume: { id: 'vol-mr', revision: 1 },
+      transformType: 'rigid',
+    })
+    expect(reg.registration).toEqual({ id: 'reg-1', revision: 1 })
+
+    const flirt = await client.importFlirtRegistration({
+      projectId: 'p1',
+      fixedVolume: { id: 'vol-ct', revision: 1 },
+      movingVolume: { id: 'vol-mr', revision: 1 },
+      flirtMatrixText: '1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1',
+    })
+    expect(flirt.registration).toEqual({ id: 'reg-flirt-1', revision: 1 })
+
+    const resampled = await client.resampleSpatialArtifact({
+      projectId: 'p1',
+      source: { id: 'vol-mr', revision: 1 },
+      targetGridArtifact: { id: 'vol-ct', revision: 1 },
+      registration: reg.registration,
+      interpolation: 'linear',
+    })
+    expect(resampled.output).toEqual({ id: 'vol-resampled', revision: 1 })
+
+    const sdist = await client.computeSurfaceDistance({
+      projectId: 'p1',
+      meshA: { id: 'mesh-a', revision: 1 },
+      meshB: { id: 'mesh-b', revision: 1 },
+    })
+    expect(sdist.distanceMm).toBeCloseTo(4.75)
+
+    const terr = await client.computeVascularTerritory({
+      projectId: 'p1',
+      segmentation: { id: 'seg-1', revision: 5 },
+      organSegmentId: 'liver',
+      vesselSegmentIds: ['v-left', 'v-right'],
+    })
+    expect(terr.territories).toHaveLength(2)
+    expect(terr.conserved).toBe(true)
+
+    expect(calledOps).toEqual([
+      'segmentation.morphology',
+      'segmentation.filterIslands',
+      'segmentation.interpolate',
+      'segmentation.regionGrow',
+      'segmentation.components',
+      'spatial.compareGrids',
+      'spatial.register',
+      'spatial.importFlirtRegistration',
+      'spatial.resample',
+      'spatial.distance',
+      'vascular.territory',
+    ])
+
+    // Verify P1 controls render & invoke callbacks when writable, and stay hidden in readOnly mode
+    const onMorph = vi.fn()
+    const onIslands = vi.fn()
+    const onInterp = vi.fn()
+    const onGrow = vi.fn()
+    const onComps = vi.fn()
+    const segView = render(
+      <SegmentationPanel
+        activeDraft={null}
+        activeSegmentId="tumor"
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        busyAction={null}
+        canCreateBlank
+        componentsReport={comps}
+        crosshairLps={[10, 20, 30]}
+        editCount={0}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={vi.fn()}
+        onCreateBlankSegmentation={vi.fn()}
+        onOpenDraft={vi.fn()}
+        onRedo={vi.fn()}
+        onRenameSegment={vi.fn()}
+        onRunComponents={onComps}
+        onRunFilterIslands={onIslands}
+        onRunInterpolate={onInterp}
+        onRunMorphology={onMorph}
+        onRunRegionGrow={onGrow}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={vi.fn()}
+        overlays={[]}
+        pendingEdits={0}
+        readOnly={false}
+        segments={[{ segmentId: 'tumor', segmentNumber: 1, label: 'Tumor', voxelCount: 100, volumeMm3: 100, volumeMl: 0.1 }]}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-morph-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-islands-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-interpolate-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-components-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-region-grow-run-btn'))
+    expect(onMorph).toHaveBeenCalledWith('close', 2)
+    expect(onIslands).toHaveBeenCalledWith('keep-largest', 2)
+    expect(onInterp).toHaveBeenCalledTimes(1)
+    expect(onComps).toHaveBeenCalledTimes(1)
+    expect(onGrow).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('ms-components-report').textContent).toContain('#1')
+    segView.unmount()
+
+    // Verify GeometryPanel surface distance & vascular territory sections
+    const onSurfaceDist = vi.fn()
+    const onTerritory = vi.fn()
+    const geomView = render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-1', revision: 5 }}
+        errorMessage={null}
+        exportAllowed
+        locale="zh-CN"
+        measurements={[]}
+        onComputeSurfaceDistance={onSurfaceDist}
+        onComputeVascularTerritory={onTerritory}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly={false}
+        segments={[
+          { segmentId: 'liver', segmentNumber: 1, label: 'Liver', voxelCount: 1000, volumeMm3: 1000, volumeMl: 1 },
+          { segmentId: 'v-left', segmentNumber: 2, label: 'Left Vein', voxelCount: 50, volumeMm3: 50, volumeMl: 0.05 },
+          { segmentId: 'v-right', segmentNumber: 3, label: 'Right Vein', voxelCount: 60, volumeMm3: 60, volumeMl: 0.06 },
+        ]}
+        surfaceDistanceReport={sdist}
+        surfaceQueue={{
+          liver: {
+            segmentId: 'liver',
+            status: 'ready',
+            progressPct: 100,
+            visible: true,
+            result: {
+              mesh: { id: 'mesh-a', revision: 1 },
+              segmentId: 'liver',
+              label: 'Liver',
+              isEmpty: false,
+              cacheHit: false,
+              vertexCount: 10,
+              triangleCount: 12,
+              surfaceAreaMm2: 100,
+              meshEnclosedVolumeMm3: 1000,
+              sourceMaskVolumeMm3: 1000,
+              sourceMaskVolumeMl: 1,
+              boundsLPS: [0, 10, 0, 10, 0, 10],
+              binaryGeometryAssetId: 'bin-a',
+              vtpAssetId: 'vtp-a',
+            },
+          },
+          'v-left': {
+            segmentId: 'v-left',
+            status: 'ready',
+            progressPct: 100,
+            visible: true,
+            result: {
+              mesh: { id: 'mesh-b', revision: 1 },
+              segmentId: 'v-left',
+              label: 'Left Vein',
+              isEmpty: false,
+              cacheHit: false,
+              vertexCount: 10,
+              triangleCount: 12,
+              surfaceAreaMm2: 20,
+              meshEnclosedVolumeMm3: 50,
+              sourceMaskVolumeMm3: 50,
+              sourceMaskVolumeMl: 0.05,
+              boundsLPS: [0, 5, 0, 5, 0, 5],
+              binaryGeometryAssetId: 'bin-b',
+              vtpAssetId: 'vtp-b',
+            },
+          },
+        }}
+        territoryReport={terr}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-surface-distance-btn'))
+    expect(onSurfaceDist).toHaveBeenCalledWith('liver', 'v-left')
+    expect(screen.getByTestId('ms-surface-distance-result').textContent).toContain('4.75 mm')
+    fireEvent.click(screen.getByTestId('ms-vessel-pick-v-left'))
+    fireEvent.click(screen.getByTestId('ms-vessel-pick-v-right'))
+    fireEvent.click(screen.getByTestId('ms-vascular-territory-btn'))
+    expect(onTerritory).toHaveBeenCalledWith('liver', ['v-left', 'v-right'])
+    expect(screen.getByTestId('ms-vascular-territory-result').textContent).toContain('Left Territory')
+    geomView.unmount()
+
+    // Verify RegistrationDialog invokes compareGrids & registerVolumes
+    const onRegDone = vi.fn()
+    render(
+      <RegistrationDialog
+        client={client}
+        locale="zh-CN"
+        onCompleted={onRegDone}
+        onOpenChange={vi.fn()}
+        open
+        projectId="p1"
+        registrations={[]}
+        segmentations={[]}
+        volumes={[
+          { id: 'vol-ct', kind: 'volume', name: 'CT', latestRevision: 1, pinnedRef: { id: 'vol-ct', revision: 1 } },
+          { id: 'vol-mr', kind: 'volume', name: 'MR', latestRevision: 1, pinnedRef: { id: 'vol-mr', revision: 1 } },
+        ]}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-compare-grids-btn'))
+    await waitFor(() => expect(screen.getByTestId('ms-grid-compare-result').textContent).toContain('different-grid'))
+    fireEvent.click(screen.getByTestId('ms-run-register-btn'))
+    await waitFor(() => expect(onRegDone).toHaveBeenCalled())
   })
 })

@@ -13,6 +13,7 @@ import {
   DownloadIcon,
   FolderIcon,
   FolderPlusIcon,
+  GitCompareArrowsIcon,
   HomeIcon,
   LayersIcon,
   LoaderCircleIcon,
@@ -40,6 +41,7 @@ import type {
 import {
   MedicalSpatialCoreClientError,
   type CoreArtifactSummary,
+  type CoreComponentsResult,
   type CoreDraftSummary,
   type CoreProjectSummary,
   type CoreResearchRunItem,
@@ -49,6 +51,8 @@ import {
   type CoreSegmentSummary,
   type CoreSpatialCommentItem,
   type CoreSpatialVolumeResult,
+  type CoreSurfaceDistanceResult,
+  type CoreVascularTerritoryResult,
   type MedicalSpatialCoreClient,
 } from '../core/core-client.ts'
 import { createBlankNiftiMaskAsset } from '../core/blank-mask.ts'
@@ -58,6 +62,7 @@ import {
   corePlaneForSliceAxis,
   describePlaneGeometry,
   planePixelToWorldLPS,
+  voxelToWorldLPS,
   worldLPSToVoxel,
   type ArtifactRef,
   type DistanceMeasurementRecord,
@@ -78,6 +83,7 @@ import { CommentsReviewPanel } from './comments-review-panel.tsx'
 import { GeometryPanel, type SurfaceQueueEntry } from './geometry-panel.tsx'
 import { ImportImagingDialog } from './import-dialog.tsx'
 import { CreateProjectDialog, ImportProjectArchiveDialog } from './project-dialogs.tsx'
+import { RegistrationDialog } from './registration-dialog.tsx'
 import { ResearchHistoryPanel } from './research-history-panel.tsx'
 import { SegmentationPanel } from './segmentation-panel.tsx'
 
@@ -125,6 +131,7 @@ export function ResearchWorkbench({
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [importArchiveOpen, setImportArchiveOpen] = useState(false)
   const [aiDialogOpen, setAiDialogOpen] = useState(false)
+  const [registrationDialogOpen, setRegistrationDialogOpen] = useState(false)
   const [exportingProjectId, setExportingProjectId] = useState<string | null>(null)
   const [actionBanner, setActionBanner] = useState<{ readonly kind: 'info' | 'error'; readonly message: string } | null>(null)
 
@@ -152,8 +159,14 @@ export function ResearchWorkbench({
   const [parsedSurfaces, setParsedSurfaces] = useState<Record<string, ParsedMsbgSurface>>({})
   const [volumeReport, setVolumeReport] = useState<CoreSpatialVolumeResult | null>(null)
   const [volumeBusy, setVolumeBusy] = useState(false)
+  const [componentsReport, setComponentsReport] = useState<CoreComponentsResult | null>(null)
+  const [surfaceDistanceReport, setSurfaceDistanceReport] = useState<CoreSurfaceDistanceResult | null>(null)
+  const [surfaceDistanceBusy, setSurfaceDistanceBusy] = useState(false)
+  const [territoryReport, setTerritoryReport] = useState<CoreVascularTerritoryResult | null>(null)
+  const [territoryBusy, setTerritoryBusy] = useState(false)
   const [geomErrorMessage, setGeomErrorMessage] = useState<string | null>(null)
   const [measurements, setMeasurements] = useState<DistanceMeasurementRecord[]>([])
+  const [currentCrosshairVoxel, setCurrentCrosshairVoxel] = useState<readonly [number, number, number] | null>(null)
 
   // M6 spatial comments, review queue diff & read-only run replay state
   const [comments, setComments] = useState<CoreSpatialCommentItem[]>([])
@@ -300,6 +313,7 @@ export function ResearchWorkbench({
   const activeVolumes = useMemo(() => activeArtifacts.filter(a => a.kind === 'volume'), [activeArtifacts])
   const activeSegmentations = useMemo(() => activeArtifacts.filter(a => a.kind === 'segmentation'), [activeArtifacts])
   const activeMeshes = useMemo(() => activeArtifacts.filter(a => a.kind === 'mesh'), [activeArtifacts])
+  const activeRegistrations = useMemo(() => activeArtifacts.filter(a => a.kind === 'registration'), [activeArtifacts])
 
   const allLibraryVolumes = useMemo(() => {
     const out: Array<{ readonly project: CoreProjectSummary; readonly artifact: CoreArtifactSummary }> = []
@@ -394,8 +408,12 @@ export function ResearchWorkbench({
     setSurfaceQueue({})
     setParsedSurfaces({})
     setVolumeReport(null)
+    setComponentsReport(null)
+    setSurfaceDistanceReport(null)
+    setTerritoryReport(null)
     setGeomErrorMessage(null)
     setMeasurements([])
+    setCurrentCrosshairVoxel(null)
     setActiveDiffReviewId(null)
     setSoloPolicyConfirmReviewId(null)
     setReviewDiff(null)
@@ -986,6 +1004,242 @@ export function ResearchWorkbench({
       }
     })()
   }, [handleReconstructSegment, segmentSummaries])
+
+  const currentCrosshairLps = useMemo<Vec3 | null>(() => (
+    volumeStore?.grid && currentCrosshairVoxel ? voxelToWorldLPS(volumeStore.grid, currentCrosshairVoxel) : null
+  ), [currentCrosshairVoxel, volumeHasGrid, volumeStore])
+
+  const handleRunMorphology = useCallback((
+    operation: 'dilate' | 'erode' | 'open' | 'close' | 'fillHoles',
+    radiusMm: number,
+  ) => {
+    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    const segId = activeSegmentId
+    void queue.enqueue(async () => {
+      setSegBusyAction('morphology')
+      setSegErrorMessage(null)
+      try {
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.runSegmentationMorphology({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          segmentId: segId,
+          operation,
+          radiusMm,
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
+        setActionBanner({
+          kind: 'info',
+          message: zh ? `形态学处理（${operation}）完成，当前体素 ${res.voxelCountAfter.toLocaleString()}。` : `Morphology (${operation}) complete.`,
+        })
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+
+  const handleRunFilterIslands = useCallback((
+    mode: 'keep-largest' | 'keep-top-k' | 'min-volume-mm3',
+    value: number,
+  ) => {
+    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    const segId = activeSegmentId
+    void queue.enqueue(async () => {
+      setSegBusyAction('filter-islands')
+      setSegErrorMessage(null)
+      try {
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.runSegmentationFilterIslands({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          segmentId: segId,
+          mode,
+          ...(mode === 'keep-top-k' ? { topK: value } : {}),
+          ...(mode === 'min-volume-mm3' ? { minVolumeMm3: value } : {}),
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
+        setActionBanner({
+          kind: 'info',
+          message: zh
+            ? `岛屿过滤完成：保留 ${res.keptComponentCount} 个连通块，清除 ${res.removedComponentCount} 个噪点。`
+            : `Filtered islands: kept ${res.keptComponentCount}, removed ${res.removedComponentCount}.`,
+        })
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+
+  const handleRunInterpolate = useCallback(() => {
+    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    const segId = activeSegmentId
+    void queue.enqueue(async () => {
+      setSegBusyAction('interpolate')
+      setSegErrorMessage(null)
+      try {
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.runSegmentationInterpolate({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          segmentId: segId,
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
+        setActionBanner({
+          kind: 'info',
+          message: zh
+            ? `层间插值完成：补全 ${res.interpolatedSliceCount} 层（新增 ${res.addedVoxelCount.toLocaleString()} 体素）。`
+            : `Interpolated ${res.interpolatedSliceCount} slices.`,
+        })
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [activeSegmentId, activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+
+  const handleRunRegionGrow = useCallback((params: {
+    readonly lower: number
+    readonly upper: number
+    readonly maxRadiusMm: number
+    readonly maxGrowthVoxels: number
+  }) => {
+    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId || !currentCrosshairLps) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    const volume = openStudy.volumeRef
+    const segId = activeSegmentId
+    const seed = currentCrosshairLps
+    void queue.enqueue(async () => {
+      setSegBusyAction('region-grow')
+      setSegErrorMessage(null)
+      try {
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.runSegmentationRegionGrow({
+          projectId,
+          volume,
+          draftId: draft.draftId,
+          expectedHead,
+          segmentId: segId,
+          seedsLPS: [seed],
+          method: 'connected-threshold',
+          lowerIntensity: params.lower,
+          upperIntensity: params.upper,
+          combineMode: 'union',
+          maxRadiusMm: params.maxRadiusMm,
+          maxGrowthVoxels: params.maxGrowthVoxels,
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head ?? res.segmentation, { prevHead: expectedHead })
+        setActionBanner({
+          kind: 'info',
+          message: zh
+            ? `区域生长完成：新增 ${res.grownVoxelCount.toLocaleString()} 体素（${res.grownVolumeMl.toFixed(2)} mL）。`
+            : `Region grow complete (${res.grownVolumeMl.toFixed(2)} mL).`,
+        })
+      } catch (error) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSegBusyAction(null)
+      }
+    })
+  }, [activeSegmentId, activeSegmentationRef, client, currentCrosshairLps, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
+
+  const handleRunComponents = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef || !activeSegmentId) return
+    setSegBusyAction('components')
+    setSegErrorMessage(null)
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const report = await client.computeSegmentationComponents({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+        segmentId: activeSegmentId,
+      })
+      setComponentsReport(report)
+    } catch (error) {
+      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSegBusyAction(null)
+    }
+  }, [activeSegmentId, activeSegmentationRef, client, openStudy])
+
+  const handleComputeSurfaceDistance = useCallback(async (segIdA: string, segIdB: string) => {
+    if (!openStudy) return
+    const meshA = surfaceQueue[segIdA]?.result?.mesh
+    const meshB = surfaceQueue[segIdB]?.result?.mesh
+    if (!meshA || !meshB) return
+    setSurfaceDistanceBusy(true)
+    setGeomErrorMessage(null)
+    try {
+      const report = await client.computeSurfaceDistance({
+        projectId: openStudy.projectId,
+        meshA,
+        meshB,
+      })
+      setSurfaceDistanceReport(report)
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSurfaceDistanceBusy(false)
+    }
+  }, [client, openStudy, surfaceQueue])
+
+  const handleComputeVascularTerritory = useCallback(async (organSegmentId: string, vesselSegmentIds: readonly string[]) => {
+    if (readOnly || !openStudy || !activeSegmentationRef) return
+    setTerritoryBusy(true)
+    setGeomErrorMessage(null)
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const report = await client.computeVascularTerritory({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+        organSegmentId,
+        vesselSegmentIds,
+      })
+      setTerritoryReport(report)
+      setActionBanner({
+        kind: 'info',
+        message: zh
+          ? `流域分区完成：派生工件 ${report.territorySegmentation.id}@${report.territorySegmentation.revision}（${report.territories.length} 个分区）。`
+          : `Vascular territory computed (${report.territories.length} partitions).`,
+      })
+      void refreshWorkspace(openStudy.projectId)
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setTerritoryBusy(false)
+    }
+  }, [activeSegmentationRef, client, openStudy, readOnly, refreshWorkspace, zh])
+
+  const handleJumpToLps = useCallback((pointLps: Vec3) => {
+    if (!volumeStore?.grid) return
+    setCrosshairOverride(clampVoxel(volumeStore.grid, worldLPSToVoxel(volumeStore.grid, pointLps)))
+  }, [volumeStore])
 
   const handleComputeVolume = useCallback(async () => {
     if (!openStudy || !activeSegmentationRef) return
@@ -1985,6 +2239,16 @@ export function ResearchWorkbench({
                       <span>{zh ? '导出 NIfTI' : 'Export NIfTI'}</span>
                     </Button>
                     <Button
+                      data-testid="ms-open-registration-btn"
+                      onClick={() => setRegistrationDialogOpen(true)}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      <GitCompareArrowsIcon aria-hidden="true" className="size-3" />
+                      <span>{zh ? '配准/重采样' : 'Register'}</span>
+                    </Button>
+                    <Button
                       onClick={() => setImportDialogOpen(true)}
                       size="xs"
                       type="button"
@@ -2015,6 +2279,7 @@ export function ResearchWorkbench({
                 locale={locale}
                 measurements={measurements}
                 onCommentPointPick={readOnly ? undefined : handleCommentPointPick}
+                onCrosshairChange={setCurrentCrosshairVoxel}
                 onDistanceMeasured={handleDistanceMeasured}
                 onPolygonComplete={handlePolygonComplete}
                 onSelectCommentPin={(commentId) => {
@@ -2061,6 +2326,8 @@ export function ResearchWorkbench({
                         activeSegmentationRef={activeSegmentationRef}
                         busyAction={segBusyAction}
                         canCreateBlank={volumeHasGrid}
+                        componentsReport={componentsReport}
+                        crosshairLps={currentCrosshairLps}
                         editCount={draftEditCount}
                         errorMessage={segErrorMessage}
                         exportAllowed={spatialSession.exportAllowed}
@@ -2070,11 +2337,17 @@ export function ResearchWorkbench({
                         onCreateBlankSegmentation={label => void handleCreateBlankSegmentation(label)}
                         onExportSegDicom={() => void handleExportSegDicom()}
                         onExportSegNifti={() => void handleExportSegNifti()}
+                        onJumpToLps={handleJumpToLps}
                         onOpenAiSheet={readOnly ? undefined : () => setAiDialogOpen(true)}
                         onOpenDraft={() => void handleOpenDraft()}
                         onRedo={handleRedo}
                         onRenameSegment={handleRenameSegment}
                         onRequestSubmitReview={() => setInspectorTab('review')}
+                        onRunComponents={() => void handleRunComponents()}
+                        onRunFilterIslands={handleRunFilterIslands}
+                        onRunInterpolate={handleRunInterpolate}
+                        onRunMorphology={handleRunMorphology}
+                        onRunRegionGrow={handleRunRegionGrow}
                         onSelectSegment={setActiveSegmentId}
                         onToggleSegmentVisible={segId => setSegmentVisibility(prev => ({ ...prev, [segId]: !(prev[segId] ?? true) }))}
                         onUndo={handleUndo}
@@ -2093,6 +2366,8 @@ export function ResearchWorkbench({
                         locale={locale}
                         measurements={measurements}
                         modality={volumeStore.descriptor?.modality}
+                        onComputeSurfaceDistance={(a, b) => void handleComputeSurfaceDistance(a, b)}
+                        onComputeVascularTerritory={(org, vessels) => void handleComputeVascularTerritory(org, vessels)}
                         onComputeVolume={() => void handleComputeVolume()}
                         onDeleteMeasurement={id => setMeasurements(prev => prev.filter(m => m.id !== id))}
                         onExportObj={handleExportObj}
@@ -2111,7 +2386,11 @@ export function ResearchWorkbench({
                         readOnly={readOnly}
                         segmentStats={segmentStats}
                         segments={segmentSummaries}
+                        surfaceDistanceBusy={surfaceDistanceBusy}
+                        surfaceDistanceReport={surfaceDistanceReport}
                         surfaceQueue={surfaceQueue}
+                        territoryBusy={territoryBusy}
+                        territoryReport={territoryReport}
                         volumeBusy={volumeBusy}
                         volumeReport={volumeReport}
                       />
@@ -2486,6 +2765,27 @@ export function ResearchWorkbench({
           open={aiDialogOpen}
           projectId={openStudy.projectId}
           volumeRef={openStudy.volumeRef}
+        />
+      ) : null}
+
+      {openStudy && !readOnly ? (
+        <RegistrationDialog
+          client={client}
+          defaultFixedVolume={openStudy.volumeRef}
+          locale={locale}
+          onCompleted={(summary, derived) => {
+            setActionBanner({ kind: 'info', message: summary })
+            if (derived?.kind === 'segmentation') {
+              setActiveSegmentationRef(derived.ref)
+            }
+            void refreshWorkspace(openStudy.projectId)
+          }}
+          onOpenChange={setRegistrationDialogOpen}
+          open={registrationDialogOpen}
+          projectId={openStudy.projectId}
+          registrations={activeRegistrations}
+          segmentations={activeSegmentations}
+          volumes={activeVolumes}
         />
       ) : null}
 

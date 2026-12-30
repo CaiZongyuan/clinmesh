@@ -507,6 +507,111 @@ export interface CoreRunReplaySnapshot {
   readonly steps: ReadonlyArray<{ readonly stepId: string; readonly operationId: string; readonly status: string }>
 }
 
+export interface CoreMorphologyResult {
+  readonly segmentation: ArtifactRef
+  readonly head: ArtifactRef | null
+  readonly changed: boolean
+  readonly addedVoxelCount: number
+  readonly removedVoxelCount: number
+  readonly voxelCountAfter: number
+}
+
+export interface CoreFilterIslandsResult {
+  readonly segmentation: ArtifactRef
+  readonly head: ArtifactRef | null
+  readonly changed: boolean
+  readonly keptComponentCount: number
+  readonly removedComponentCount: number
+  readonly voxelCountAfter: number
+}
+
+export interface CoreInterpolateResult {
+  readonly segmentation: ArtifactRef
+  readonly head: ArtifactRef | null
+  readonly changed: boolean
+  readonly interpolatedSliceCount: number
+  readonly addedVoxelCount: number
+}
+
+export interface CoreRegionGrowResult {
+  readonly segmentation: ArtifactRef
+  readonly head: ArtifactRef | null
+  readonly changed: boolean
+  readonly grownVoxelCount: number
+  readonly grownVolumeMl: number
+}
+
+export interface CoreConnectedComponentItem {
+  readonly componentId: string
+  readonly rank: number
+  readonly voxelCount: number
+  readonly volumeMm3: number
+  readonly volumeMl: number
+  readonly centroidLPS: readonly [number, number, number]
+}
+
+export interface CoreComponentsResult {
+  readonly measurement: ArtifactRef | null
+  readonly totalComponentCount: number
+  readonly filteredComponentCount: number
+  readonly components: readonly CoreConnectedComponentItem[]
+}
+
+export interface CoreCompareGridsResult {
+  readonly relation: string
+  readonly sameDimensions: boolean
+  readonly sameVoxelToWorld: boolean
+  readonly requiresResample: boolean
+  readonly requiresExplicitFrameTransform: boolean
+  readonly explanation: string
+}
+
+export interface CoreRegisterVolumesResult {
+  readonly registration: ArtifactRef
+  readonly transformType: 'rigid' | 'affine'
+  readonly finalMetricValue: number | null
+  readonly iterations: number
+  readonly inverseRoundTripMaxErrorMm: number
+}
+
+export interface CoreImportFlirtResult {
+  readonly registration: ArtifactRef
+  readonly transformType: 'rigid' | 'affine'
+  readonly determinantMovingToFixed: number | null
+  readonly inverseRoundTripMaxErrorMm: number
+}
+
+export interface CoreResampleResult {
+  readonly output: ArtifactRef
+  readonly outputKind: 'volume' | 'segmentation'
+}
+
+export interface CoreSurfaceDistanceResult {
+  readonly measurement: ArtifactRef | null
+  readonly distanceMm: number
+  readonly pointA: readonly [number, number, number]
+  readonly pointB: readonly [number, number, number]
+  readonly surfacesIntersect: boolean | null
+  readonly approximationMode: 'exact-continuous-triangle' | 'vertex-sampled-approx'
+}
+
+export interface CoreVascularTerritoryEntry {
+  readonly vesselSegmentId: string
+  readonly vesselLabel: string
+  readonly territorySegmentId: string
+  readonly territoryLabel: string
+  readonly volumeMl: number
+  readonly fractionOfOrgan: number
+}
+
+export interface CoreVascularTerritoryResult {
+  readonly territorySegmentation: ArtifactRef
+  readonly measurement: ArtifactRef | null
+  readonly organVolumeMl: number
+  readonly conserved: boolean
+  readonly territories: readonly CoreVascularTerritoryEntry[]
+}
+
 export interface CoreReadMaskOutput {
   readonly empty: boolean
   readonly encoding: 'u8-base64' | 'bitpack-base64'
@@ -2563,6 +2668,398 @@ export class MedicalSpatialCoreClient {
       algorithmVersion: typeof data.algorithmVersion === 'string' ? data.algorithmVersion : '1.0.0',
       manifestRef: extractArtifactRefFromUnknown(data.manifestRef),
       steps,
+    }
+  }
+
+  async runSegmentationMorphology(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly segmentId: string
+    readonly operation: 'dilate' | 'erode' | 'open' | 'close' | 'fillHoles'
+    readonly radiusMm?: number | undefined
+    readonly fillHolesMode?: '3d' | 'per-slice-axial' | undefined
+  }): Promise<CoreMorphologyResult> {
+    const data = await this.runOpAndWait('segmentation.morphology', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-morph-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${options.operation}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        segmentId: options.segmentId,
+        operation: options.operation,
+        ...(options.operation !== 'fillHoles' ? { radiusMm: options.radiusMm ?? 2 } : {}),
+        ...(options.operation === 'fillHoles' ? { fillHolesMode: options.fillHolesMode ?? '3d' } : {}),
+      },
+    })
+    const head = extractArtifactRefFromUnknown(data.head)
+    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    return {
+      segmentation: seg,
+      head: head ?? seg,
+      changed: Boolean(data.changed),
+      addedVoxelCount: typeof data.addedVoxelCount === 'number' ? data.addedVoxelCount : 0,
+      removedVoxelCount: typeof data.removedVoxelCount === 'number' ? data.removedVoxelCount : 0,
+      voxelCountAfter: typeof data.voxelCountAfter === 'number' ? data.voxelCountAfter : 0,
+    }
+  }
+
+  async runSegmentationFilterIslands(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly segmentId: string
+    readonly mode: 'keep-largest' | 'keep-top-k' | 'min-volume-mm3'
+    readonly topK?: number | undefined
+    readonly minVolumeMm3?: number | undefined
+    readonly connectivity?: 6 | 18 | 26 | undefined
+  }): Promise<CoreFilterIslandsResult> {
+    const data = await this.runOpAndWait('segmentation.filterIslands', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-islands-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${options.mode}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        segmentId: options.segmentId,
+        mode: options.mode,
+        connectivity: options.connectivity ?? 26,
+        ...(options.mode === 'keep-top-k' ? { topK: Math.max(1, Math.round(options.topK ?? 2)) } : {}),
+        ...(options.mode === 'min-volume-mm3' ? { minVolumeMm3: Math.max(0.1, options.minVolumeMm3 ?? 100) } : {}),
+      },
+    })
+    const head = extractArtifactRefFromUnknown(data.head)
+    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    return {
+      segmentation: seg,
+      head: head ?? seg,
+      changed: Boolean(data.changed),
+      keptComponentCount: typeof data.keptComponentCount === 'number' ? data.keptComponentCount : 0,
+      removedComponentCount: typeof data.removedComponentCount === 'number' ? data.removedComponentCount : 0,
+      voxelCountAfter: typeof data.voxelCountAfter === 'number' ? data.voxelCountAfter : 0,
+    }
+  }
+
+  async runSegmentationInterpolate(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly segmentId: string
+    readonly axis?: 'z' | 'y' | 'x' | undefined
+  }): Promise<CoreInterpolateResult> {
+    const data = await this.runOpAndWait('segmentation.interpolate', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-interp-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        segmentId: options.segmentId,
+        axis: options.axis ?? 'z',
+      },
+    })
+    const head = extractArtifactRefFromUnknown(data.head)
+    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    return {
+      segmentation: seg,
+      head: head ?? seg,
+      changed: Boolean(data.changed),
+      interpolatedSliceCount: typeof data.interpolatedSliceCount === 'number' ? data.interpolatedSliceCount : 0,
+      addedVoxelCount: typeof data.addedVoxelCount === 'number' ? data.addedVoxelCount : 0,
+    }
+  }
+
+  async runSegmentationRegionGrow(options: {
+    readonly projectId: string
+    readonly volume: ArtifactRef
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly segmentId: string
+    readonly seedsLPS: ReadonlyArray<readonly [number, number, number]>
+    readonly method: 'connected-threshold' | 'confidence-connected'
+    readonly lowerIntensity?: number | undefined
+    readonly upperIntensity?: number | undefined
+    readonly multiplier?: number | undefined
+    readonly iterations?: number | undefined
+    readonly combineMode?: 'union' | 'replace' | undefined
+    readonly maxRadiusMm: number
+    readonly maxGrowthVoxels: number
+  }): Promise<CoreRegionGrowResult> {
+    const data = await this.runOpAndWait('segmentation.regionGrow', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-rgrow-${options.draftId}-${options.expectedHead.revision}-${options.segmentId}-${Date.now()}`,
+      input: {
+        volume: options.volume,
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        segmentId: options.segmentId,
+        seedsLPS: options.seedsLPS.map(pt => [pt[0], pt[1], pt[2]]),
+        method: options.method,
+        ...(options.method === 'connected-threshold'
+          ? {
+              lowerIntensity: options.lowerIntensity ?? -200,
+              upperIntensity: options.upperIntensity ?? 200,
+            }
+          : {
+              multiplier: options.multiplier ?? 2.5,
+              iterations: options.iterations ?? 2,
+            }),
+        combineMode: options.combineMode ?? 'union',
+        maxRadiusMm: options.maxRadiusMm,
+        maxGrowthVoxels: options.maxGrowthVoxels,
+      },
+    })
+    const head = extractArtifactRefFromUnknown(data.head)
+    const seg = extractArtifactRefFromUnknown(data.segmentation) ?? head ?? options.expectedHead
+    return {
+      segmentation: seg,
+      head: head ?? seg,
+      changed: Boolean(data.changed),
+      grownVoxelCount: typeof data.grownVoxelCount === 'number' ? data.grownVoxelCount : 0,
+      grownVolumeMl: typeof data.grownVolumeMl === 'number' ? data.grownVolumeMl : 0,
+    }
+  }
+
+  async computeSegmentationComponents(options: {
+    readonly projectId: string
+    readonly segmentation: ArtifactRef
+    readonly segmentId: string
+    readonly connectivity?: '6-face' | '18-edge' | '26-corner' | undefined
+    readonly minVoxels?: number | undefined
+  }): Promise<CoreComponentsResult> {
+    const data = await this.runOpAndWait('segmentation.components', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-comp-${options.segmentation.id}-${options.segmentation.revision}-${options.segmentId}-${options.connectivity ?? '6-face'}`,
+      input: {
+        segmentation: options.segmentation,
+        segmentId: options.segmentId,
+        connectivity: options.connectivity ?? '6-face',
+        minVoxels: options.minVoxels ?? 1,
+      },
+    })
+    const rawComps = Array.isArray(data.components) ? data.components : []
+    const components: CoreConnectedComponentItem[] = []
+    for (const entry of rawComps) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.componentId !== 'string') continue
+      const rawCentroid = Array.isArray(rec.centroidLPS) && rec.centroidLPS.length === 3
+        && rec.centroidLPS.every((n): n is number => typeof n === 'number')
+        ? [rec.centroidLPS[0]!, rec.centroidLPS[1]!, rec.centroidLPS[2]!] as const
+        : [0, 0, 0] as const
+      components.push({
+        componentId: rec.componentId,
+        rank: typeof rec.rank === 'number' ? rec.rank : components.length + 1,
+        voxelCount: typeof rec.voxelCount === 'number' ? rec.voxelCount : 0,
+        volumeMm3: typeof rec.volumeMm3 === 'number' ? rec.volumeMm3 : 0,
+        volumeMl: typeof rec.volumeMl === 'number' ? rec.volumeMl : 0,
+        centroidLPS: rawCentroid,
+      })
+    }
+    return {
+      measurement: extractArtifactRefFromUnknown(data.measurement),
+      totalComponentCount: typeof data.totalComponentCount === 'number' ? data.totalComponentCount : components.length,
+      filteredComponentCount: typeof data.filteredComponentCount === 'number' ? data.filteredComponentCount : components.length,
+      components,
+    }
+  }
+
+  async compareSpatialGrids(
+    projectId: string,
+    source: ArtifactRef,
+    target: ArtifactRef,
+    signal?: AbortSignal,
+  ): Promise<CoreCompareGridsResult> {
+    const env = await this.execOp('spatial.compareGrids', {
+      projectId,
+      input: { source, target },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    return {
+      relation: typeof data.relation === 'string' ? data.relation : 'unknown',
+      sameDimensions: Boolean(data.sameDimensions),
+      sameVoxelToWorld: Boolean(data.sameVoxelToWorld),
+      requiresResample: Boolean(data.requiresResample),
+      requiresExplicitFrameTransform: Boolean(data.requiresExplicitFrameTransform),
+      explanation: typeof data.explanation === 'string' ? data.explanation : '',
+    }
+  }
+
+  async registerVolumes(options: {
+    readonly projectId: string
+    readonly fixedVolume: ArtifactRef
+    readonly movingVolume: ArtifactRef
+    readonly transformType?: 'rigid' | 'affine' | undefined
+    readonly histogramBins?: number | undefined
+    readonly maxIterations?: number | undefined
+    readonly name?: string | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<CoreRegisterVolumesResult> {
+    const transformType = options.transformType ?? 'rigid'
+    const data = await this.runOpAndWait('spatial.register', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-reg-${options.fixedVolume.id}-${options.movingVolume.id}-${transformType}-${Date.now()}`,
+      input: {
+        fixedVolume: options.fixedVolume,
+        movingVolume: options.movingVolume,
+        transformType,
+        ...(options.histogramBins ? { histogramBins: options.histogramBins } : {}),
+        ...(options.maxIterations ? { maxIterations: options.maxIterations } : {}),
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+      },
+      signal: options.signal,
+      timeoutMs: 300_000,
+    })
+    const registration = extractArtifactRefFromUnknown(data.registration)
+    if (!registration) {
+      throw new MedicalSpatialCoreClientError('REGISTRATION_FAILED', '图像配准未返回配准变换工件。', 500)
+    }
+    return {
+      registration,
+      transformType: data.transformType === 'affine' ? 'affine' : 'rigid',
+      finalMetricValue: typeof data.finalMetricValue === 'number' ? data.finalMetricValue : null,
+      iterations: typeof data.iterations === 'number' ? data.iterations : 0,
+      inverseRoundTripMaxErrorMm: typeof data.inverseRoundTripMaxErrorMm === 'number' ? data.inverseRoundTripMaxErrorMm : 0,
+    }
+  }
+
+  async importFlirtRegistration(options: {
+    readonly projectId: string
+    readonly fixedVolume: ArtifactRef
+    readonly movingVolume: ArtifactRef
+    readonly flirtMatrixText: string
+    readonly transformType?: 'rigid' | 'affine' | undefined
+    readonly name?: string | undefined
+  }): Promise<CoreImportFlirtResult> {
+    const transformType = options.transformType ?? 'affine'
+    const data = await this.runOpAndWait('spatial.importFlirtRegistration', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-flirt-${options.fixedVolume.id}-${options.movingVolume.id}-${Date.now()}`,
+      input: {
+        fixedVolume: options.fixedVolume,
+        movingVolume: options.movingVolume,
+        flirtMatrixText: options.flirtMatrixText,
+        transformType,
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+      },
+    })
+    const registration = extractArtifactRefFromUnknown(data.registration)
+    if (!registration) {
+      throw new MedicalSpatialCoreClientError('FLIRT_IMPORT_FAILED', 'FLIRT 矩阵导入未返回配准工件。', 500)
+    }
+    return {
+      registration,
+      transformType: data.transformType === 'rigid' ? 'rigid' : 'affine',
+      determinantMovingToFixed: typeof data.determinantMovingToFixed === 'number' ? data.determinantMovingToFixed : null,
+      inverseRoundTripMaxErrorMm: typeof data.inverseRoundTripMaxErrorMm === 'number' ? data.inverseRoundTripMaxErrorMm : 0,
+    }
+  }
+
+  async resampleSpatialArtifact(options: {
+    readonly projectId: string
+    readonly source: ArtifactRef
+    readonly targetGridArtifact: ArtifactRef
+    readonly registration?: ArtifactRef | null | undefined
+    readonly interpolation?: 'nearest' | 'linear' | 'bspline' | undefined
+    readonly outsideValue?: number | undefined
+    readonly name?: string | undefined
+  }): Promise<CoreResampleResult> {
+    const data = await this.runOpAndWait('spatial.resample', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-resample-${options.source.id}-${options.targetGridArtifact.id}-${Date.now()}`,
+      input: {
+        source: options.source,
+        targetGridArtifact: options.targetGridArtifact,
+        ...(options.registration ? { registration: options.registration } : {}),
+        ...(options.interpolation ? { interpolation: options.interpolation } : {}),
+        ...(options.outsideValue !== undefined ? { outsideValue: options.outsideValue } : {}),
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+      },
+    })
+    const output = extractArtifactRefFromUnknown(data.output)
+    if (!output) {
+      throw new MedicalSpatialCoreClientError('RESAMPLE_FAILED', '空间重采样未返回派生工件。', 500)
+    }
+    return {
+      output,
+      outputKind: data.outputKind === 'segmentation' ? 'segmentation' : 'volume',
+    }
+  }
+
+  async computeSurfaceDistance(options: {
+    readonly projectId: string
+    readonly meshA: ArtifactRef
+    readonly meshB: ArtifactRef
+    readonly approximationMode?: 'exact-continuous-triangle' | 'vertex-sampled-approx' | undefined
+    readonly name?: string | undefined
+  }): Promise<CoreSurfaceDistanceResult> {
+    const mode = options.approximationMode ?? 'exact-continuous-triangle'
+    const data = await this.runOpAndWait('spatial.distance', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-sdist-${options.meshA.id}-${options.meshA.revision}-${options.meshB.id}-${options.meshB.revision}-${mode}`,
+      input: {
+        definition: 'surface-to-surface',
+        meshA: options.meshA,
+        meshB: options.meshB,
+        approximationMode: mode,
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+      },
+    })
+    const parsePt = (raw: unknown): readonly [number, number, number] => (
+      Array.isArray(raw) && raw.length === 3 && raw.every((n): n is number => typeof n === 'number')
+        ? [raw[0]!, raw[1]!, raw[2]!]
+        : [0, 0, 0]
+    )
+    return {
+      measurement: extractArtifactRefFromUnknown(data.measurement),
+      distanceMm: typeof data.distanceMm === 'number' ? data.distanceMm : 0,
+      pointA: parsePt(data.pointA),
+      pointB: parsePt(data.pointB),
+      surfacesIntersect: typeof data.surfacesIntersect === 'boolean' ? data.surfacesIntersect : null,
+      approximationMode: data.approximationMode === 'vertex-sampled-approx' ? 'vertex-sampled-approx' : 'exact-continuous-triangle',
+    }
+  }
+
+  async computeVascularTerritory(options: {
+    readonly projectId: string
+    readonly segmentation: ArtifactRef
+    readonly organSegmentId: string
+    readonly vesselSegmentIds: readonly string[]
+    readonly name?: string | undefined
+  }): Promise<CoreVascularTerritoryResult> {
+    const data = await this.runOpAndWait('vascular.territory', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-vterr-${options.segmentation.id}-${options.segmentation.revision}-${options.organSegmentId}-${Date.now()}`,
+      input: {
+        segmentation: options.segmentation,
+        organSegmentId: options.organSegmentId,
+        vesselSegmentIds: [...options.vesselSegmentIds],
+        computeCenterline: false,
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+      },
+    })
+    const territorySegmentation = extractArtifactRefFromUnknown(data.territorySegmentation)
+    if (!territorySegmentation) {
+      throw new MedicalSpatialCoreClientError('TERRITORY_FAILED', '血管流域分区未返回派生分割工件。', 500)
+    }
+    const rawTerrs = Array.isArray(data.territories) ? data.territories : []
+    const territories: CoreVascularTerritoryEntry[] = []
+    for (const entry of rawTerrs) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.territorySegmentId !== 'string') continue
+      territories.push({
+        vesselSegmentId: typeof rec.vesselSegmentId === 'string' ? rec.vesselSegmentId : '',
+        vesselLabel: typeof rec.vesselLabel === 'string' ? rec.vesselLabel : '',
+        territorySegmentId: rec.territorySegmentId,
+        territoryLabel: typeof rec.territoryLabel === 'string' ? rec.territoryLabel : rec.territorySegmentId,
+        volumeMl: typeof rec.volumeMl === 'number' ? rec.volumeMl : 0,
+        fractionOfOrgan: typeof rec.fractionOfOrgan === 'number' ? rec.fractionOfOrgan : 0,
+      })
+    }
+    return {
+      territorySegmentation,
+      measurement: extractArtifactRefFromUnknown(data.measurement),
+      organVolumeMl: typeof data.organVolumeMl === 'number' ? data.organVolumeMl : 0,
+      conserved: Boolean(data.conserved),
+      territories,
     }
   }
 }
