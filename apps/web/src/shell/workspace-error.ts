@@ -235,7 +235,20 @@ export function getWorkspaceErrorMessage(
       ? '申请内容或状态已变化，请重新核对；该项未发送。'
       : 'Request content or status changed. Review again; this item was not sent.'
   }
+  const zh = messages === getWorkspaceMessages('zh-CN')
   const inpatientMessages: Record<string, string> = {
+    INPATIENT_MONITORING_DEMO_WARD_NOT_EMPTY: zh
+      ? '当前数据世代已存在住院记录，为避免覆盖现有演练数据，请先在上方「仿真管理」点击「重置数据」后再准备 3 床住院监护演示病例。'
+      : 'The current epoch already has inpatient admissions. Reset the scenario in Simulation Management first to avoid overwriting existing data.',
+    INPATIENT_MONITORING_DEMO_EPOCH_CONFLICT: zh
+      ? '当前数据世代已变化，请刷新页面核对世代后再重新准备住院监护演示病例。'
+      : 'The current scenario epoch has changed. Refresh the page and retry preparing the monitoring demo.',
+    INPATIENT_MONITORING_DEMO_IN_PROGRESS: zh
+      ? '当前数据世代正在准备 3 床住院监护演示病例，请稍候完成后再试。'
+      : 'The 3-bed inpatient monitoring demo is already being prepared for this epoch. Wait for it to finish.',
+    INPATIENT_MONITORING_DEMO_UNAVAILABLE: zh
+      ? '当前环境未启用完整住院／药房／检验／临床决策模块或缺少演练岗位，无法准备 3 床住院监护演示病例。'
+      : 'Required inpatient, pharmacy, diagnostics, CDS modules, or seeded demo roles are unavailable in this workspace.',
     INPATIENT_INVESTIGATION_NOT_FOUND: messages.inpatientInvestigationConflictDescription,
     INPATIENT_INVESTIGATION_VERSION_CONFLICT: messages.inpatientInvestigationConflictDescription,
     INPATIENT_INVESTIGATION_STATE_CONFLICT: messages.inpatientInvestigationConflictDescription,
