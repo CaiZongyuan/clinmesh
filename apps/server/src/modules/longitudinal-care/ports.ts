@@ -6,6 +6,7 @@ import type { CareWorkItem, WorkItemPatientReplyInput, WorkItemTriageResult } fr
 import type { CommandEffect } from '../../kernel/index.ts'
 
 export interface LongitudinalScopeLookupPort {
+  findClosurePatientId(scope: { workspaceId: string; epoch: string }, closureId: string): string | undefined
   findWorkItemPatientId(scope: { workspaceId: string; epoch: string }, workItemId: string): string | undefined
   findWorkItemSubject(scope: { workspaceId: string; epoch: string }, workItemId: string): {
     readonly subjectKind: 'care-plan' | 'diagnostic-closure' | 'patient'

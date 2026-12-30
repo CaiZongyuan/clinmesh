@@ -11,6 +11,7 @@ import type {
   PrevisitMultiStepUsage,
 } from '../../../kernel/index.ts'
 import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/llm-runtime'
+import { ChatCompletionsError, classifyAbortReason } from '../../../infrastructure/ai/openai-chat-completions.ts'
 import type { ClinMeshProviderRegistry } from '../../../infrastructure/agents/byok-provider-resolver.ts'
 
 const index = defineDoc<{ tasks: Record<string, ConversationId> }>({
@@ -187,10 +188,18 @@ export async function runStructuredTurn(harness: Harness, providers: ClinMeshPro
   if (!conversation) throw new Error('结构化任务会话不可恢复')
   const providerSessionId = await providerId(conversation)
   let pending: Promise<string> | undefined
+  let invocationError: unknown
+  let hasInvocationError = false
   const config = providers.resolveTurnConfig(ambient ? 'assistant' : 'patient', ambient ? { [LLM_RUNTIME_HEADERS.modelId]: input.model } : {
     [LLM_RUNTIME_HEADERS.modelId]: 'gpt-5.6-luna',
     [LLM_RUNTIME_HEADERS.reasoningEffort]: 'medium',
-  }, { injectedInvocation: () => pending ??= input.invoke() })
+  }, {
+    injectedInvocation: () => pending ??= input.invoke().catch(error => {
+      invocationError = error
+      hasInvocationError = true
+      throw error
+    }),
+  })
   if (!config?.isInjected) throw new Error('结构化任务模型未绑定')
   const token = providers.bindTurn(providerSessionId, { ...config, injectedTool: { name: tool.name, id: requestId } })
   const abort = () => { void conversation.abort(ctx).catch(() => undefined) }
@@ -205,8 +214,30 @@ export async function runStructuredTurn(harness: Harness, providers: ClinMeshPro
     providers.associateSubmission(providerSessionId, token, submission.id)
     providers.selectBindingForSubmissions(providerSessionId, [submission.id])
     signal.addEventListener('abort', abort, { once: true })
-    const settled = await submission.wait(withAbortSignal(signal, ctx))
-    if (settled.status !== 'done') throw new Error('结构化任务工具执行中断')
+    const rethrowInvocationOrAbort = (): void => {
+      if (hasInvocationError) throw invocationError
+      if (signal.aborted) {
+        const abortReason = classifyAbortReason(signal.reason) ?? 'cancelled'
+        throw new ChatCompletionsError(
+          'AI_TIMEOUT',
+          abortReason === 'timeout' ? 'The AI provider request timed out' : 'The AI provider request was cancelled',
+          { cancelled: abortReason !== 'timeout', abortReason, cause: signal.reason },
+        )
+      }
+    }
+    let settled
+    try {
+      settled = await submission.wait(withAbortSignal(signal, ctx))
+    } catch (waitError) {
+      rethrowInvocationOrAbort()
+      throw waitError
+    }
+    if (settled.status !== 'done') {
+      rethrowInvocationOrAbort()
+      const interrupted = new Error('结构化任务工具执行中断')
+      ;(interrupted as Error & { code: string }).code = 'STRUCTURED_TURN_INTERRUPTED'
+      throw interrupted
+    }
     const page = await conversation.entries({ order: 'descending' }, 4, undefined, ctx)
     for (const entry of page.items) {
       const message = entry.model?.[0]

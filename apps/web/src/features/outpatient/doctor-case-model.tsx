@@ -67,6 +67,7 @@ import {
 import { useClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { caseInvestigationRequests, isAwaitingResult, isLaboratoryRequestCatalogItemId, type DoctorAgentDraftHydrationRevisions, type DoctorAgentDraftKind, type DoctorCaseControllerProps, type InvestigationCategory, type InvestigationView, type ReferenceCatalogSearchParameters } from './doctor-case-support.tsx'
 import { useImagingViewState } from './imaging-view-state.ts'
+import { encounterReviewQueryKey } from './encounter-review-store.ts'
 import type { LaboratoryReportCorrectionInput } from './laboratory-page.tsx'
 
 export function useDoctorCaseModel({
@@ -460,6 +461,7 @@ export function useDoctorCaseModel({
         refetchType: caseId === undefined ? 'active' : 'all',
       }),
       queryClient.invalidateQueries({ queryKey: encounterCompletionScopeKey }),
+      ...(caseId === undefined ? [] : [queryClient.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })]),
     ])
     // 队列拥有分组；移出待诊时，详情的报告 key 可能已经变化。
     const queuedStatus = queryClient.getQueryData<typeof queue.data>(queueKey)?.items.find(item => item.caseId === caseId)?.status

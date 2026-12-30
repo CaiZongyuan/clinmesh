@@ -16,10 +16,14 @@ export class AmbientError extends Error {
   constructor(readonly code: string, readonly status: 403 | 409 = 409) { super(code) }
 }
 
+/** 停录后逐句自动标注，静默这么久才算一轮标完。 */
+const SPEAKER_MARK_QUIET_MS = 1_500
+
 function conflict(): never { throw new AmbientError('AMBIENT_SCRIBE_CONFLICT') }
 export class AmbientScribeService {
   private readonly grants = new Map<string, { actor: ActorContext; revision: number; file: boolean; close?: () => void; toggle?: (revision: number | null) => void }>()
   private readonly repository: AmbientRepository
+  private readonly speakerMarkTimers = new Map<string, NodeJS.Timeout>()
   private readonly segmentListeners = new Set<(payload: { readonly actor: ActorContext; readonly caseId: string }) => void>()
   constructor(private readonly work: UnitOfWork, private readonly responsible: (actor: ActorContext, caseId: string) => boolean) {
     this.repository = new AmbientRepository(work.database.driver)
@@ -42,6 +46,16 @@ export class AmbientScribeService {
     }
   }
 
+  /** 说话人决定句段能否作依据，标完后再整理一次；连续标注合并，避免逐句调用模型。 */
+  private emitAfterSpeakerMarks(actor: ActorContext, caseId: string): void {
+    const key = JSON.stringify([actor.workspaceId, actor.epoch, caseId])
+    clearTimeout(this.speakerMarkTimers.get(key))
+    this.speakerMarkTimers.set(key, setTimeout(() => {
+      this.speakerMarkTimers.delete(key)
+      this.emitSegmentSaved(actor, caseId)
+    }, SPEAKER_MARK_QUIET_MS).unref())
+  }
+
   private check(actor: ActorContext, caseId: string) {
     if (actor.actorKind !== 'human' || actor.agentGrantId || actor.delegatedSessionId || actor.roleCode !== 'outpatient-doctor'
       || !this.responsible(actor, caseId)) throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
@@ -49,6 +63,13 @@ export class AmbientScribeService {
 
   read(actor: ActorContext, caseId: string) {
     this.check(actor, caseId)
+    return this.repository.read(actor, caseId)
+  }
+
+  readForEncounterReview(actor: ActorContext, caseId: string) {
+    if (actor.roleCode !== 'outpatient-doctor' || !this.responsible(actor, caseId)) {
+      throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
+    }
     return this.repository.read(actor, caseId)
   }
 
@@ -110,6 +131,7 @@ export class AmbientScribeService {
 
   control(actor: ActorContext, action: AmbientAction, input: AmbientInput, idempotencyKey: string) {
     let changed = false
+    let remarked = false
     const result = this.work.commands.execute({
       context: actor, operation: `voice.ambient-scribe.${action}`, idempotencyKey, expectedVersions: {}, input,
       dataSchema: ambientSessionSchema, authorize: () => this.check(actor, input.caseId),
@@ -159,9 +181,14 @@ export class AmbientScribeService {
           if (status !== 'recording' || !('active' in input)) conflict()
           session.examActive = input.active
           break
-        case 'speaker':
-          if (!('speaker' in input) || !this.repository.markSpeaker(actor, input)) conflict()
+        case 'speaker': {
+          if (!('speaker' in input)) conflict()
+          const segment = this.repository.read(actor, caseId).segments
+            .find(item => item.sessionId === input.sessionId && item.seq === input.seq)
+          if (!this.repository.markSpeaker(actor, input)) conflict()
+          remarked = segment?.finalized === true && segment.speaker !== input.speaker
           break
+        }
       }
       if (session.status !== 'recording') session.examActive = false
       session.revision = (old?.revision ?? 0) + 1
@@ -169,6 +196,7 @@ export class AmbientScribeService {
       changed = true
       return { data: session, effects: [{ kind: create ? 'created' : 'updated', reference: `AmbientScribeSession/${sessionId}`, versionId: String(session.revision) }] }
     })
+    if (remarked) this.emitAfterSpeakerMarks(actor, input.caseId)
     if (changed && action !== 'speaker') {
       const { sessionId, revision, examActive } = result.data
       const grant = this.grants.get(sessionId)

@@ -382,7 +382,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     expect(readAssistantActors(legacyDb)).toEqual([])
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql', '0201_clinical-changeset-dismissed-drafts.sql', '0202_previsit-task-baseline.sql', '0203_outpatient-multi-prescription.sql'],
+      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql', '0201_clinical-changeset-dismissed-drafts.sql', '0202_previsit-task-baseline.sql', '0203_outpatient-multi-prescription.sql', '0204_ambient-turn-extraction-state.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(legacyDb)).toEqual({
@@ -786,9 +786,14 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     const careTeamResult = listCareTeamAssignmentsResponseSchema.parse(JSON.parse(observedToolResults.care_team_list!))
     expect(careTeamResult.assignments.length).toBeGreaterThan(0)
 
-    const changesetReadResult = readClinicalChangesetResponseSchema.parse(
-      JSON.parse(observedToolResults.clinical_changeset_read!),
-    )
+    const rawChangesetRead = JSON.parse(observedToolResults.clinical_changeset_read!) as Record<string, unknown>
+    expect(rawChangesetRead.expectedRev).toBe(0)
+    expect(String(rawChangesetRead.nextStep)).toContain('expectedRev: 0')
+    const changesetReadResult = readClinicalChangesetResponseSchema.parse({
+      subjectKind: rawChangesetRead.subjectKind,
+      subjectId: rawChangesetRead.subjectId,
+      changeset: rawChangesetRead.changeset,
+    })
     expect(changesetReadResult.changeset).toBeNull()
 
     // 第 3 步被 422 拦截，第 4 步成功覆盖 observedToolResults.clinical_changeset_propose
@@ -1811,7 +1816,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     let capturedSystemPrompt = ''
     const stageOutputs: Array<{ text: string; isError: boolean }> = []
     let step = 0
-    let testMode: 'blocked-pe-and-single-track' | 'non-enrolled-ok' = 'blocked-pe-and-single-track'
+    let testMode: 'blocked-single-track' | 'blocked-pe' | 'non-enrolled-ok' = 'blocked-single-track'
 
     const { runtime } = await createManagedRuntime({
       mockResponder: (context) => {
@@ -1822,14 +1827,14 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
         }
         step += 1
         const lastToolResult = context.messages.findLast(m => m.role === 'toolResult')
-        if (lastToolResult?.role === 'toolResult') {
+        if (step > 1 && lastToolResult?.role === 'toolResult') {
           const text = lastToolResult.content
             .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
             .map(part => part.text)
             .join('\n')
           stageOutputs.push({ text, isError: lastToolResult.isError === true })
         }
-        if (testMode === 'blocked-pe-and-single-track') {
+        if (testMode === 'blocked-single-track') {
           if (step === 1) {
             return fauxAssistantMessage([
               fauxToolCall('ui_stage_form_draft', {
@@ -1839,12 +1844,22 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
           }
           if (step === 2) {
             return fauxAssistantMessage([
-              fauxToolCall('ui_stage_form_draft', {
-                changes: [{ ref: '现病史', value: '单轨工作面应改走 clinical_changeset_propose' }],
+              fauxToolCall('ui_act_workspace', {
+                steps: [{ ref: '现病史', action: 'setValue', args: ['单轨工作面应改走 clinical_changeset_propose'] }],
               }),
             ], { stopReason: 'toolUse' })
           }
           return fauxAssistantMessage([fauxText('已按边界提示改用待签批变更提议。')])
+        }
+        if (testMode === 'blocked-pe') {
+          if (step === 1) {
+            return fauxAssistantMessage([
+              fauxToolCall('ui_act_workspace', {
+                steps: [{ ref: '体格检查', action: 'setValue', args: ['双肺呼吸音清'] }],
+              }),
+            ], { stopReason: 'toolUse' })
+          }
+          return fauxAssistantMessage([fauxText('已按体格检查红线停止代填。')])
         }
         // 未接入单轨的普通表单允许正常发起 UI 桥接代填
         if (step === 1) {
@@ -1920,15 +1935,42 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     const effectivePrompt = capturedSystemPrompt.length > 0 ? capturedSystemPrompt : await callDetailRes.text()
     expect(effectivePrompt).toContain('体格检查起草红线')
     expect(effectivePrompt).toContain('表单代填边界')
+    expect(effectivePrompt).toContain('已隐藏 `ui_stage_form_draft`')
     expect(effectivePrompt).toContain('clinical_changeset_propose')
     expect(effectivePrompt).toContain('agent_action_propose')
 
-    // 体格检查与单轨临床字段在服务端即被拦截，未向前端下发挂起桥接请求
-    expect(stageOutputs).toHaveLength(2)
+    // 独立第二条用户消息验证体格检查红线纵深拦截（避免被第一条消息触发的 ui-autofill 停机保护提前阻断）
+    step = 0
+    testMode = 'blocked-pe'
+    const sendPeRes = await runtime.app.request(`/api/agents/sessions/${doctorSession.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin: ORIGIN,
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ content: '测试体格检查红线' }),
+    })
+    expect(sendPeRes.status).toBe(202)
+    await waitForSessionIdle(
+      runtime,
+      doctorSession.session.sessionId,
+      doctorCookie,
+      'practitioner-role-outpatient-doctor',
+    )
+
+    // 单轨门诊医生会话不再暴露 ui_stage_form_draft；直接尝试调用返回 tool_unavailable 与停机引导，
+    // 且 ui_act_workspace 对单轨临床字段与体格检查也在服务端被纵深拦截，未向前端下发挂起桥接请求。
+    expect(stageOutputs).toHaveLength(3)
     expect(stageOutputs[0]?.isError).toBe(true)
-    expect(stageOutputs[0]?.text).toContain('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED')
+    expect(stageOutputs[0]?.text).toContain('tool_unavailable')
+    expect(stageOutputs[0]?.text).toContain('[LOOP-GUARD:STOP]')
     expect(stageOutputs[1]?.isError).toBe(true)
     expect(stageOutputs[1]?.text).toContain('FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE')
+    expect(stageOutputs[2]?.isError).toBe(true)
+    expect(stageOutputs[2]?.text).toContain('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED')
 
     // 未接入单轨的普通工作面（分诊护士）保留表单代填能力
     const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', DEMO_PASSWORD)

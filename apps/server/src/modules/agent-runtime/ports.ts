@@ -174,6 +174,11 @@ export interface AgentScopeResolverPort {
     operationId: string | undefined,
     rawArgs: unknown,
   ): void
+  normalizeAndAssertBoundPatientScopeForOperation?(
+    auth: AssistantSessionScope,
+    operationId: string,
+    rawArgs: Record<string, unknown>,
+  ): Record<string, unknown>
 }
 
 export interface OpenArtifactOwnerScope {
@@ -226,6 +231,14 @@ export interface VisibleClinicalScope {
  * Strictly clinician-visible read-only clinical data port for Clinician Assistant
  * tools and `@` clinical entity mentions. Never accesses hidden Case Truth or raw pixels.
  */
+export type VisibleClinicalSection = 'summary' | 'labs' | 'imaging' | 'medications' | 'vitals'
+
+export interface VisibleClinicalSectionOutcome {
+  readonly ok: boolean
+  readonly text: string
+  readonly code?: 'UNBOUND_CASE' | 'UNAUTHORIZED' | 'NOT_FOUND' | 'READ_FAILED'
+}
+
 export interface VisibleCaseReader {
   readVisibleCaseSummary(scope: VisibleClinicalScope): string
   readVisiblePatientName?(scope: VisibleClinicalScope): string | null
@@ -233,6 +246,7 @@ export interface VisibleCaseReader {
   readImagingReports?(scope: VisibleClinicalScope): string
   readMedicationOrders?(scope: VisibleClinicalScope): string
   readVitalTrends?(scope: VisibleClinicalScope): string
+  readVisibleClinicalSection?(section: VisibleClinicalSection, scope: VisibleClinicalScope): VisibleClinicalSectionOutcome
   listVisibleMentions?(scope: VisibleClinicalScope): ClinicalEntityMention[]
 }
 
@@ -994,11 +1008,19 @@ export interface AmbientVoiceReaderPort {
   onAmbientSegmentSaved?(listener: (payload: { readonly actor: ActorContext; readonly caseId: string }) => void): () => void
 }
 
+export interface AmbientRunStatusEvent {
+  readonly scope: { readonly workspaceId: string; readonly epoch: string }
+  readonly caseId: string
+  readonly runId?: string | undefined
+  readonly status?: AmbientTriggerRun['status'] | undefined
+}
+
 export interface AmbientTriggerPort {
   readEncounterReview(actor: ActorContext, caseId: string): Promise<EncounterReviewResponse>
-  retry(actor: ActorContext, caseId: string): AmbientTriggerActionResponse
+  retry(actor: ActorContext, caseId: string, options?: { readonly turnId?: string }): AmbientTriggerActionResponse
   setPaused(actor: ActorContext, caseId: string, paused: boolean): AmbientTriggerActionResponse
-  schedule(actor: ActorContext, caseId: string, triggerKind: AmbientTriggerKind, options?: { readonly force?: boolean }): AmbientTriggerRun | undefined
+  schedule(actor: ActorContext, caseId: string, triggerKind: AmbientTriggerKind, options?: { readonly force?: boolean; readonly turnId?: string }): AmbientTriggerRun | undefined
+  onRunUpdated?(listener: (event: AmbientRunStatusEvent) => void): () => void
   attachAmbientVoiceReader?(reader: AmbientVoiceReaderPort | undefined): void
   waitForIdle(scope: { workspaceId: string; epoch: string }, caseId: string): Promise<void>
   stopAll(): void

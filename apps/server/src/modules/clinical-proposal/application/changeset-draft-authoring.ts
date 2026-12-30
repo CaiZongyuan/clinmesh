@@ -2,7 +2,7 @@ import { planSourceSchema } from '@clinmesh/contracts/care-plan'
 import {
 CHANGESET_GROUP_ROOT_PREFIX,CLINICAL_PROPOSAL_ERROR_CODES,editClinicalChangesetDataSchema,
 editClinicalChangesetInputSchema,inspectDownstreamReturnOccupancy,parseChangesetFieldPath,proposeClinicalChangesetDataSchema,
-proposeClinicalChangesetInputSchema,validateChangesetGroupPayload,type AdoptedDraftAuditEntry,type AmbientDraftSource,type ChangesetAgentDraftEntry,type ChangesetFieldOriginsMap,type ChangesetSourceReference,
+proposeClinicalChangesetInputSchema,suggestChangesetFieldPath,validateChangesetGroupPayload,type AdoptedDraftAuditEntry,type AmbientDraftSource,type ChangesetAgentDraftEntry,type ChangesetFieldOriginsMap,type ChangesetSourceReference,
 type ChangesetStaticPrecheckResult,
 type ClinicalChangesetGroupKind,type ClinicalChangesetInvestigationKind,type EditClinicalChangesetInput,
 type EditClinicalChangesetResponse,
@@ -226,9 +226,13 @@ export class ChangesetDraftAuthoring {
           orderAction,
         })
         if (parsedPath === undefined) {
+          const suggestion = suggestChangesetFieldPath(groupKind, entry.fieldPath, {
+            investigationKind,
+            orderAction,
+          })
           throw new ClinicalProposalError(
             CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
-            `组类型 "${groupKind}" 不支持字段路径 "${entry.fieldPath}"`,
+            `组类型 "${groupKind}" 不支持字段路径 "${entry.fieldPath}"。${suggestion.hint}`,
             400,
           )
         }
@@ -671,9 +675,13 @@ export class ChangesetDraftAuthoring {
             orderAction,
           })
           if (parsedPath === undefined) {
+            const suggestion = suggestChangesetFieldPath(groupKind, op.fieldPath, {
+              investigationKind,
+              orderAction,
+            })
             throw new ClinicalProposalError(
               CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
-              `组类型 "${groupKind}" 不支持字段路径 "${op.fieldPath}"`,
+              `组类型 "${groupKind}" 不支持字段路径 "${op.fieldPath}"。${suggestion.hint}`,
               400,
             )
           }

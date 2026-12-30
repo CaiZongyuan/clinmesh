@@ -4,6 +4,7 @@ import {
   type EncounterReviewResponse,
 } from '@clinmesh/contracts/encounter-review'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
 import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
@@ -57,7 +58,8 @@ export function encounterReviewQueryKey(caseId: string) {
 }
 
 export function useEncounterReviewQuery(caseId: string | undefined, enabled: boolean) {
-  return useQuery<EncounterReviewResponse>({
+  const client = useQueryClient()
+  const query = useQuery<EncounterReviewResponse>({
     queryKey: encounterReviewQueryKey(caseId ?? ''),
     enabled: enabled && Boolean(caseId),
     retry: false,
@@ -66,8 +68,39 @@ export function useEncounterReviewQuery(caseId: string | undefined, enabled: boo
       encounterReviewResponseSchema,
       signal,
     ),
-    refetchInterval: query => (query.state.data?.activeTriggerStatus === 'running' ? 2500 : false),
+    refetchInterval: q => (q.state.data?.activeTriggerStatus === 'running' ? 2000 : false),
   })
+
+  const previousRef = useRef<{
+    caseId: string
+    activeTriggerStatus: EncounterReviewResponse['activeTriggerStatus']
+    latestRunId: string | undefined
+    latestRunStatus: string | undefined
+  } | null>(null)
+
+  useEffect(() => {
+    if (!caseId || !query.data) return
+    const latestAmbient = query.data.agentWorkLog.find(run => run.source === 'ambient-trigger')
+    const current = {
+      caseId,
+      activeTriggerStatus: query.data.activeTriggerStatus,
+      latestRunId: latestAmbient?.runId,
+      latestRunStatus: latestAmbient?.status,
+    }
+    const previous = previousRef.current
+    previousRef.current = current
+    if (!previous || previous.caseId !== caseId) return
+
+    const finishedRunning = previous.activeTriggerStatus === 'running' && current.activeTriggerStatus !== 'running'
+    const newTerminalNeedsReview = current.latestRunId !== undefined
+      && current.latestRunId !== previous.latestRunId
+      && current.latestRunStatus === 'needs-review'
+    if (finishedRunning || newTerminalNeedsReview) {
+      void client.invalidateQueries({ queryKey: ['clinical-proposal', 'changeset', 'outpatient', caseId] })
+    }
+  }, [caseId, client, query.data])
+
+  return query
 }
 
 export function usePauseAmbientTrigger(caseId: string) {
@@ -88,15 +121,18 @@ export function usePauseAmbientTrigger(caseId: string) {
 export function useRetryAmbientTrigger(caseId: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: () => apiMutation(
+    mutationFn: (turnId: string | undefined) => apiMutation(
       `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/ambient-trigger/retry`,
       ambientTriggerActionResponseSchema,
-      {},
+      turnId === undefined ? {} : { turnId },
       { idempotencyKey: crypto.randomUUID() },
     ),
-    onSuccess: () => {
+    onSuccess: data => {
       void client.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })
-      void client.invalidateQueries({ queryKey: ['clinical-proposal', 'changeset', 'outpatient', caseId] })
+      // 仅在运行已立即进入终态时马上刷新草稿；running 状态交给 SSE 与状态迁移监听在完成后自动刷新。
+      if (data.run && data.run.status !== 'running') {
+        void client.invalidateQueries({ queryKey: ['clinical-proposal', 'changeset', 'outpatient', caseId] })
+      }
     },
   })
 }

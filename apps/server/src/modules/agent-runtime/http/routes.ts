@@ -28,6 +28,7 @@ import {
 } from '@clinmesh/contracts/artifacts'
 import {
   ambientTriggerPauseRequestSchema,
+  ambientTriggerRetryRequestSchema,
 } from '@clinmesh/contracts/encounter-review'
 import {
   modelUsageControlUpdateSchema,
@@ -1117,7 +1118,7 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     router.get('/api/his/v1/doctor/cases/:caseId/encounter-review', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
-        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const actor = await identity.resolveActorContext(context.req.raw.headers, 'doctor.case.encounter-review.read')
         const caseId = context.req.param('caseId')
         return context.json(await ambientTrigger.readEncounterReview(actor, caseId))
       } catch (error) {
@@ -1137,7 +1138,9 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
         identity.assertTrustedMutation(context.req.raw.headers)
         const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
         const caseId = context.req.param('caseId')
-        return context.json(ambientTrigger.retry(actor, caseId))
+        const rawBody = await context.req.text()
+        const body = ambientTriggerRetryRequestSchema.parse(rawBody.trim().length > 0 ? JSON.parse(rawBody) : {})
+        return context.json(ambientTrigger.retry(actor, caseId, body.turnId ? { turnId: body.turnId } : undefined))
       } catch (error) {
         return agentRuntimeErrorResponse(context, error, 'The ambient trigger retry payload is invalid')
       }

@@ -1,7 +1,12 @@
 import type { ClinicalEntityMention } from '@clinmesh/contracts/agent-sessions'
 import type { ActorContext } from '../../../kernel/index.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
-import type { VisibleCaseReader, VisibleClinicalScope } from '../ports.ts'
+import type {
+  VisibleCaseReader,
+  VisibleClinicalScope,
+  VisibleClinicalSection,
+  VisibleClinicalSectionOutcome,
+} from '../ports.ts'
 
 export type { VisibleCaseReader, VisibleClinicalScope }
 export type ReadableDoctorCaseDetail = ReturnType<OutpatientPort['doctorCaseDetail']>
@@ -48,11 +53,30 @@ export function createVisibleCaseReader(
   readDoctorCaseDetail: (actor: ActorContext, caseId: string) => ReadableDoctorCaseDetail,
   getActiveScenarioRunId: (workspaceId: string, epoch: string) => string | undefined,
 ): VisibleCaseReader {
-  const loadVisibleDetail = (scope: VisibleClinicalScope): ReadableDoctorCaseDetail | null => {
-    if (scope.caseId === null) return null
+  const loadVisibleDetailOutcome = (scope: VisibleClinicalScope): {
+    readonly ok: true
+    readonly detail: ReadableDoctorCaseDetail
+  } | {
+    readonly ok: false
+    readonly code: 'UNBOUND_CASE' | 'UNAUTHORIZED' | 'NOT_FOUND' | 'READ_FAILED'
+    readonly message: string
+  } => {
+    if (scope.caseId === null) {
+      return {
+        ok: false,
+        code: 'UNBOUND_CASE',
+        message: '当前未打开具体病例，无法读取医生可见临床资料。',
+      }
+    }
     try {
       const scenarioRunId = scope.scenarioRunId ?? getActiveScenarioRunId(scope.workspaceId, scope.epoch)
-      if (scenarioRunId === undefined) return null
+      if (scenarioRunId === undefined) {
+        return {
+          ok: false,
+          code: 'READ_FAILED',
+          message: '当前工作区缺少活跃仿真运行标识，无法读取病例资料。',
+        }
+      }
       const actor: ActorContext = {
         actorId: scope.actorId ?? 'clinician-assistant-read',
         ...(scope.actorKind === undefined ? {} : { actorKind: scope.actorKind }),
@@ -67,18 +91,42 @@ export function createVisibleCaseReader(
         ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
         ...(scope.locationId ? { locationId: scope.locationId } : {}),
       }
-      return readDoctorCaseDetail(actor, scope.caseId)
-    } catch {
-      return null
+      return { ok: true, detail: readDoctorCaseDetail(actor, scope.caseId) }
+    } catch (error) {
+      const status = typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number'
+        ? error.status
+        : undefined
+      const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : undefined
+      if (status === 401 || status === 403 || code === 'ROLE_NOT_ALLOWED' || code === 'FORBIDDEN') {
+        return {
+          ok: false,
+          code: 'UNAUTHORIZED',
+          message: '当前角色或委托会话无权读取该病例资料。',
+        }
+      }
+      if (status === 404 || code === 'NOT_FOUND') {
+        return {
+          ok: false,
+          code: 'NOT_FOUND',
+          message: '未找到指定病例记录。',
+        }
+      }
+      return {
+        ok: false,
+        code: 'READ_FAILED',
+        message: '读取当前病例资料失败，请稍后重试或检查病例状态。',
+      }
     }
   }
 
-  const readVisibleCaseSummary = (scope: VisibleClinicalScope): string => {
-    if (scope.caseId === null) return '当前未打开具体病例，暂无可读取的接诊摘要。'
-    const detail = loadVisibleDetail(scope)
-    if (detail === null) {
-      return '无法读取当前病例的医生可见摘要（病例不存在或当前角色无权限）。'
-    }
+  const loadVisibleDetail = (scope: VisibleClinicalScope): ReadableDoctorCaseDetail | null => {
+    const loaded = loadVisibleDetailOutcome(scope)
+    return loaded.ok ? loaded.detail : null
+  }
+
+  const formatVisibleCaseSummaryFromDetail = (detail: ReadableDoctorCaseDetail): string => {
     const labCount = detail.laboratoryRequests?.requests.length ?? 0
     const labReported = detail.laboratoryRequests?.requests.filter(r => r.report !== undefined).length ?? 0
     const imgCount = detail.imagingRequests?.requests.length ?? 0
@@ -99,11 +147,7 @@ export function createVisibleCaseReader(
     return lines.join('\n')
   }
 
-  const readLabResults = (scope: VisibleClinicalScope): string => {
-    if (scope.caseId === null) return '当前未打开具体病例，暂无检验结果。'
-    const detail = loadVisibleDetail(scope)
-    if (detail === null) return '无法读取当前病例的检验结果。'
-
+  const formatLabResultsFromDetail = (detail: ReadableDoctorCaseDetail): string => {
     const requests = detail.laboratoryRequests?.requests ?? []
     const lines: string[] = []
     if (requests.length === 0 && detail.report === undefined) {
@@ -138,11 +182,7 @@ export function createVisibleCaseReader(
     return lines.join('\n')
   }
 
-  const readImagingReports = (scope: VisibleClinicalScope): string => {
-    if (scope.caseId === null) return '当前未打开具体病例，暂无影像/检查/病理报告。'
-    const detail = loadVisibleDetail(scope)
-    if (detail === null) return '无法读取当前病例的影像与检查报告。'
-
+  const formatImagingReportsFromDetail = (detail: ReadableDoctorCaseDetail): string => {
     const lines: string[] = []
     for (const req of detail.imagingRequests?.requests ?? []) {
       const title = `${req.service.name} (${req.service.modality})`
@@ -184,11 +224,7 @@ export function createVisibleCaseReader(
     return lines.join('\n')
   }
 
-  const readMedicationOrders = (scope: VisibleClinicalScope): string => {
-    if (scope.caseId === null) return '当前未打开具体病例，暂无处方与用药记录。'
-    const detail = loadVisibleDetail(scope)
-    if (detail === null) return '无法读取当前病例的处方与过敏信息。'
-
+  const formatMedicationOrdersFromDetail = (detail: ReadableDoctorCaseDetail): string => {
     const lines: string[] = []
     lines.push(`- 过敏史：${detail.allergies.length > 0 ? detail.allergies.map(a => a.display).join('；') : '未报告过敏史'}`)
 
@@ -229,11 +265,7 @@ export function createVisibleCaseReader(
     return lines.join('\n')
   }
 
-  const readVitalTrends = (scope: VisibleClinicalScope): string => {
-    if (scope.caseId === null) return '当前未打开具体病例，暂无生命体征与问诊记录。'
-    const detail = loadVisibleDetail(scope)
-    if (detail === null) return '无法读取当前病例的生命体征与问诊记录。'
-
+  const formatVitalTrendsFromDetail = (detail: ReadableDoctorCaseDetail): string => {
     const lines: string[] = []
     if (detail.triage !== undefined) {
       lines.push(`- 分诊主诉：${detail.triage.chiefComplaint}`)
@@ -261,6 +293,34 @@ export function createVisibleCaseReader(
     }
     return lines.join('\n')
   }
+
+  const readVisibleClinicalSection = (
+    section: VisibleClinicalSection,
+    scope: VisibleClinicalScope,
+  ): VisibleClinicalSectionOutcome => {
+    const loaded = loadVisibleDetailOutcome(scope)
+    if (!loaded.ok) {
+      return { ok: false, code: loaded.code, text: loaded.message }
+    }
+    switch (section) {
+      case 'summary':
+        return { ok: true, text: formatVisibleCaseSummaryFromDetail(loaded.detail) }
+      case 'labs':
+        return { ok: true, text: formatLabResultsFromDetail(loaded.detail) }
+      case 'imaging':
+        return { ok: true, text: formatImagingReportsFromDetail(loaded.detail) }
+      case 'medications':
+        return { ok: true, text: formatMedicationOrdersFromDetail(loaded.detail) }
+      case 'vitals':
+        return { ok: true, text: formatVitalTrendsFromDetail(loaded.detail) }
+    }
+  }
+
+  const readVisibleCaseSummary = (scope: VisibleClinicalScope): string => readVisibleClinicalSection('summary', scope).text
+  const readLabResults = (scope: VisibleClinicalScope): string => readVisibleClinicalSection('labs', scope).text
+  const readImagingReports = (scope: VisibleClinicalScope): string => readVisibleClinicalSection('imaging', scope).text
+  const readMedicationOrders = (scope: VisibleClinicalScope): string => readVisibleClinicalSection('medications', scope).text
+  const readVitalTrends = (scope: VisibleClinicalScope): string => readVisibleClinicalSection('vitals', scope).text
 
   const listVisibleMentions = (scope: VisibleClinicalScope): ClinicalEntityMention[] => {
     const detail = loadVisibleDetail(scope)
@@ -372,6 +432,7 @@ export function createVisibleCaseReader(
     readImagingReports,
     readMedicationOrders,
     readVitalTrends,
+    readVisibleClinicalSection,
     listVisibleMentions,
   }
 }

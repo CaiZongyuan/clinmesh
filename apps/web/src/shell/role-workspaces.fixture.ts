@@ -444,6 +444,21 @@ export function documentQualityFetch(implementation: typeof fetch) {
             subjectKind: 'outpatient',
           })
         }
+        const encounterReviewMatch = /^\/api\/his\/v1\/doctor\/cases\/([^/]+)\/encounter-review$/.exec(url.pathname)
+        if (encounterReviewMatch?.[1] !== undefined) {
+          const caseId = decodeURIComponent(encounterReviewMatch[1])
+          return Response.json({
+            caseId,
+            encounterId: `encounter-${caseId}`,
+            patientName: '合成患者',
+            paused: false,
+            activeTriggerStatus: 'idle',
+            timeline: [],
+            recordChanges: [],
+            agentWorkLog: [],
+            adviceHistory: [],
+          })
+        }
         if (url.pathname === '/api/voice/config') {
           return Response.json({
             sttProvider: 'web-speech',

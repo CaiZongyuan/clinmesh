@@ -179,6 +179,9 @@ for (const exam of [false, true]) test(exam
     expect(view.segments[0]).toMatchObject({ text, seq: 0, finalized: true, examLane: exam, timing: { status: 'known', startMs, endMs } })
     await panelButton('引用到助手').click()
     await panelButton('隐私暂停').click()
+    // 说话人默认选“患者”，口述查体专道的句段仍须标为医生。
+    await expect.poll(async () => ambientViewSchema.parse(await read(`voice/ambient-scribe?caseId=${caseId}`)).segments[0]!.speaker)
+      .toBe(exam ? 'doctor' : 'patient')
     await page.locator('[data-consultation-pip-collapse]').click()
     const composer = page.locator('#clinician-assistant-composer')
     await expect(composer).toHaveValue(exam ? /口述查体 clinicalNote.physicalExamination/ : /病史相关字段，不得起草查体/)

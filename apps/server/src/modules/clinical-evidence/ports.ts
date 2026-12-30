@@ -210,7 +210,13 @@ export interface VisitFactScope {
 
 type SourceLocator<T> = T extends VisitFactSource ? Omit<T, 'quote'> : never
 
-export class InvalidVisitFactSource extends Error {}
+export class InvalidVisitFactSource extends Error {
+  readonly code = 'INVALID_VISIT_FACT_SOURCE' as const
+  constructor(message = '就诊事实出处不符', options?: ErrorOptions) {
+    super(message.trim().length > 0 ? message : '就诊事实出处不符', options)
+    this.name = 'InvalidVisitFactSource'
+  }
+}
 
 export interface VisitFactsPort {
   pendingClues(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: VisitFactScope, clues: VisitFacts['clues']): VisitFacts['clues']

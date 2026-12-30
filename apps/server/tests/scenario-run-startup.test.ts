@@ -121,7 +121,7 @@ describe('runtime startup and reads with a missing active Scenario Run', () => {
         expect.objectContaining({ ...active, roleCode: scope.roleCode }), detail.caseId,
       )
       expect(reader?.readVisibleCaseSummary({ ...scope, workspaceId: completed.workspaceId }))
-        .toBe('无法读取当前病例的医生可见摘要（病例不存在或当前角色无权限）。')
+        .toBe('当前工作区缺少活跃仿真运行标识，无法读取病例资料。')
       expect(readDetail).toHaveBeenCalledTimes(1)
     } finally {
       readDetail.mockRestore()

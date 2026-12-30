@@ -36,7 +36,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { HospitalCatalogRepository } from '../src/modules/hospital-catalog/index.ts'
 import { EXAMINATION_ECG_SYSTEM } from '../src/modules/case-simulation/index.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
@@ -69,6 +69,13 @@ type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
 describe('Outpatient initial clinical document signing & diagnosis order gate (#515)', () => {
   const runtimes: Runtime[] = []
   const directories: string[] = []
+
+  // 首次创建运行时要跑全部迁移并写入种子数据，这笔一次性开销不应计入第一条用例的 15 秒。
+  beforeAll(async () => {
+    const { runtime, directory } = await createImagingRuntime([])
+    await runtime.close()
+    await rm(directory, { force: true, recursive: true })
+  }, 60_000)
 
   afterEach(async () => {
     await Promise.all(runtimes.splice(0).map(runtime => runtime.close()))

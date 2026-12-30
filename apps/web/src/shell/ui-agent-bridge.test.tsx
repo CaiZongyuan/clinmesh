@@ -1216,4 +1216,89 @@ describe('clinmeshUiAgentBridge scope isolation & human edit hygiene', () => {
     expect(checkboxChanges).toHaveLength(1)
     expect(checkboxChanges[0]?.value).toBe(false)
   })
+
+  it('D1 如实返回 stage unmatchedRefs、act 全拦截/空步骤失败与 undoAgent 零/成功/部分/全部失败结果', async () => {
+    render(<ControlledConsultationAndRecordForm />)
+
+    // 1. stage 未匹配字段如实报告 unmatchedRefs 且 applied 为空
+    const unmatched = await clinmeshUiAgentBridge.stage([{ ref: '不存在的控件', value: 'x' }])
+    expect(unmatched.applied).toHaveLength(0)
+    expect(unmatched.unmatchedRefs).toEqual(['不存在的控件'])
+
+    // 2. act 空步骤返回 ok=false
+    const emptyAct = await clinmeshUiAgentBridge.act({ steps: [] })
+    expect(emptyAct.result.ok).toBe(false)
+    expect(emptyAct.result.error?.message).toContain('未提供可执行的界面操作步骤')
+
+    // 3. act 全部被人工编辑拦截返回 ok=false
+    const chiefInput = screen.getByLabelText<HTMLInputElement>('主诉')
+    typeHumanSteps(chiefInput, ['医生手改主诉'])
+    const blockedAct = await clinmeshUiAgentBridge.act(
+      { steps: [{ ref: '主诉', action: 'setValue', args: ['尝试覆写'] }] },
+      { protectHumanEdits: true },
+    )
+    expect(blockedAct.result.ok).toBe(false)
+    expect(blockedAct.blockedHumanEdits).toHaveLength(1)
+    expect(chiefInput.value).toBe('医生手改主诉')
+
+    // 4. undoAgent：无可撤销记录 -> ok=true, undone=false, reason='no-agent-edits'
+    const zeroUndo = await clinmeshUiAgentBridge.undoAgent()
+    expect(zeroUndo).toMatchObject({
+      ok: true,
+      undone: false,
+      undoneCount: 0,
+      remainingCount: 0,
+      reason: 'no-agent-edits',
+    })
+
+    // 5. undoAgent：正常撤销成功
+    const staged = await clinmeshUiAgentBridge.stage([{ ref: '现病史', value: '助手填写现病史' }])
+    expect(staged.applied).toHaveLength(1)
+    const okUndo = await clinmeshUiAgentBridge.undoAgent()
+    expect(okUndo).toMatchObject({
+      ok: true,
+      undone: true,
+      partial: false,
+      remainingCount: 0,
+      failed: [],
+    })
+    expect(okUndo.undoneCount).toBeGreaterThanOrEqual(1)
+
+    // 6. undoAgent：部分失败与全部失败如实反映 remainingCount / failed / reason
+    const entriesSpy = vi.spyOn(clinmeshUiAgentBridge.history, 'entries')
+    const undoSpy = vi.spyOn(clinmeshUiAgentBridge.history, 'undoSource')
+    const fakeAgentEntries = [
+      { id: 'e1', ref: 'r1', label: 'A', key: 'value', value: '1', previous: '', source: 'agent', reason: 'set' },
+      { id: 'e2', ref: 'r2', label: 'B', key: 'value', value: '2', previous: '', source: 'agent', reason: 'set' },
+    ]
+    entriesSpy
+      .mockReturnValueOnce(fakeAgentEntries)
+      .mockReturnValueOnce([fakeAgentEntries[1]!])
+    undoSpy.mockResolvedValueOnce([{ ref: 'r2', key: 'value', value: '2' }])
+    const partialUndo = await clinmeshUiAgentBridge.undoAgent()
+    expect(partialUndo).toMatchObject({
+      ok: false,
+      undone: false,
+      partial: true,
+      undoneCount: 1,
+      remainingCount: 1,
+      reason: 'partial-failure',
+    })
+
+    entriesSpy
+      .mockReturnValueOnce([fakeAgentEntries[1]!])
+      .mockReturnValueOnce([fakeAgentEntries[1]!])
+    undoSpy.mockResolvedValueOnce([{ ref: 'r2', key: 'value', value: '2' }])
+    const totalUndo = await clinmeshUiAgentBridge.undoAgent()
+    expect(totalUndo).toMatchObject({
+      ok: false,
+      undone: false,
+      partial: false,
+      undoneCount: 0,
+      remainingCount: 1,
+      reason: 'total-failure',
+    })
+    entriesSpy.mockRestore()
+    undoSpy.mockRestore()
+  })
 })

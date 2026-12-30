@@ -5,6 +5,7 @@ import { WEB_BUILD_VERSION_HEADER } from '@clinmesh/contracts/workspace-error'
 import type { QueryClient } from '@tanstack/react-query'
 import { invalidateReportedFactQueries } from '../cds/index.ts'
 import { clinicalProposalQueryKeys } from '../clinical-proposal/index.ts'
+import { encounterReviewQueryKey } from './encounter-review-store.ts'
 
 export function completedDownstreamKey(userId: string, actor: SessionContext['actor'], caseId: string) {
   return ['completed-downstream', userId, actor, caseId] as const
@@ -45,6 +46,7 @@ export function subscribeDoctorEvents(
     // 常规 60 秒时钟心跳不改动临床事实与外院资料；仅在真实业务变更或 SSE gap 断线补齐时刷新草稿与右侧建议缓存。
     if (isClockEvent) return
     void client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', caseId) })
+    void client.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })
     const pageScope = JSON.stringify([userId, actor.workspaceId, actor.epoch, actor.actorId, role, caseId])
     void client.invalidateQueries({ queryKey: ['external-documents', pageScope, caseId] })
     void invalidateReportedFactQueries(client, pageScope, { kind: 'outpatient', caseId })

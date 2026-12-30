@@ -11,11 +11,12 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
   const queue = ['doctor-queue', ...scope, 'waiting', 1]
   const detail = ['doctor-case', ...scope, 'case']
   const draft = ['clinical-proposal', 'changeset', 'outpatient', 'case']
+  const review = ['doctor-encounter-review', 'case']
   const pageScope = JSON.stringify(['user', 'ws', 'epoch', 'doctor', 'role', 'case'])
   const externalDocs = ['external-documents', pageScope, 'case']
   const factLedger = ['clinical-fact-ledger', pageScope, 'outpatient', 'case']
   const foreign = ['doctor-queue', 'ws', 'epoch', 'doctor', 'other']
-  for (const key of [queue, detail, draft, externalDocs, factLedger, foreign]) client.setQueryData(key, 'existing')
+  for (const key of [queue, detail, draft, review, externalDocs, factLedger, foreign]) client.setQueryData(key, 'existing')
   const invalid = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated
   const fetches: string[] = []
   const event = (n: number) => JSON.stringify({ type: 'invalidate', cursor: `${n}.token`, event: {
@@ -35,7 +36,7 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
     expect(fetches).toEqual(['/api/his/v1/workspace/events'])
     send(event(4).slice(0, 12))
     send(event(4).slice(12))
-    await vi.waitFor(() => expect([queue, detail, draft, externalDocs, factLedger, foreign].map(invalid)).toEqual([true, true, true, true, true, false]))
+    await vi.waitFor(() => expect([queue, detail, draft, review, externalDocs, factLedger, foreign].map(invalid)).toEqual([true, true, true, true, true, true, false]))
     client.setQueryData(detail, 'fresh')
     send(event(4) + event(2) + event(5).replace('5.token', 'bad') + event(6).slice(0, 10))
     feed.close()
@@ -149,10 +150,11 @@ it('接诊中收到常规 clock 事件仅刷新时钟与病例基础查询，不
   const clockKey = ['workspace', 'clock']
   const detailKey = ['doctor-case', ...scope, 'case']
   const draftKey = ['clinical-proposal', 'changeset', 'outpatient', 'case']
+  const reviewKey = ['doctor-encounter-review', 'case']
   const externalDocsKey = ['external-documents', pageScope, 'case']
   const factLedgerKey = ['clinical-fact-ledger', pageScope, 'outpatient', 'case']
   const promptsKey = ['disease-pack', pageScope, 'outpatient', 'case', 'prompts', [], null]
-  for (const key of [clockKey, detailKey, draftKey, externalDocsKey, factLedgerKey, promptsKey]) {
+  for (const key of [clockKey, detailKey, draftKey, reviewKey, externalDocsKey, factLedgerKey, promptsKey]) {
     client.setQueryData(key, 'fresh')
   }
   const frame = { type: 'invalidate', cursor: '1.token', event: { family: 'clock', subjectId: 'ws', revision: 1 } }
@@ -162,6 +164,7 @@ it('接诊中收到常规 clock 事件仅刷新时钟与病例基础查询，不
     await vi.waitFor(() => expect(client.getQueryState(clockKey)?.isInvalidated).toBe(true))
     expect(client.getQueryState(detailKey)?.isInvalidated).toBe(true)
     expect(client.getQueryState(draftKey)?.isInvalidated).toBe(false)
+    expect(client.getQueryState(reviewKey)?.isInvalidated).toBe(false)
     expect(client.getQueryState(externalDocsKey)?.isInvalidated).toBe(false)
     expect(client.getQueryState(factLedgerKey)?.isInvalidated).toBe(false)
     expect(client.getQueryState(promptsKey)?.isInvalidated).toBe(false)

@@ -8,6 +8,11 @@ import type { AccessJudgmentPort } from '../../identity/ports.ts'
 export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, access: AccessJudgmentPort) {
   const db = database.driver
   return {
+    findPatientId(scope: { workspaceId: string; epoch: string }, closureId: string): string | undefined {
+      const row = db.prepare('SELECT patient_id FROM diagnostic_closure WHERE workspace_id=? AND epoch=? AND closure_id=? LIMIT 1')
+        .get(scope.workspaceId, scope.epoch, closureId) as { patient_id?: string } | undefined
+      return typeof row?.patient_id === 'string' && row.patient_id.length > 0 ? row.patient_id : undefined
+    },
     wasHandedOff(actor: ActorContext, encounterId: string) {
       return db.prepare("SELECT 1 FROM diagnostic_closure WHERE workspace_id=? AND epoch=? AND origin_encounter_id=? AND kind='in-flight-encounter' LIMIT 1")
         .get(actor.workspaceId, actor.epoch, encounterId) !== undefined

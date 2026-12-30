@@ -29,6 +29,7 @@ import type {
   PrevisitMultiStepUsage,
   PrevisitRuntimeLlmTarget,
 } from '../../kernel/index.ts'
+import { GLM_THINKING_MODEL_PATTERN } from './openai-chat-completions.ts'
 
 export interface PrevisitUsageRecorder {
   run<T>(workspaceId: string, signal: AbortSignal | undefined, execute: (signal: AbortSignal) => Promise<T>): Promise<T>
@@ -76,7 +77,7 @@ export function inferPrevisitOpenAiCompat(
   ) {
     return undefined
   }
-  if (/(?:^|\/)(?:zhipu\/)?glm-(?:4\.[5-9]|5)/iu.test(modelId)) {
+  if (GLM_THINKING_MODEL_PATTERN.test(modelId)) {
     return { thinkingFormat: 'zai' }
   }
   if (
@@ -408,7 +409,7 @@ export function createPrevisitMultiStepRuntimeProvider(
             maxRetries: 0,
             cacheRetention: 'short',
             ...(input.sessionId ? { sessionId: `previsit:${input.sessionId}` } : {}),
-            ...(target.provider === 'openai-compatible' && /(?:^|\/)(?:zhipu\/)?glm-(?:4\.[5-9]|5)/iu.test(target.modelId)
+            ...(target.provider === 'openai-compatible' && GLM_THINKING_MODEL_PATTERN.test(target.modelId)
               ? {
                   onPayload: (payload: unknown) => (
                     isObjectRecord(payload)

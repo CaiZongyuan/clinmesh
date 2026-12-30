@@ -671,15 +671,22 @@ export function createAgentRuntimeModule(
         },
       }
 
+      const ambientRuns = new AmbientRunRepository(database)
       const ambientTrigger = new AmbientTriggerService({
-        runs: new AmbientRunRepository(database),
+        runs: ambientRuns,
         executeAmbientTurn: input => agentSessions.executeAmbientTurn(input),
-        async collectFacts(actor, caseId, detail, signal) {
+        async collectFacts(actor, caseId, detail, signal, collectOptions) {
           const resolver = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)
           const facts = context.ports.tryResolve(VISIT_FACTS_PORT)
           if (resolver && facts) {
-            await collectConsultationFacts(this, commands, resolver, facts, actor, caseId, detail, signal)
+            return collectConsultationFacts(this, commands, resolver, facts, actor, caseId, detail, signal, {
+              turnStates: ambientRuns,
+              isManualRetry: collectOptions?.isManualRetry,
+              targetTurnId: collectOptions?.targetTurnId,
+              nowIso: collectOptions?.nowIso,
+            })
           }
+          return undefined
         },
         readVisitFacts(actor, caseId) {
           if (!outpatientPortRef || !clinicalEvidencePortRef) return undefined
@@ -706,10 +713,15 @@ export function createAgentRuntimeModule(
         },
         readAssistantWorkLog: async (actor, encounterId, caseId) => {
           try {
-            const sessions = await agentSessions.listClinicianSessions(actor, { encounterId })
+            const sessionActor = actor.actorKind === 'agent'
+              && actor.delegatedSessionId
+              && actor.delegatingActorId
+              ? { ...actor, actorId: actor.delegatingActorId }
+              : actor
+            const sessions = await agentSessions.listClinicianSessions(sessionActor, { encounterId })
             const runs = []
             for (const summary of sessions.slice(0, 5)) {
-              const sessionDetail = await agentSessions.getClinicianSession(actor, summary.sessionId)
+              const sessionDetail = await agentSessions.getClinicianSession(sessionActor, summary.sessionId)
               const assistantMessages = sessionDetail.messages.filter(m => m.role === 'assistant').slice(-6)
               for (const message of assistantMessages) {
                 const toolCalls = message.blocks

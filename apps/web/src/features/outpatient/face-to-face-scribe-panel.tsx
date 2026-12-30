@@ -203,7 +203,8 @@ export function FaceToFaceScribePanel({
         if (generationRef.current !== token) break
         if (segment.sessionId !== expected.sessionId || segment.seq < firstSeq.current
           || segment.streamId === 'manual' || segment.speaker !== null) continue
-        pendingActionRef.current = write(revision, 'speaker', { sessionId: segment.sessionId, seq: segment.seq, speaker })
+        // 口述查体专道由医生开启，不随默认的“患者”标注。
+        pendingActionRef.current = write(revision, 'speaker', { sessionId: segment.sessionId, seq: segment.seq, speaker: segment.examLane ? 'doctor' : speaker })
         const updated = await pendingActionRef.current
         if (generationRef.current !== token) break
         activeSessionRef.current = updated

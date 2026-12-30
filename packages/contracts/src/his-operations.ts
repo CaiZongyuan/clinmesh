@@ -153,7 +153,7 @@ const encounterReviewMetadata: HisOperationCliMetadata[] = [
     mode: 'command',
     risk: 'write',
     requirements: { expectedVersions: false, idempotency: 'none' },
-    summary: '手动重试当前门诊病例的后台病历整理任务',
+    summary: '手动重试当前门诊病例的后台病历整理任务，可用 turnId 只补跑一轮失败的问答',
     version: 1,
   },
   {
@@ -993,7 +993,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删。investigation-batch 按 investigationKind 提交。laboratory 的 catalogItemId 和 indicationCode 取自 doctor_case_laboratory_catalog_search 或 catalog_clinical_read 的同一项 id 和 allowedIndicationCodes。examination、imaging 用 serviceId 和 indication，pathology 用 serviceId、purpose 和 sourceProcedureReference。字段不合格返回 400 CHANGESET_INVALID_FIELD_PATH，按字段提示修正后重提。可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED。新提议与同组其他建议撞号时返回 409 CHANGESET_REV_CONFLICT，重读后更换 draftId，使用最新修订号和新幂等键重试。rowId 与字段路径或行内容不一致时返回 400 CHANGESET_INVALID_FIELD_PATH',
+    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删。fieldPath 必须带规范前缀：clinical-note 用 clinicalNote.<chiefComplaint|presentIllness|pastHistory|allergyHistory|familyHistory|menstrualHistory|obstetricHistory|physicalExamination|auxiliaryExamination|assessment|disposition|followUp> 或 clinicalNote.physicalExamMeasurements（不可省略 clinicalNote.）；diagnosis-set 用 diagnosis.items（行含 rowId、catalogItemId、role、verificationStatus?、note?，禁止 verificationStatus=confirmed）；investigation-batch 按 investigationKind 提交 investigation.items（laboratory 的 catalogItemId 和 indicationCode 取自 doctor_case_laboratory_catalog_search 或 catalog_clinical_read 的同一项 id 和 allowedIndicationCodes；examination、imaging 用 serviceId 和 indication；pathology 用 serviceId、purpose 和 sourceProcedureReference，取自目录 sourceProcedures[].sourceReference）；prescription-sheet 用 prescription.items（行含 rowId、catalogItemId、doseText、frequencyCode、routeCode、quantity、courseDays?、instructions?）；medication-conclusion 用 medicationConclusion.<decision|reason>（decision 固定为 "no-medication"）；inpatient-order 按 orderAction（issue|request-stop|investigation-issue）用 inpatientOrder.<field>；inpatient-discharge 用 inpatientDischarge.<reason|followUpPlan|dischargeSummary|medicationsNote>；亦支持 <root>.items[<rowId>] 与 <root>.items[<rowId>].<subField>。门诊 clinical_changeset_read 返回 null 时传 expectedRev: 0。字段不合格返回 400 CHANGESET_INVALID_FIELD_PATH 并附规范路径建议，按提示修正后重提。可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED。新提议与同组其他建议撞号时返回 409 CHANGESET_REV_CONFLICT，重读后更换 draftId，使用最新修订号和新幂等键重试。rowId 与字段路径或行内容不一致时返回 400 CHANGESET_INVALID_FIELD_PATH',
     version: 1,
   },
   {
@@ -3454,7 +3454,7 @@ const operationCliMetadataList = [
       'registrar',
       'ward-nurse',
     ],
-    summary: '由智能体提出第 ② 档操作提议并按当时审批设置冻结审批模式；免审批模式落库后由内核经进程内分发以智能体身份原子执行',
+    summary: '由智能体提出第 ② 档操作提议并按当时审批设置冻结审批模式；免审批模式落库后由内核经进程内分发以智能体身份原子执行。常用岗位目标 operationId、input 与 expectedVersions：门诊医生 encounter.consultation.ask（input: { encounterId, expectedConsultationVersion, message }，expectedVersions: { "Encounter/<id>": "<v>" }；版本号取自 doctor_case_get）、encounter.consultation.reply.retry（input: { encounterId, expectedConsultationVersion? }）、laboratory-request.retry-generation / examination-request.retry / imaging-request.retry / pathology-request.retry（input: { requestId, taskId, taskVersion, expectedRequestVersion }，字段取自 doctor_case_get 的请求 version 与 executionTaskId/executionTaskVersion）；住院医生 inpatient.investigation.retry（input: { admissionId, requestId, expectedRequestVersion }）、inpatient.material-estimate.request / cancel、inpatient.drg.reservation.*、inpatient.drg.review.*；管理员 inbound.backfill.trigger / inbound.dead-letter.retry（expectedVersions: {}）。输入校验失败返回 400 INVALID_INPUT 并包含出错字段 issue.path',
     version: 1,
   },
   {

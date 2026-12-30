@@ -404,7 +404,7 @@ export function createOpenArtifactToolsBundle(options: {
       description: def.description,
       parameters: def.inputSchema as unknown as Record<string, unknown>,
       callers: ['model'],
-      replay: toolName === 'ArtifactComments' ? 'safe' : 'unsafe',
+      replay: 'unsafe',
       execute: async (raw, api) => {
         try {
           const ctx = await requireAuthorizedSession(api)
