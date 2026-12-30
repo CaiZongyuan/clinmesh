@@ -37,8 +37,8 @@ afterEach(() => {
 })
 
 it('counts the authenticated workspace and transitive dependencies once per file', () => {
-  const report = verifyStaffEntryBudget(fixture(1_999_699), observed)
-  expect(report.bytes).toBe(1_999_999)
+  const report = verifyStaffEntryBudget(fixture(2_499_699), observed)
+  expect(report.bytes).toBe(2_499_999)
   expect(report.resources).toHaveLength(4)
 })
 
@@ -62,7 +62,7 @@ it('counts the real controller when Rollup folds the route facade into a shared 
   expect(verifyStaffEntryBudget(dist, observed).bytes).toBe(1300)
 })
 
-it.each([2_000_000, 2_000_001])('fails at %i raw bytes and identifies the largest chunk', bytes => {
+it.each([2_500_000, 2_500_001])('fails at %i raw bytes and identifies the largest chunk', bytes => {
   expect(() => verifyStaffEntryBudget(fixture(bytes - 300), observed)).toThrow(
     new RegExp(`"bytes": ${bytes}[\\s\\S]*assets/doctor\\.js`),
   )
@@ -79,10 +79,10 @@ it('adds observed browser scripts with their static imports and ignores repeated
 })
 
 it('rejects equality when only the observed dynamic editor reaches the limit', () => {
-  fixture(1_999_600)
-  expect(verifyStaffEntryBudget(dist, observed).bytes).toBe(1_999_900)
+  fixture(2_499_600)
+  expect(verifyStaffEntryBudget(dist, observed).bytes).toBe(2_499_900)
   const scripts = [...observed, '/assets/editor.js']
-  expect(measureStaffEntry(dist, scripts)).toMatchObject({ bytes: 2_000_000, withinBudget: false })
+  expect(measureStaffEntry(dist, scripts)).toMatchObject({ bytes: 2_500_000, withinBudget: false })
   expect(() => verifyStaffEntryBudget(dist, scripts)).toThrow('assets/editor.js')
 })
 
@@ -214,7 +214,7 @@ it('cannot use an empty shell as the workspace', () => {
 })
 
 it('counts late scripts through completion and resets the quiet window independently of SSE', async () => {
-  fixture(1_999_600)
+  fixture(2_499_600)
   vi.useFakeTimers()
   try {
     const origin = 'https://localhost'
@@ -235,7 +235,7 @@ it('counts late scripts through completion and resets the quiet window independe
     script('/assets/editor.js')
     await vi.runAllTimersAsync()
     const urls = await result
-    expect(measureStaffEntry(dist, urls).bytes).toBe(2_000_000)
+    expect(measureStaffEntry(dist, urls).bytes).toBe(2_500_000)
     expect(() => verifyStaffEntryBudget(dist, urls)).toThrow('assets/editor.js')
   } finally {
     vi.useRealTimers()

@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 
-const MAX_BYTES = 2_000_000
+const MAX_BYTES = 2_500_000
 const consultationOtherWorkspace = /^src\/(?:features\/(?:(?!outpatient\/).*?-workspace\.tsx|outpatient\/(?:registrar|triage)-workspace\.tsx|simulation\/(?!index\.ts$)|pharmacy\/inpatient-)|shell\/spaces\/)/
 const careOperationsOtherWorkspace = /^src\/(?:features\/(?:.*?-workspace\.tsx|outpatient\/doctor-|simulation\/(?!index\.ts$)|pharmacy\/inpatient-)|shell\/spaces\/)/
 

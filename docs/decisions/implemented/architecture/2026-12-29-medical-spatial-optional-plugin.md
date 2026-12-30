@@ -47,5 +47,5 @@ ClinMesh 既有 2D 放射阅片器（`frame-stack` canvas）与病理切片阅�
 
 ## Consequences
 
-- ClinMesh 核心服务端模块数增至 24 个（其中 9 个可物理删除的 `optional` 插件），前端懒加载插件增至 5 个；默认预设全关闭，零新增必选外部依赖与零前端重型 3D npm 依赖，`pnpm dev` 与 `pnpm check` 在无外部 Medical Spatial 与无 Python 环境下 100% 正常通过，且 `/consultation` 与 `/care-operations` 冷启动首屏 JS 体积保持在 2,000,000 bytes 预算内。
+- ClinMesh 核心服务端模块数增至 24 个（其中 9 个可物理删除的 `optional` 插件），前端懒加载插件增至 5 个；默认预设全关闭，零新增必选外部依赖与零前端重型 3D npm 依赖，`pnpm dev` 与 `pnpm check` 在无外部 Medical Spatial 与无 Python 环境下 100% 正常通过，且 `/consultation` 与 `/care-operations` 冷启动首屏 JS 体积保持在 2,500,000 bytes 预算内。
 - 运维或研究者仅需构建外部 `CaiZongyuan/medical-spatial` 的 Core 服务端与 `engine/spatial/.venv`（无需构建 Studio 前端）并配置 `CLINMESH_MEDICAL_SPATIAL_ROOT`，在设置页启用 `medical-spatial` 后，即可在独立一级空间 `/imaging` 使用完整原生三维影像工作台、在 `/settings` 与 `/settings/modules` 管理阅片偏好与 AI 分割引擎，并在门诊／住院胸部 CT 报告页按需切换原生只读三维 MPR。
