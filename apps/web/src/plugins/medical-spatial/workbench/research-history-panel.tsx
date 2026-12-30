@@ -1,46 +1,81 @@
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { Input } from '@clinmesh/ui/components/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
 import {
   AlertTriangleIcon,
+  BookmarkIcon,
   HistoryIcon,
   LoaderCircleIcon,
   PlayIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
+  SaveIcon,
   ShieldCheckIcon,
 } from 'lucide-react'
+import { useState } from 'react'
 import type {
   CoreArtifactSummary,
   CoreResearchRunItem,
   CoreRunReplaySnapshot,
+  CoreSavedSceneItem,
 } from '../core/core-client.ts'
+import type { ArtifactRef } from '../core/mpr-geometry.ts'
 
 export interface ResearchHistoryPanelProps {
   readonly locale: 'zh-CN' | 'en-US'
+  readonly readOnly?: boolean | undefined
   readonly runs: readonly CoreResearchRunItem[]
   readonly artifacts: readonly CoreArtifactSummary[]
+  readonly scenes?: readonly CoreSavedSceneItem[] | undefined
+  readonly activeSegmentationRef?: ArtifactRef | null | undefined
+  readonly activeSegmentationLatestRevision?: number | undefined
   readonly activeReplay: CoreRunReplaySnapshot | null
   readonly loading: boolean
   readonly replayingRunId: string | null
+  readonly sceneBusy?: boolean | undefined
+  readonly restoreBusy?: boolean | undefined
   readonly errorMessage: string | null
   readonly onRefresh: () => void
   readonly onReplayRun: (runId: string) => void
   readonly onCloseReplay: () => void
+  readonly onSaveScene?: ((name: string) => void) | undefined
+  readonly onRestoreScene?: ((scene: CoreSavedSceneItem) => void) | undefined
+  readonly onRestoreRevision?: ((revision: number) => void) | undefined
 }
 
 export function ResearchHistoryPanel({
   locale,
+  readOnly = false,
   runs,
   artifacts,
+  scenes = [],
+  activeSegmentationRef = null,
+  activeSegmentationLatestRevision = 0,
   activeReplay,
   loading,
   replayingRunId,
+  sceneBusy = false,
+  restoreBusy = false,
   errorMessage,
   onRefresh,
   onReplayRun,
   onCloseReplay,
+  onSaveScene,
+  onRestoreScene,
+  onRestoreRevision,
 }: ResearchHistoryPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const [sceneName, setSceneName] = useState('')
+  const [restoreRev, setRestoreRev] = useState('')
+
+  const restorableRevisions = activeSegmentationRef && activeSegmentationLatestRevision > 1
+    ? Array.from({ length: activeSegmentationLatestRevision - 1 }, (_, i) => i + 1)
+    : []
+  const effectiveRestoreRev = restorableRevisions.includes(Number(restoreRev))
+    ? restoreRev
+    : String(restorableRevisions[restorableRevisions.length - 1] ?? 1)
 
   return (
     <div className="space-y-3 text-xs" data-testid="ms-history-panel">
@@ -154,6 +189,124 @@ export function ResearchHistoryPanel({
           ))}
         </div>
       )}
+
+      {/* Saved Scenes (scene.save / scene.list / scene.inspect) */}
+      {(onSaveScene || onRestoreScene || scenes.length > 0) ? (
+        <div className="space-y-2 border-t pt-3" data-testid="ms-scenes-section">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <BookmarkIcon aria-hidden="true" className="size-3.5 text-info" />
+              <span>{zh ? `已保存场景 (${scenes.length})` : `Saved Scenes (${scenes.length})`}</span>
+            </span>
+          </div>
+          {!readOnly && onSaveScene ? (
+            <div className="flex items-center gap-1.5">
+              <Input
+                aria-label={zh ? '场景名称' : 'Scene name'}
+                className="h-7 flex-1 text-xs"
+                data-testid="ms-scene-name-input"
+                onChange={e => setSceneName(e.target.value)}
+                placeholder={zh ? '输入场景名称（如：纵隔窗病灶截面）' : 'Scene name…'}
+                value={sceneName}
+              />
+              <Button
+                agentResponsibility
+                data-testid="ms-scene-save-btn"
+                disabled={sceneBusy || sceneName.trim().length === 0}
+                onClick={() => {
+                  const trimmed = sceneName.trim()
+                  if (!trimmed) return
+                  onSaveScene(trimmed)
+                  setSceneName('')
+                }}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                {sceneBusy ? (
+                  <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+                ) : (
+                  <SaveIcon aria-hidden="true" className="size-3" />
+                )}
+                <span>{zh ? '保存场景' : 'Save'}</span>
+              </Button>
+            </div>
+          ) : null}
+          {scenes.length > 0 ? (
+            <div className="space-y-1">
+              {scenes.map(scene => (
+                <div
+                  className="flex items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5"
+                  data-testid={`ms-scene-item-${scene.scene.id}`}
+                  key={`${scene.scene.id}@${scene.scene.revision}`}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-foreground">{scene.name}</div>
+                    <div className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                      W {Math.round(scene.viewport.windowWidth)} / L {Math.round(scene.viewport.windowLevel)} · [{scene.viewport.crosshairVoxel.join(', ')}]
+                    </div>
+                  </div>
+                  {onRestoreScene ? (
+                    <Button
+                      data-testid={`ms-scene-restore-btn-${scene.scene.id}`}
+                      disabled={sceneBusy}
+                      onClick={() => onRestoreScene(scene)}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      <span>{zh ? '恢复' : 'Restore'}</span>
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              {zh ? '保存当前窗宽窗位、十字切片与图层显隐，不增加医学分割修订号。' : 'Save layout, W/L, crosshair, and layer visibility without changing medical revisions.'}
+            </p>
+          )}
+        </div>
+      ) : null}
+
+      {/* Historical Segmentation Revision Restore (history.restore) */}
+      {!readOnly && onRestoreRevision && activeSegmentationRef && restorableRevisions.length > 0 ? (
+        <div className="space-y-2 border-t pt-3" data-testid="ms-history-restore-section">
+          <div className="font-semibold text-foreground">
+            {zh ? `恢复分割历史版本 (${activeSegmentationRef.id})` : `Restore Revision (${activeSegmentationRef.id})`}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Select onValueChange={v => { if (v) setRestoreRev(v) }} value={effectiveRestoreRev}>
+              <SelectTrigger aria-label={zh ? '选择恢复版本' : 'Target revision'} className="h-7 flex-1 text-xs" size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {restorableRevisions.map(rev => (
+                  <SelectItem key={rev} value={String(rev)}>
+                    {zh ? `恢复至 v${rev}` : `Restore v${rev}`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              agentResponsibility
+              data-testid="ms-history-restore-btn"
+              disabled={restoreBusy}
+              onClick={() => onRestoreRevision(Number(effectiveRestoreRev))}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              {restoreBusy ? (
+                <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+              ) : (
+                <RotateCcwIcon aria-hidden="true" className="size-3" />
+              )}
+              <span>{zh ? '恢复到草稿' : 'Restore'}</span>
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Project Artifact Provenance Summary */}
       <div className="space-y-1.5 border-t pt-3">

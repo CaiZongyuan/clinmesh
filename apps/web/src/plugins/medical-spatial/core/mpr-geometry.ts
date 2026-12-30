@@ -1,4 +1,5 @@
 export type MprPlane = 'axial' | 'coronal' | 'sagittal'
+export type VoxelAxis = 0 | 1 | 2
 export type Vec2 = readonly [number, number]
 export type Vec3 = readonly [number, number, number]
 export type AffineMatrix4x4 = readonly [
@@ -81,11 +82,24 @@ export interface PlaneOrientationLabels {
   readonly right: string
 }
 
+export interface GridAxisMapping {
+  readonly lrAxis: VoxelAxis
+  readonly apAxis: VoxelAxis
+  readonly siAxis: VoxelAxis
+  readonly isOblique: boolean
+}
+
 export interface PlaneGeometryDescriptor {
   readonly plane: MprPlane
   readonly width: number
   readonly height: number
   readonly sliceCount: number
+  readonly sliceAxis: VoxelAxis
+  readonly uAxis: VoxelAxis
+  readonly vAxis: VoxelAxis
+  readonly flipU: boolean
+  readonly flipV: boolean
+  readonly isOblique: boolean
   readonly spacingUMm: number
   readonly spacingVMm: number
   readonly flipZ: boolean
@@ -235,7 +249,78 @@ export function clampVoxel(grid: RegularGrid, voxel: readonly [number, number, n
   ]
 }
 
-export function getSliceIndexForPlane(voxel: readonly [number, number, number], plane: MprPlane): number {
+const AXIS_PERMUTATIONS: ReadonlyArray<readonly [VoxelAxis, VoxelAxis, VoxelAxis]> = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+] as const
+
+const CARDINAL_COS_THRESHOLD = Math.cos((1.2 * Math.PI) / 180)
+
+function getGridColumns(grid: RegularGrid): readonly [Vec3, Vec3, Vec3] {
+  const m = grid.voxelToWorld
+  return [
+    [m[0], m[4], m[8]],
+    [m[1], m[5], m[9]],
+    [m[2], m[6], m[10]],
+  ]
+}
+
+/**
+ * Maps voxel axes (i=0, j=1, k=2) to dominant anatomical LPS directions
+ * (Left-Right, Anterior-Posterior, Superior-Inferior) using the direction
+ * cosines of `voxelToWorld`, supporting sagittal/coronal-acquired MRI and
+ * oblique volumes while preserving [0, 1, 2] for standard axial CT grids.
+ */
+export function resolveGridAxisMapping(grid: RegularGrid): GridAxisMapping {
+  const cols = getGridColumns(grid)
+  const units: readonly [Vec3, Vec3, Vec3] = [
+    vec3Norm(cols[0]) > 1e-12 ? normalizeVec3(cols[0]) : [1, 0, 0],
+    vec3Norm(cols[1]) > 1e-12 ? normalizeVec3(cols[1]) : [0, 1, 0],
+    vec3Norm(cols[2]) > 1e-12 ? normalizeVec3(cols[2]) : [0, 0, 1],
+  ]
+
+  let best: readonly [VoxelAxis, VoxelAxis, VoxelAxis] = [0, 1, 2]
+  let bestScore = -1
+  for (const perm of AXIS_PERMUTATIONS) {
+    const score = Math.abs(units[perm[0]][0]) + Math.abs(units[perm[1]][1]) + Math.abs(units[perm[2]][2])
+    if (score > bestScore + 1e-9) {
+      bestScore = score
+      best = perm
+    }
+  }
+
+  const [lrAxis, apAxis, siAxis] = best
+  const isOblique = Math.abs(units[lrAxis][0]) < CARDINAL_COS_THRESHOLD
+    || Math.abs(units[apAxis][1]) < CARDINAL_COS_THRESHOLD
+    || Math.abs(units[siAxis][2]) < CARDINAL_COS_THRESHOLD
+
+  return { lrAxis, apAxis, siAxis, isOblique }
+}
+
+/**
+ * Maps a voxel slice axis (0=i, 1=j, 2=k) to Medical Spatial Core's
+ * grid-index plane identifier (`axial`=k, `coronal`=j, `sagittal`=i).
+ */
+export function corePlaneForSliceAxis(sliceAxis: VoxelAxis): MprPlane {
+  if (sliceAxis === 2) return 'axial'
+  if (sliceAxis === 1) return 'coronal'
+  return 'sagittal'
+}
+
+export function getSliceIndexForPlane(
+  voxel: readonly [number, number, number],
+  plane: MprPlane,
+  grid?: RegularGrid | null,
+): number {
+  if (grid) {
+    const { lrAxis, apAxis, siAxis } = resolveGridAxisMapping(grid)
+    const axis = plane === 'axial' ? siAxis : plane === 'coronal' ? apAxis : lrAxis
+    return voxel[axis]
+  }
   if (plane === 'axial') return voxel[2]
   if (plane === 'coronal') return voxel[1]
   return voxel[0]
@@ -247,80 +332,73 @@ export function withSliceIndexForPlane(
   plane: MprPlane,
   sliceIndex: number,
 ): [number, number, number] {
+  const { lrAxis, apAxis, siAxis } = resolveGridAxisMapping(grid)
+  const axis = plane === 'axial' ? siAxis : plane === 'coronal' ? apAxis : lrAxis
   const next: [number, number, number] = [voxel[0], voxel[1], voxel[2]]
-  if (plane === 'axial') next[2] = sliceIndex
-  else if (plane === 'coronal') next[1] = sliceIndex
-  else next[0] = sliceIndex
+  next[axis] = sliceIndex
   return clampVoxel(grid, next)
 }
 
 export function describePlaneGeometry(grid: RegularGrid, plane: MprPlane): PlaneGeometryDescriptor {
-  const [nx, ny, nz] = grid.dimensionsXYZ
-  const m = grid.voxelToWorld
-  const col0: Vec3 = [m[0], m[4], m[8]]
-  const col1: Vec3 = [m[1], m[5], m[9]]
-  const col2: Vec3 = [m[2], m[6], m[10]]
-  const flipZ = col2[2] >= 0
+  const dims = grid.dimensionsXYZ
+  const cols = getGridColumns(grid)
+  const { lrAxis, apAxis, siAxis, isOblique } = resolveGridAxisMapping(grid)
+
+  let sliceAxis: VoxelAxis
+  let uAxis: VoxelAxis
+  let vAxis: VoxelAxis
+  let flipU: boolean
+  let flipV: boolean
 
   if (plane === 'axial') {
-    return {
-      plane,
-      width: nx,
-      height: ny,
-      sliceCount: nz,
-      spacingUMm: Math.max(1e-6, vec3Norm(col0)),
-      spacingVMm: Math.max(1e-6, vec3Norm(col1)),
-      flipZ,
-      normalLPS: normalizeVec3(col2),
-      stepULPS: [roundCoord(col0[0]), roundCoord(col0[1]), roundCoord(col0[2])],
-      stepVLPS: [roundCoord(col1[0]), roundCoord(col1[1]), roundCoord(col1[2])],
-      orientationLabels: {
-        left: lpsDirectionToAnatomicalLabel([-col0[0], -col0[1], -col0[2]]),
-        right: lpsDirectionToAnatomicalLabel(col0),
-        top: lpsDirectionToAnatomicalLabel([-col1[0], -col1[1], -col1[2]]),
-        bottom: lpsDirectionToAnatomicalLabel(col1),
-      },
-    }
+    sliceAxis = siAxis
+    uAxis = lrAxis
+    vAxis = apAxis
+    flipU = cols[uAxis][0] < 0
+    flipV = cols[vAxis][1] < 0
+  } else if (plane === 'coronal') {
+    sliceAxis = apAxis
+    uAxis = lrAxis
+    vAxis = siAxis
+    flipU = cols[uAxis][0] < 0
+    flipV = cols[vAxis][2] >= 0
+  } else {
+    sliceAxis = lrAxis
+    uAxis = apAxis
+    vAxis = siAxis
+    flipU = cols[uAxis][1] < 0
+    flipV = cols[vAxis][2] >= 0
   }
 
-  const vVec: Vec3 = flipZ ? [-col2[0], -col2[1], -col2[2]] : col2
-  if (plane === 'coronal') {
-    return {
-      plane,
-      width: nx,
-      height: nz,
-      sliceCount: ny,
-      spacingUMm: Math.max(1e-6, vec3Norm(col0)),
-      spacingVMm: Math.max(1e-6, vec3Norm(col2)),
-      flipZ,
-      normalLPS: normalizeVec3(col1),
-      stepULPS: [roundCoord(col0[0]), roundCoord(col0[1]), roundCoord(col0[2])],
-      stepVLPS: [roundCoord(vVec[0]), roundCoord(vVec[1]), roundCoord(vVec[2])],
-      orientationLabels: {
-        left: lpsDirectionToAnatomicalLabel([-col0[0], -col0[1], -col0[2]]),
-        right: lpsDirectionToAnatomicalLabel(col0),
-        top: lpsDirectionToAnatomicalLabel([-vVec[0], -vVec[1], -vVec[2]]),
-        bottom: lpsDirectionToAnatomicalLabel(vVec),
-      },
-    }
-  }
+  const rawU = cols[uAxis]
+  const rawV = cols[vAxis]
+  const rawN = cols[sliceAxis]
+  const stepU: Vec3 = flipU ? [-rawU[0], -rawU[1], -rawU[2]] : rawU
+  const stepV: Vec3 = flipV ? [-rawV[0], -rawV[1], -rawV[2]] : rawV
+  const flipZ = cols[siAxis][2] >= 0
 
   return {
-    plane: 'sagittal',
-    width: ny,
-    height: nz,
-    sliceCount: nx,
-    spacingUMm: Math.max(1e-6, vec3Norm(col1)),
-    spacingVMm: Math.max(1e-6, vec3Norm(col2)),
+    plane,
+    width: dims[uAxis],
+    height: dims[vAxis],
+    sliceCount: dims[sliceAxis],
+    sliceAxis,
+    uAxis,
+    vAxis,
+    flipU,
+    flipV,
+    isOblique,
+    spacingUMm: Math.max(1e-6, vec3Norm(rawU)),
+    spacingVMm: Math.max(1e-6, vec3Norm(rawV)),
     flipZ,
-    normalLPS: normalizeVec3(col0),
-    stepULPS: [roundCoord(col1[0]), roundCoord(col1[1]), roundCoord(col1[2])],
-    stepVLPS: [roundCoord(vVec[0]), roundCoord(vVec[1]), roundCoord(vVec[2])],
+    normalLPS: normalizeVec3(rawN),
+    stepULPS: [roundCoord(stepU[0]), roundCoord(stepU[1]), roundCoord(stepU[2])],
+    stepVLPS: [roundCoord(stepV[0]), roundCoord(stepV[1]), roundCoord(stepV[2])],
     orientationLabels: {
-      left: lpsDirectionToAnatomicalLabel([-col1[0], -col1[1], -col1[2]]),
-      right: lpsDirectionToAnatomicalLabel(col1),
-      top: lpsDirectionToAnatomicalLabel([-vVec[0], -vVec[1], -vVec[2]]),
-      bottom: lpsDirectionToAnatomicalLabel(vVec),
+      left: lpsDirectionToAnatomicalLabel([-stepU[0], -stepU[1], -stepU[2]]),
+      right: lpsDirectionToAnatomicalLabel(stepU),
+      top: lpsDirectionToAnatomicalLabel([-stepV[0], -stepV[1], -stepV[2]]),
+      bottom: lpsDirectionToAnatomicalLabel(stepV),
     },
   }
 }
@@ -332,12 +410,13 @@ export function planePixelToVoxel(
   u: number,
   v: number,
 ): [number, number, number] {
-  const [, , nz] = grid.dimensionsXYZ
-  const flipZ = grid.voxelToWorld[10] >= 0
-  if (plane === 'axial') return [u, v, sliceIndex]
-  const z = flipZ ? nz - 1 - v : v
-  if (plane === 'coronal') return [u, sliceIndex, z]
-  return [sliceIndex, u, z]
+  const dims = grid.dimensionsXYZ
+  const desc = describePlaneGeometry(grid, plane)
+  const out: [number, number, number] = [0, 0, 0]
+  out[desc.sliceAxis] = sliceIndex
+  out[desc.uAxis] = desc.flipU ? dims[desc.uAxis] - 1 - u : u
+  out[desc.vAxis] = desc.flipV ? dims[desc.vAxis] - 1 - v : v
+  return out
 }
 
 export function voxelToPlanePixel(
@@ -345,12 +424,11 @@ export function voxelToPlanePixel(
   plane: MprPlane,
   voxel: readonly [number, number, number],
 ): Vec2 {
-  const [, , nz] = grid.dimensionsXYZ
-  const flipZ = grid.voxelToWorld[10] >= 0
-  if (plane === 'axial') return [voxel[0], voxel[1]]
-  const v = flipZ ? nz - 1 - voxel[2] : voxel[2]
-  if (plane === 'coronal') return [voxel[0], v]
-  return [voxel[1], v]
+  const dims = grid.dimensionsXYZ
+  const desc = describePlaneGeometry(grid, plane)
+  const u = desc.flipU ? dims[desc.uAxis] - 1 - voxel[desc.uAxis] : voxel[desc.uAxis]
+  const v = desc.flipV ? dims[desc.vAxis] - 1 - voxel[desc.vAxis] : voxel[desc.vAxis]
+  return [u, v]
 }
 
 export function planePixelToWorldLPS(

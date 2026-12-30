@@ -16,14 +16,23 @@ import { ImagingViewer } from '../imaging-viewer/imaging-viewer.tsx'
 import {
   computeDistance3DLPSMm,
   computePhysicalScaleBar,
+  corePlaneForSliceAxis,
   describePlaneGeometry,
+  planePixelToVoxel,
+  resolveGridAxisMapping,
+  voxelToPlanePixel,
   voxelToWorldLPS,
   worldLPSToVoxel,
   type RegularGrid,
 } from './core/mpr-geometry.ts'
-import { NativeSurface3DRenderer, parseMsbgBinarySurface } from './core/msbg-surface.ts'
+import {
+  NativeSurface3DRenderer,
+  parseMsbgBinarySurface,
+  serializeMsbgToBinaryStl,
+  serializeMsbgToObj,
+} from './core/msbg-surface.ts'
 import { createBlankNiftiMaskAsset, createBlankNiftiMaskBytes } from './core/blank-mask.ts'
-import { MedicalSpatialCoreClient, bytesToBase64 } from './core/core-client.ts'
+import { MedicalSpatialCoreClient, SseStreamParser, bytesToBase64 } from './core/core-client.ts'
 import { SequentialMutationQueue } from './core/stroke-queue.ts'
 import { NativeVolumeStore } from './core/volume-store.ts'
 import { NativeMprViewer } from './components/native-mpr-viewer.tsx'
@@ -1976,5 +1985,415 @@ describe('Medical Spatial native web plugin (M1)', () => {
 
     fireEvent.click(screen.getByTestId('medical-spatial-reconnect-btn'))
     await waitFor(() => expect(lastSessionBody).toContain('"forceReconnect":true'))
+  })
+
+  it('maps sagittal-acquired MRI and oblique affines cleanly, fills non-HU unloaded slices with 0, and computes percentile auto W/L (#1167)', async () => {
+    // Sagittal-acquired brain MRI: i -> +P, j -> +I (-S), k -> +L
+    const sagMriGrid: RegularGrid = {
+      dimensionsXYZ: [6, 8, 4],
+      voxelToWorld: [
+        0, 0, 1.5, -30,
+        1.0, 0, 0, -40,
+        0, -1.0, 0, 50,
+        0, 0, 0, 1,
+      ],
+      dtype: 'float32',
+    }
+    const mapping = resolveGridAxisMapping(sagMriGrid)
+    expect(mapping).toEqual({ lrAxis: 2, apAxis: 0, siAxis: 1, isOblique: false })
+
+    const axDesc = describePlaneGeometry(sagMriGrid, 'axial')
+    expect(axDesc.sliceAxis).toBe(1)
+    expect(axDesc.uAxis).toBe(2)
+    expect(axDesc.vAxis).toBe(0)
+    expect(axDesc.width).toBe(4)
+    expect(axDesc.height).toBe(6)
+    expect(axDesc.sliceCount).toBe(8)
+    expect(axDesc.orientationLabels).toEqual({ left: 'R', right: 'L', top: 'A', bottom: 'P' })
+    expect(corePlaneForSliceAxis(axDesc.sliceAxis)).toBe('coronal')
+
+    const corDesc = describePlaneGeometry(sagMriGrid, 'coronal')
+    expect(corDesc.orientationLabels).toEqual({ left: 'R', right: 'L', top: 'S', bottom: 'I' })
+
+    const sagDesc = describePlaneGeometry(sagMriGrid, 'sagittal')
+    expect(sagDesc.orientationLabels).toEqual({ left: 'A', right: 'P', top: 'S', bottom: 'I' })
+
+    // Round-trip voxel <-> plane pixel on non-axial MRI
+    const sampleVox: [number, number, number] = [3, 5, 2]
+    const [u, v] = voxelToPlanePixel(sagMriGrid, 'axial', sampleVox)
+    expect(planePixelToVoxel(sagMriGrid, 'axial', sampleVox[axDesc.sliceAxis], u, v)).toEqual(sampleVox)
+
+    // Oblique 20-degree gantry tilt detected cleanly
+    const theta = (20 * Math.PI) / 180
+    const obliqueGrid: RegularGrid = {
+      dimensionsXYZ: [4, 4, 4],
+      voxelToWorld: [
+        1, 0, 0, 0,
+        0, Math.cos(theta), -Math.sin(theta), 0,
+        0, Math.sin(theta), Math.cos(theta), 0,
+        0, 0, 0, 1,
+      ],
+      dtype: 'int16',
+    }
+    expect(resolveGridAxisMapping(obliqueGrid).isOblique).toBe(true)
+    expect(describePlaneGeometry(obliqueGrid, 'axial').isOblique).toBe(true)
+
+    // Non-HU MRI volume store: unloaded slices fill with 0 (not -1000) and autoWindowLevel is computed
+    const [nx, ny, nz] = sagMriGrid.dimensionsXYZ
+    const f32 = new Float32Array(nx * ny * nz)
+    for (let i = 0; i < f32.length; i += 1) f32[i] = 100 + (i % 40) * 10
+    const mriBytes = new Uint8Array(f32.buffer)
+    let rangeCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/artifacts/vol-mri/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'vol-mri', kind: 'volume', name: 'Brain T1' },
+            revision: {
+              revision: 1,
+              payload: {
+                modality: 'MR',
+                intensityUnit: 'arbitrary',
+                computeAssetId: 'asset-mri-1',
+                regularGrid: sagMriGrid,
+                arrayDescriptor: { dtype: 'float32', byteOffset: 0 },
+              },
+              assetBindings: [{ role: 'volume-data', asset: { assetId: 'asset-mri-1' } }],
+            },
+            assets: [{ assetId: 'asset-mri-1' }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/assets/asset-mri-1')) {
+        rangeCalls += 1
+        // Hold second batch so we can observe unloaded slice fill = 0 during partial hydration
+        if (rangeCalls > 1) {
+          return new Response(null, { status: 503 })
+        }
+        return sliceRangeResponse(mriBytes, new Headers(init?.headers).get('range'))
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-mri/core',
+      workspaceId: 'ws-ms-1',
+    })
+    const store = new NativeVolumeStore({
+      client,
+      projectId: 'research',
+      volumeRef: { id: 'vol-mri', revision: 1 },
+    })
+    await store.startHydration(0.5)
+    const snap = store.getSnapshot()
+    expect(snap.firstSliceReady).toBe(true)
+    expect(snap.autoWindowLevel).not.toBeNull()
+    expect(snap.autoWindowLevel!.width).toBeGreaterThan(50)
+    // Extract anatomical axial slice (whose uAxis = k=2) while only 1 k-slice is loaded: unloaded columns are 0, never -1000
+    const axialSlice = store.extractPlaneHu('axial', 2)
+    expect(axialSlice).not.toBeNull()
+    expect(Array.from(axialSlice!)).toContain(0)
+    expect(Array.from(axialSlice!)).not.toContain(-1000)
+    store.dispose()
+  })
+
+  it('serializes MSBG meshes to STL/OBJ, invokes standard single-artifact exports, and parses/resumes SSE streams with Last-Event-ID (#1167)', async () => {
+    // 1. STL & OBJ serializers
+    const fakeSurface = {
+      version: 1,
+      vertexCount: 3,
+      triangleCount: 1,
+      flags: 1,
+      vertices: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      boundsMin: [0, 0, 0] as const,
+      boundsMax: [10, 10, 0] as const,
+    }
+    const stl = serializeMsbgToBinaryStl(fakeSurface, 'Lesion')
+    expect(stl.byteLength).toBe(84 + 50)
+    expect(new DataView(stl.buffer).getUint32(80, true)).toBe(1)
+    const obj = serializeMsbgToObj(fakeSurface, 'Lesion')
+    expect(obj).toContain('o Lesion')
+    expect(obj).toContain('f 1//1 2//2 3//3')
+
+    // 2. SSE parser handles chunk boundaries & Last-Event-ID reconnect before falling back
+    const parser = new SseStreamParser()
+    expect(parser.feed('id: 7\nevent: review.approved\nda')).toEqual([])
+    const parsedFrames = parser.feed('ta: {"projectId":"p1","payload":{"reviewId":"r1"}}\n\n')
+    expect(parsedFrames).toHaveLength(1)
+    expect(parsedFrames[0]).toMatchObject({ id: 7, eventType: 'review.approved', projectId: 'p1' })
+
+    const seenLastEventIds: Array<string | null> = []
+    let sseAttempt = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/events')) {
+        sseAttempt += 1
+        seenLastEventIds.push(new Headers(init?.headers).get('last-event-id'))
+        if (sseAttempt === 1) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('id: 12\nevent: artifact.updated\ndata: {"projectId":"p1"}\n\n'))
+              controller.close()
+            },
+          })
+          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        return new Response('unavailable', { status: 503 })
+      }
+      if (url.includes('/v1/operations/export.volumeNifti')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            niftiAsset: { assetId: 'asset-vol-nii' },
+            files: [{ role: 'nifti-volume', fileName: 'vol.nii.gz', asset: { assetId: 'asset-vol-nii' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/export.nifti')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            files: [{ role: 'nifti-segment-mask', fileName: 'seg1.nii.gz', segmentId: 'seg-1', asset: { assetId: 'asset-seg-nii' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/export.seg')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            dicomAsset: { assetId: 'asset-seg-dcm' },
+            files: [{ role: 'dicom-binary-seg', fileName: 'seg.dcm', asset: { assetId: 'asset-seg-dcm' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/export.mesh')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            vtpAsset: { assetId: 'asset-mesh-vtp' },
+            files: [{ role: 'formal-surface-vtp', fileName: 'lesion.vtp', asset: { assetId: 'asset-mesh-vtp' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/assets/asset-')) {
+        return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-exp/core',
+      workspaceId: 'ws-ms-1',
+    })
+    const volExp = await client.exportVolumeNifti({ projectId: 'p1', volume: { id: 'v1', revision: 1 } })
+    expect(volExp.fileName).toBe('vol.nii.gz')
+    const segNii = await client.exportSegmentationNifti({ projectId: 'p1', segmentation: { id: 's1', revision: 1 } })
+    expect(segNii[0]?.fileName).toBe('seg1.nii.gz')
+    const segDcm = await client.exportSegmentationDicomSeg({ projectId: 'p1', segmentation: { id: 's1', revision: 1 } })
+    expect(segDcm.fileName).toBe('seg.dcm')
+    const meshVtp = await client.exportFormalMesh({ projectId: 'p1', mesh: { id: 'm1', revision: 1 } })
+    expect(meshVtp.fileName).toBe('lesion.vtp')
+
+    const receivedEvents: string[] = []
+    const states: string[] = []
+    await client.subscribeWorkspaceEvents({
+      projectId: 'p1',
+      maxReconnectAttempts: 1,
+      retryDelayMs: 20,
+      onEvent: evt => receivedEvents.push(`${evt.id}:${evt.eventType}`),
+      onConnectionChange: st => states.push(st),
+    })
+    expect(receivedEvents).toEqual(['12:artifact.updated'])
+    expect(seenLastEventIds[0]).toBeNull()
+    expect(seenLastEventIds[1]).toBe('12')
+    expect(states).toContain('connected')
+    expect(states[states.length - 1]).toBe('fallback')
+  })
+
+  it('supports multi-segment Review Diff, comment replies, saved scenes, and historical revision restore (#1167)', async () => {
+    const calledOps: string[] = []
+    const maskReadSegs: string[] = []
+    const captured: {
+      savedScene?: Record<string, unknown> | undefined
+      restoredFrom?: Record<string, unknown> | undefined
+    } = {}
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const bodyObj = typeof init?.body === 'string' ? JSON.parse(init.body) as { input?: Record<string, unknown> } : {}
+      const opMatch = /\/v1\/operations\/([^?]+)/.exec(url)
+      if (opMatch) calledOps.push(decodeURIComponent(opMatch[1]!))
+
+      if (url.includes('/v1/operations/comment.reply')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            commentId: bodyObj.input?.commentId,
+            reply: { replyId: 'rep-1', message: bodyObj.input?.message, authorId: 'doc-1', createdAt: '2026-12-30T01:00:00Z' },
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/scene.save')) {
+        captured.savedScene = bodyObj.input
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            scene: { id: 'scene-1', revision: 1 },
+            name: bodyObj.input?.name,
+            description: null,
+            volumeRef: bodyObj.input?.volumeRef,
+            segmentationRef: bodyObj.input?.segmentationRef ?? null,
+            viewport: bodyObj.input?.viewport,
+            savedAt: '2026-12-30T01:05:00Z',
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/scene.list')) {
+        return new Response(JSON.stringify({ ok: true, data: { items: [] } }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/history.diff')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            unchanged: false,
+            segments: [
+              { segmentId: 'seg-a', label: 'A', unchanged: false, addedVoxels: 2, removedVoxels: 0 },
+              { segmentId: 'seg-b', label: 'B', unchanged: false, addedVoxels: 0, removedVoxels: 3 },
+            ],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/history.restore')) {
+        captured.restoredFrom = bodyObj.input
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { head: { id: 'seg-1', revision: 4 }, changed: true },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        maskReadSegs.push(String(bodyObj.input?.segmentId ?? ''))
+        return new Response(JSON.stringify({ ok: true, data: { empty: true, encoding: 'u8-base64', rowStrideBytes: 0, dataBase64: '' } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-collab/core',
+      workspaceId: 'ws-ms-1',
+    })
+
+    const reply = await client.replyToComment('p1', 'cmt-1', '已复核边界')
+    expect(reply.replyId).toBe('rep-1')
+    expect(reply.message).toBe('已复核边界')
+
+    const diff = await client.diffSegmentationRevisions('p1', { id: 'seg-1', revision: 1 }, { id: 'seg-1', revision: 3 })
+    expect(diff.segments.filter(s => !s.unchanged).map(s => s.segmentId)).toEqual(['seg-a', 'seg-b'])
+
+    const saved = await client.saveScene({
+      projectId: 'p1',
+      name: '纵隔窗截面',
+      volumeRef: { id: 'vol-1', revision: 1 },
+      segmentationRef: { id: 'seg-1', revision: 3 },
+      viewport: {
+        layout: 'mpr',
+        show3DPanel: true,
+        activePlane: 'axial',
+        crosshairVoxel: [2, 2, 2],
+        zoom: 1,
+        pan: [0, 0],
+        windowWidth: 350,
+        windowLevel: 40,
+        showOverlay: true,
+        selectedSegmentId: 'seg-a',
+        segmentAppearance: [{ segmentId: 'seg-a', visible: true, opacity: 0.8 }],
+      },
+    })
+    expect(saved.scene).toEqual({ id: 'scene-1', revision: 1 })
+    expect(captured.savedScene?.name).toBe('纵隔窗截面')
+
+    const restored = await client.restoreSegmentationRevision({
+      projectId: 'p1',
+      draftId: 'draft-1',
+      expectedHead: { id: 'seg-1', revision: 3 },
+      restoreFrom: { id: 'seg-1', revision: 1 },
+    })
+    expect(restored.head).toEqual({ id: 'seg-1', revision: 4 })
+    expect(captured.restoredFrom?.restoreFrom).toEqual({ id: 'seg-1', revision: 1 })
+
+    // Verify UI rendering of comment reply, saved scenes, and history restore controls
+    const onReply = vi.fn()
+    render(
+      <CommentsReviewPanel
+        activeDiffReviewId={null}
+        activeDraft={null}
+        busyAction={null}
+        comments={[{
+          commentId: 'cmt-1',
+          message: '请复核结节边缘',
+          status: 'open',
+          authorId: 'doc-1',
+          createdAt: '2026-12-30T00:00:00Z',
+          pointLPS: [1, 2, 3],
+          replies: [reply],
+        }]}
+        errorMessage={null}
+        locale="zh-CN"
+        onApproveReview={vi.fn()}
+        onClearPendingAnchor={vi.fn()}
+        onCreateComment={vi.fn()}
+        onJumpToComment={vi.fn()}
+        onRejectReview={vi.fn()}
+        onReplyComment={onReply}
+        onResolveComment={vi.fn()}
+        onSubmitReview={vi.fn()}
+        onToggleReviewDiff={vi.fn()}
+        pendingAnchorLps={null}
+        readOnly={false}
+        reviews={[]}
+      />,
+    )
+    expect(screen.getByTestId('ms-comment-replies-cmt-1').textContent).toContain('已复核边界')
+    fireEvent.click(screen.getByTestId('ms-comment-reply-btn-cmt-1'))
+    fireEvent.change(screen.getByTestId('ms-comment-reply-input-cmt-1'), { target: { value: '同意修订' } })
+    fireEvent.click(screen.getByTestId('ms-comment-reply-submit-cmt-1'))
+    expect(onReply).toHaveBeenCalledWith('cmt-1', '同意修订')
+
+    const onSaveScene = vi.fn()
+    const onRestoreScene = vi.fn()
+    const onRestoreRevision = vi.fn()
+    render(
+      <ResearchHistoryPanel
+        activeReplay={null}
+        activeSegmentationLatestRevision={3}
+        activeSegmentationRef={{ id: 'seg-1', revision: 3 }}
+        artifacts={[]}
+        errorMessage={null}
+        loading={false}
+        locale="zh-CN"
+        onCloseReplay={vi.fn()}
+        onRefresh={vi.fn()}
+        onReplayRun={vi.fn()}
+        onRestoreRevision={onRestoreRevision}
+        onRestoreScene={onRestoreScene}
+        onSaveScene={onSaveScene}
+        readOnly={false}
+        replayingRunId={null}
+        runs={[]}
+        scenes={[saved]}
+      />,
+    )
+    fireEvent.change(screen.getByTestId('ms-scene-name-input'), { target: { value: '肺窗对比' } })
+    fireEvent.click(screen.getByTestId('ms-scene-save-btn'))
+    expect(onSaveScene).toHaveBeenCalledWith('肺窗对比')
+    fireEvent.click(screen.getByTestId('ms-scene-restore-btn-scene-1'))
+    expect(onRestoreScene).toHaveBeenCalledWith(saved)
+    fireEvent.click(screen.getByTestId('ms-history-restore-btn'))
+    expect(onRestoreRevision).toHaveBeenCalledWith(2)
+    expect(calledOps).toEqual(['comment.reply', 'history.diff', 'scene.save', 'history.restore'])
+    expect(maskReadSegs).toEqual([])
   })
 })

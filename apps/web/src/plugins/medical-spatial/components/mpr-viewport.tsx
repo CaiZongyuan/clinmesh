@@ -15,6 +15,7 @@ import {
   planePixelToWorldLPS,
   rasterizeStrokeSegmentPreviewMm,
   voxelToPlanePixel,
+  withSliceIndexForPlane,
   worldLPSToVoxel,
   type ArtifactRef,
   type DistanceMeasurementRecord,
@@ -163,8 +164,8 @@ export function MprViewport({
   const desc = useMemo(() => (grid ? describePlaneGeometry(grid, plane) : null), [grid, plane])
   const sliceIndex = useMemo(() => {
     if (!desc) return 0
-    return Math.max(0, Math.min(desc.sliceCount - 1, getSliceIndexForPlane(crosshairVoxel, plane)))
-  }, [crosshairVoxel, desc, plane])
+    return Math.max(0, Math.min(desc.sliceCount - 1, getSliceIndexForPlane(crosshairVoxel, plane, grid)))
+  }, [crosshairVoxel, desc, grid, plane])
 
   // Reset pan/zoom/drafts on explicit reset or store change
   useEffect(() => {
@@ -276,25 +277,28 @@ export function MprViewport({
       }
     }
 
-    // Blend review diff mask overlay (M6)
+    // Blend review diff mask overlay (M6) using axis-mapped orientation
     if (reviewDiff && grid) {
       const [nx, ny, nz] = grid.dimensionsXYZ
-      const flipZ = grid.voxelToWorld[10] >= 0
       const slicePixels = nx * ny
+      const dims = [nx, ny, nz] as const
+      const strides = [1, nx, slicePixels] as const
+      const sliceOffset = sliceIndex * strides[desc.sliceAxis]
+      const uDim = dims[desc.uAxis]
+      const vDim = dims[desc.vAxis]
+      const uStride = strides[desc.uAxis]
+      const vStride = strides[desc.vAxis]
       const blendDiff = (mask3D: Uint8Array | undefined, rgb: readonly [number, number, number]) => {
         if (!mask3D || mask3D.length < slicePixels * nz) return
         for (let y = 0; y < imgH; y += 1) {
+          const vc = desc.flipV ? vDim - 1 - y : y
+          const rowBase = sliceOffset + vc * vStride
+          const dstRow = y * imgW
           for (let x = 0; x < imgW; x += 1) {
-            let vIdx = 0
-            if (plane === 'axial') vIdx = sliceIndex * slicePixels + y * nx + x
-            else {
-              const z = flipZ ? nz - 1 - y : y
-              vIdx = plane === 'coronal'
-                ? z * slicePixels + sliceIndex * nx + x
-                : z * slicePixels + x * nx + sliceIndex
-            }
+            const uc = desc.flipU ? uDim - 1 - x : x
+            const vIdx = rowBase + uc * uStride
             if (mask3D[vIdx] === 0) continue
-            const p = (y * imgW + x) * 4
+            const p = (dstRow + x) * 4
             rgba[p] = Math.round(rgba[p]! * 0.45 + rgb[0] * 0.55)
             rgba[p + 1] = Math.round(rgba[p + 1]! * 0.45 + rgb[1] * 0.55)
             rgba[p + 2] = Math.round(rgba[p + 2]! * 0.45 + rgb[2] * 0.55)
@@ -495,7 +499,7 @@ export function MprViewport({
     // Draw spatial comment pins near this slice (M6)
     for (const pin of commentPins) {
       const vox = worldLPSToVoxel(grid, pin.anchorLps)
-      const pinSlice = getSliceIndexForPlane(vox, plane)
+      const pinSlice = getSliceIndexForPlane(vox, plane, grid)
       if (Math.abs(pinSlice - sliceIndex) > 2) continue
       const [px, py] = mapImagePixelToLocalPoint(voxelToPlanePixel(grid, plane, vox), drawRect, desc)
       ctx.save()
@@ -588,7 +592,7 @@ export function MprViewport({
     if (onSelectCommentPin && commentPins.length > 0 && activeTool === 'crosshair') {
       for (const pin of commentPins) {
         const vox = worldLPSToVoxel(grid, pin.anchorLps)
-        if (Math.abs(getSliceIndexForPlane(vox, plane) - sliceIndex) > 2) continue
+        if (Math.abs(getSliceIndexForPlane(vox, plane, grid) - sliceIndex) > 2) continue
         const [px, py] = mapImagePixelToLocalPoint(voxelToPlanePixel(grid, plane, vox), drawRect, desc)
         if (Math.hypot(lx - px, ly - py) <= 9) {
           onSelectCommentPin(pin.id)
@@ -802,11 +806,7 @@ export function MprViewport({
     }
     const delta = event.deltaY > 0 ? 1 : -1
     const nextSlice = Math.max(0, Math.min(desc.sliceCount - 1, sliceIndex + delta))
-    const nextVox: [number, number, number] = [crosshairVoxel[0], crosshairVoxel[1], crosshairVoxel[2]]
-    if (plane === 'axial') nextVox[2] = nextSlice
-    else if (plane === 'coronal') nextVox[1] = nextSlice
-    else nextVox[0] = nextSlice
-    onCrosshairChange(clampVoxel(grid, nextVox))
+    onCrosshairChange(withSliceIndexForPlane(grid, crosshairVoxel, plane, nextSlice))
   }, [crosshairVoxel, desc, grid, onCrosshairChange, plane, sliceIndex])
 
   const planeAccentClass = plane === 'axial'
@@ -846,6 +846,11 @@ export function MprViewport({
         {desc ? (
           <span className="tabular-nums text-white/80">
             {sliceIndex + 1} / {desc.sliceCount}
+          </span>
+        ) : null}
+        {desc?.isOblique ? (
+          <span className="rounded bg-warning/25 px-1 font-sans text-[9px] text-warning">
+            {zh ? '斜位' : 'Oblique'}
           </span>
         ) : null}
       </div>

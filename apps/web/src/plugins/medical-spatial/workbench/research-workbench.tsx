@@ -25,7 +25,11 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
-import { NativeMprViewer } from '../components/native-mpr-viewer.tsx'
+import {
+  NativeMprViewer,
+  type NativeMprViewState,
+  type NativeMprViewStateOverride,
+} from '../components/native-mpr-viewer.tsx'
 import type {
   MprPolygonEvent,
   MprReviewDiffOverlay,
@@ -41,6 +45,7 @@ import {
   type CoreResearchRunItem,
   type CoreReviewRequestItem,
   type CoreRunReplaySnapshot,
+  type CoreSavedSceneItem,
   type CoreSegmentSummary,
   type CoreSpatialCommentItem,
   type CoreSpatialVolumeResult,
@@ -50,6 +55,7 @@ import { createBlankNiftiMaskAsset } from '../core/blank-mask.ts'
 import {
   SEGMENT_PALETTE_RGB,
   clampVoxel,
+  corePlaneForSliceAxis,
   describePlaneGeometry,
   planePixelToWorldLPS,
   worldLPSToVoxel,
@@ -60,6 +66,8 @@ import {
 } from '../core/mpr-geometry.ts'
 import {
   parseMsbgBinarySurface,
+  serializeMsbgToBinaryStl,
+  serializeMsbgToObj,
   type ParsedMsbgSurface,
   type SurfaceMeshLayer,
 } from '../core/msbg-surface.ts'
@@ -74,6 +82,15 @@ import { ResearchHistoryPanel } from './research-history-panel.tsx'
 import { SegmentationPanel } from './segmentation-panel.tsx'
 
 type NavSection = 'directory' | 'projects' | 'library'
+
+function triggerBrowserDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.click()
+  URL.revokeObjectURL(url)
+}
 
 export interface ResearchWorkbenchProps {
   readonly locale: WorkspaceLocale
@@ -148,11 +165,18 @@ export function ResearchWorkbench({
   const [reviewBusyAction, setReviewBusyAction] = useState<string | null>(null)
   const [reviewErrorMessage, setReviewErrorMessage] = useState<string | null>(null)
   const [runs, setRuns] = useState<CoreResearchRunItem[]>([])
+  const [scenes, setScenes] = useState<CoreSavedSceneItem[]>([])
+  const [sceneBusy, setSceneBusy] = useState(false)
+  const [restoreBusy, setRestoreBusy] = useState(false)
   const [runsLoading, setRunsLoading] = useState(false)
   const [replayingRunId, setReplayingRunId] = useState<string | null>(null)
   const [activeReplay, setActiveReplay] = useState<CoreRunReplaySnapshot | null>(null)
   const [historyErrorMessage, setHistoryErrorMessage] = useState<string | null>(null)
   const [crosshairOverride, setCrosshairOverride] = useState<readonly [number, number, number] | null>(null)
+  const [viewStateOverride, setViewStateOverride] = useState<NativeMprViewStateOverride | null>(null)
+  const [sseState, setSseState] = useState<'connecting' | 'connected' | 'reconnecting' | 'fallback'>('connecting')
+  const latestViewStateRef = useRef<NativeMprViewState | null>(null)
+  const viewOverrideNonceRef = useRef(0)
 
   const commentPins = useMemo<MprSpatialCommentPin[]>(() => (
     comments.map(c => ({
@@ -378,8 +402,10 @@ export function ResearchWorkbench({
     setReviewErrorMessage(null)
     setPendingAnchorLps(null)
     setActiveReplay(null)
+    setScenes([])
     setHistoryErrorMessage(null)
     setCrosshairOverride(null)
+    setViewStateOverride(null)
   }, [])
 
   useEffect(() => () => {
@@ -415,12 +441,7 @@ export function ResearchWorkbench({
     setActionBanner(null)
     try {
       const { blob, fileName } = await client.exportProjectArchive(projectId)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = fileName
-      link.click()
-      URL.revokeObjectURL(url)
+      triggerBrowserDownload(blob, fileName)
       setActionBanner({
         kind: 'info',
         message: zh ? `已导出研究项目包：${fileName}` : `Exported project package: ${fileName}`,
@@ -623,6 +644,8 @@ export function ResearchWorkbench({
     const queue = mutationQueueRef.current
     if (!queue) return
     const grid = volumeStore.grid
+    const planeDesc = describePlaneGeometry(grid, event.plane)
+    const corePlane = corePlaneForSliceAxis(planeDesc.sliceAxis)
     const projectId = openStudy.projectId
     const segId = activeSegmentId
     const pointsLPS = event.pointsPixel.map(([u, v]) =>
@@ -641,7 +664,7 @@ export function ResearchWorkbench({
           expectedHead,
           segmentId: segId,
           operation: event.operation,
-          plane: event.plane,
+          plane: corePlane,
           sliceIndex: event.sliceIndex,
           pointsLPS,
           radiusMm: event.radiusMm,
@@ -669,6 +692,7 @@ export function ResearchWorkbench({
     if (!queue) return
     const grid = volumeStore.grid
     const desc = describePlaneGeometry(grid, event.plane)
+    const corePlane = corePlaneForSliceAxis(desc.sliceAxis)
     const projectId = openStudy.projectId
     const segId = activeSegmentId
     const polygonLPS = event.pointsPixel.map(([u, v]) =>
@@ -692,7 +716,7 @@ export function ResearchWorkbench({
           expectedHead,
           segmentId: segId,
           action,
-          plane: event.plane,
+          plane: corePlane,
           sliceIndex: event.sliceIndex,
           polygonLPS,
           normalLPS: desc.normalLPS,
@@ -978,25 +1002,148 @@ export function ResearchWorkbench({
     }
   }, [activeSegmentationRef, client, openStudy])
 
+  const handleExportVolumeNifti = useCallback(async () => {
+    if (!openStudy) return
+    if (!spatialSession.exportAllowed) {
+      setActionBanner({
+        kind: 'error',
+        message: zh ? '当前部署策略未开放本机导出，已拦截体数据 NIfTI 导出。' : 'Local file export is disabled by deployment policy.',
+      })
+      return
+    }
+    setActionBanner(null)
+    try {
+      const { blob, fileName } = await client.exportVolumeNifti({
+        projectId: openStudy.projectId,
+        volume: openStudy.volumeRef,
+      })
+      triggerBrowserDownload(blob, fileName)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已导出体数据 NIfTI：${fileName}` : `Exported volume NIfTI: ${fileName}`,
+      })
+    } catch (error) {
+      setActionBanner({
+        kind: 'error',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }, [client, openStudy, spatialSession.exportAllowed, zh])
+
+  const handleExportSegNifti = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef) return
+    if (!spatialSession.exportAllowed) {
+      setSegErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return
+    }
+    setSegBusyAction('export-nifti')
+    setSegErrorMessage(null)
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const exported = await client.exportSegmentationNifti({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+      })
+      for (const file of exported) {
+        triggerBrowserDownload(file.blob, file.fileName)
+      }
+      setActionBanner({
+        kind: 'info',
+        message: zh
+          ? `已导出 ${exported.length} 个 NIfTI 分割掩膜文件。`
+          : `Exported ${exported.length} NIfTI segmentation file(s).`,
+      })
+    } catch (error) {
+      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSegBusyAction(null)
+    }
+  }, [activeSegmentationRef, client, openStudy, spatialSession.exportAllowed, zh])
+
+  const handleExportSegDicom = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef) return
+    if (!spatialSession.exportAllowed) {
+      setSegErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return
+    }
+    setSegBusyAction('export-seg')
+    setSegErrorMessage(null)
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const { blob, fileName } = await client.exportSegmentationDicomSeg({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+      })
+      triggerBrowserDownload(blob, fileName)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已导出标准 DICOM SEG：${fileName}` : `Exported DICOM SEG: ${fileName}`,
+      })
+    } catch (error) {
+      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSegBusyAction(null)
+    }
+  }, [activeSegmentationRef, client, openStudy, spatialSession.exportAllowed, zh])
+
   const handleExportVtp = useCallback(async (entry: SurfaceQueueEntry) => {
-    if (!openStudy || !entry.result?.vtpAssetId) return
+    if (!openStudy || !entry.result) return
     if (!spatialSession.exportAllowed) {
       setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
       return
     }
+    setGeomErrorMessage(null)
     try {
+      try {
+        const exported = await client.exportFormalMesh({
+          projectId: openStudy.projectId,
+          mesh: entry.result.mesh,
+          fallbackName: entry.result.label || entry.segmentId,
+        })
+        triggerBrowserDownload(exported.blob, exported.fileName)
+        return
+      } catch (formalErr) {
+        if (!entry.result.vtpAssetId) throw formalErr
+      }
       const asset = await client.readAsset(entry.result.vtpAssetId, { projectId: openStudy.projectId })
-      const blob = new Blob([new Uint8Array(asset.bytes)], { type: 'application/xml' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${entry.result.label || entry.segmentId}.vtp`
-      link.click()
-      URL.revokeObjectURL(url)
+      triggerBrowserDownload(
+        new Blob([new Uint8Array(asset.bytes)], { type: 'application/xml' }),
+        `${entry.result.label || entry.segmentId}.vtp`,
+      )
     } catch (error) {
       setGeomErrorMessage(error instanceof Error ? error.message : String(error))
     }
   }, [client, openStudy, spatialSession.exportAllowed, zh])
+
+  const handleExportStl = useCallback((entry: SurfaceQueueEntry) => {
+    if (!spatialSession.exportAllowed) {
+      setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return
+    }
+    const surface = parsedSurfaces[entry.segmentId]
+    if (!surface || surface.triangleCount === 0) {
+      setGeomErrorMessage(zh ? '当前三维表面尚未加载或为空，无法导出 STL。' : 'Surface mesh is not loaded or empty.')
+      return
+    }
+    const label = entry.result?.label || entry.segmentId
+    const stlBytes = serializeMsbgToBinaryStl(surface, `ClinMesh ${label} LPS mm`)
+    triggerBrowserDownload(new Blob([new Uint8Array(stlBytes)], { type: 'model/stl' }), `${label}.stl`)
+  }, [parsedSurfaces, spatialSession.exportAllowed, zh])
+
+  const handleExportObj = useCallback((entry: SurfaceQueueEntry) => {
+    if (!spatialSession.exportAllowed) {
+      setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return
+    }
+    const surface = parsedSurfaces[entry.segmentId]
+    if (!surface || surface.triangleCount === 0) {
+      setGeomErrorMessage(zh ? '当前三维表面尚未加载或为空，无法导出 OBJ。' : 'Surface mesh is not loaded or empty.')
+      return
+    }
+    const label = entry.result?.label || entry.segmentId
+    const objText = serializeMsbgToObj(surface, label)
+    triggerBrowserDownload(new Blob([objText], { type: 'text/plain;charset=utf-8' }), `${label}.obj`)
+  }, [parsedSurfaces, spatialSession.exportAllowed, zh])
 
   const handleJumpToMeasurement = useCallback((record: DistanceMeasurementRecord) => {
     if (!volumeStore?.grid) return
@@ -1011,15 +1158,23 @@ export function ResearchWorkbench({
   const refreshCollaborationState = useCallback(async (projectId: string, volumeId?: string, signal?: AbortSignal) => {
     setRunsLoading(true)
     try {
-      const [commentList, reviewList, runList] = await Promise.all([
+      const [commentList, reviewList, runList, sceneList] = await Promise.all([
         client.listComments(projectId, volumeId, signal).catch(() => []),
         client.listReviews(projectId, signal).catch(() => []),
         client.listRuns(projectId, signal).catch(() => []),
+        client.listScenes(projectId, volumeId, signal).catch(() => []),
       ])
       if (signal?.aborted) return
-      setComments(commentList)
+      setComments(prev => {
+        const prevReplies = new Map(prev.map(c => [c.commentId, c.replies]))
+        return commentList.map(c => ({
+          ...c,
+          replies: c.replies ?? prevReplies.get(c.commentId),
+        }))
+      })
       setReviews(reviewList)
       setRuns(runList)
+      setScenes(sceneList)
     } finally {
       setRunsLoading(false)
     }
@@ -1030,6 +1185,7 @@ export function ResearchWorkbench({
       setComments([])
       setReviews([])
       setRuns([])
+      setScenes([])
       setActiveDiffReviewId(null)
       setReviewDiff(null)
       setActiveReplay(null)
@@ -1042,6 +1198,73 @@ export function ResearchWorkbench({
       controller.abort()
     }
   }, [openStudy?.projectId, openStudy?.volumeRef.id, refreshCollaborationState])
+
+  // Real-time SSE event subscription via same-origin proxy with Last-Event-ID & graceful polling fallback
+  useEffect(() => {
+    const controller = new AbortController()
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
+    let pendingWorkspaceRefresh = false
+    let pendingCollabRefresh = false
+    const targetProjectId = openStudy?.projectId ?? selectedProjectId ?? undefined
+
+    const scheduleRefresh = (workspaceChanged: boolean, collabChanged: boolean) => {
+      pendingWorkspaceRefresh = pendingWorkspaceRefresh || workspaceChanged
+      pendingCollabRefresh = pendingCollabRefresh || collabChanged
+      if (debounceTimer !== null) return
+      debounceTimer = globalThis.setTimeout(() => {
+        debounceTimer = null
+        const doWorkspace = pendingWorkspaceRefresh
+        const doCollab = pendingCollabRefresh
+        pendingWorkspaceRefresh = false
+        pendingCollabRefresh = false
+        if (doWorkspace) void refreshWorkspace(targetProjectId)
+        if (doCollab && openStudy) {
+          void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+        }
+      }, 250)
+    }
+
+    setSseState('connecting')
+    void client.subscribeWorkspaceEvents({
+      projectId: targetProjectId,
+      signal: controller.signal,
+      onConnectionChange: (nextState) => {
+        if (!controller.signal.aborted) setSseState(nextState)
+      },
+      onEvent: (evt) => {
+        const t = evt.eventType
+        const workspaceChanged = t.startsWith('project.')
+          || t.startsWith('artifact.')
+          || t.startsWith('draft.')
+          || t.startsWith('scene.')
+        const collabChanged = t.startsWith('comment.')
+          || t.startsWith('review.')
+          || t.startsWith('run.')
+          || t.startsWith('scene.')
+        if (workspaceChanged || collabChanged) {
+          scheduleRefresh(workspaceChanged, collabChanged)
+        }
+      },
+    })
+
+    return () => {
+      controller.abort()
+      if (debounceTimer !== null) globalThis.clearTimeout(debounceTimer)
+    }
+  }, [client, openStudy?.projectId, openStudy?.volumeRef.id, refreshCollaborationState, refreshWorkspace, selectedProjectId])
+
+  // Gentle fallback polling only when SSE stream is unavailable
+  useEffect(() => {
+    if (sseState !== 'fallback') return
+    const timer = globalThis.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void refreshWorkspace(openStudy?.projectId ?? selectedProjectId ?? undefined)
+      if (openStudy) {
+        void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      }
+    }, 15_000)
+    return () => globalThis.clearInterval(timer)
+  }, [openStudy, refreshCollaborationState, refreshWorkspace, selectedProjectId, sseState])
 
   const handleCommentPointPick = useCallback((pointLps: Vec3, _plane: MprPlane, _sliceIndex: number) => {
     if (readOnly) return
@@ -1093,6 +1316,37 @@ export function ResearchWorkbench({
     }
   }, [client, openStudy, readOnly, refreshCollaborationState])
 
+  const handleLoadCommentReplies = useCallback(async (commentId: string) => {
+    if (!openStudy) return
+    try {
+      const { replies } = await client.inspectComment(openStudy.projectId, commentId)
+      setComments(prev => prev.map(item => (
+        item.commentId === commentId ? { ...item, replies } : item
+      )))
+    } catch {
+      // Non-fatal: replies stay empty if inspect fails.
+    }
+  }, [client, openStudy])
+
+  const handleReplyComment = useCallback(async (commentId: string, message: string) => {
+    if (readOnly || !openStudy) return
+    setReviewBusyAction('reply-comment')
+    setReviewErrorMessage(null)
+    try {
+      const reply = await client.replyToComment(openStudy.projectId, commentId, message)
+      setComments(prev => prev.map(item => (
+        item.commentId === commentId
+          ? { ...item, replies: [...(item.replies ?? []), reply] }
+          : item
+      )))
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState])
+
   const handleSubmitReview = useCallback(async (note: string) => {
     if (readOnly || !openStudy || !activeDraftRef.current) return
     setReviewBusyAction('submit-review')
@@ -1133,24 +1387,35 @@ export function ResearchWorkbench({
     try {
       const [nx, ny, nz] = volumeStore.grid.dimensionsXYZ
       const totalVoxels = nx * ny * nz
-      const segId = activeSegmentId ?? segmentSummaries[0]?.segmentId
-      if (!segId) {
+      const diffReport = await client
+        .diffSegmentationRevisions(openStudy.projectId, review.comparisonBaseline, review.candidate)
+        .catch(() => null)
+      const changedSegIds = diffReport
+        ? diffReport.segments.filter(s => !s.unchanged).map(s => s.segmentId)
+        : []
+      const fallbackSegIds = segmentSummaries.length > 0
+        ? segmentSummaries.map(s => s.segmentId)
+        : (activeSegmentId ? [activeSegmentId] : [])
+      const targetSegIds = changedSegIds.length > 0 ? changedSegIds : fallbackSegIds
+
+      if (targetSegIds.length === 0) {
         setActiveDiffReviewId(review.reviewId)
         setReviewDiff(null)
         return
       }
-      await Promise.all([
+      await Promise.all(targetSegIds.flatMap(segId => [
         volumeStore.hydrateSegmentMask(review.comparisonBaseline, segId),
         volumeStore.hydrateSegmentMask(review.candidate, segId),
-      ])
-      const baseMask = volumeStore.getSegmentMask3D(review.comparisonBaseline, segId)
-      const candMask = volumeStore.getSegmentMask3D(review.candidate, segId)
+      ]))
       const added = new Uint8Array(totalVoxels)
       const removed = new Uint8Array(totalVoxels)
-      if (baseMask && candMask) {
+      for (const segId of targetSegIds) {
+        const baseMask = volumeStore.getSegmentMask3D(review.comparisonBaseline, segId)
+        const candMask = volumeStore.getSegmentMask3D(review.candidate, segId)
+        if (!baseMask && !candMask) continue
         for (let i = 0; i < totalVoxels; i += 1) {
-          const b = baseMask[i]! > 0
-          const c = candMask[i]! > 0
+          const b = (baseMask?.[i] ?? 0) > 0
+          const c = (candMask?.[i] ?? 0) > 0
           if (c && !b) added[i] = 1
           else if (b && !c) removed[i] = 1
         }
@@ -1162,7 +1427,7 @@ export function ResearchWorkbench({
     } finally {
       setReviewBusyAction(null)
     }
-  }, [activeDiffReviewId, activeSegmentId, openStudy, segmentSummaries, volumeStore])
+  }, [activeDiffReviewId, activeSegmentId, client, openStudy, segmentSummaries, volumeStore])
 
   const handleApproveReview = useCallback(async (review: CoreReviewRequestItem) => {
     if (readOnly || !openStudy) return
@@ -1258,6 +1523,145 @@ export function ResearchWorkbench({
       setReplayingRunId(null)
     }
   }, [client, openStudy])
+
+  const handleSaveScene = useCallback(async (name: string) => {
+    if (readOnly || !openStudy) return
+    setSceneBusy(true)
+    setHistoryErrorMessage(null)
+    try {
+      const view = latestViewStateRef.current
+      const grid = volumeStore?.grid
+      const fallbackCrosshair: readonly [number, number, number] = grid
+        ? [
+            Math.floor((grid.dimensionsXYZ[0] - 1) / 2),
+            Math.floor((grid.dimensionsXYZ[1] - 1) / 2),
+            Math.floor((grid.dimensionsXYZ[2] - 1) / 2),
+          ]
+        : [0, 0, 0]
+      await client.saveScene({
+        projectId: openStudy.projectId,
+        name,
+        volumeRef: openStudy.volumeRef,
+        segmentationRef: draftHeadRef.current ?? activeSegmentationRef,
+        draftId: activeDraftRef.current?.draftId ?? null,
+        viewport: {
+          layout: view?.layout === 'single' ? 'refine' : 'mpr',
+          show3DPanel: view?.layout === '2x2' || view?.layout === '3d',
+          activePlane: view?.singlePlane ?? 'axial',
+          crosshairVoxel: view?.crosshairVoxel ?? fallbackCrosshair,
+          zoom: 1,
+          pan: [0, 0],
+          windowWidth: view?.windowWidth ?? 1500,
+          windowLevel: view?.windowLevel ?? -600,
+          showOverlay: true,
+          selectedSegmentId: activeSegmentId,
+          segmentAppearance: segmentSummaries.map(seg => ({
+            segmentId: seg.segmentId,
+            visible: segmentVisibility[seg.segmentId] ?? true,
+            opacity: segmentOpacity[seg.segmentId] ?? 1,
+          })),
+        },
+      })
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已保存场景「${name}」` : `Saved scene "${name}"`,
+      })
+    } catch (error) {
+      setHistoryErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSceneBusy(false)
+    }
+  }, [
+    activeSegmentId,
+    activeSegmentationRef,
+    client,
+    openStudy,
+    readOnly,
+    refreshCollaborationState,
+    segmentOpacity,
+    segmentSummaries,
+    segmentVisibility,
+    volumeStore,
+    zh,
+  ])
+
+  const handleRestoreScene = useCallback(async (sceneItem: CoreSavedSceneItem) => {
+    if (!openStudy) return
+    setSceneBusy(true)
+    setHistoryErrorMessage(null)
+    try {
+      const inspected = await client.inspectScene(openStudy.projectId, sceneItem.scene).catch(() => null)
+      const target = inspected ?? sceneItem
+      if (target.segmentationRef) {
+        setActiveSegmentationRef(target.segmentationRef)
+      }
+      if (target.viewport.selectedSegmentId) {
+        setActiveSegmentId(target.viewport.selectedSegmentId)
+      }
+      if (target.viewport.segmentAppearance.length > 0) {
+        const nextVis: Record<string, boolean> = {}
+        const nextOp: Record<string, number> = {}
+        for (const item of target.viewport.segmentAppearance) {
+          nextVis[item.segmentId] = item.visible
+          nextOp[item.segmentId] = item.opacity
+        }
+        setSegmentVisibility(prev => ({ ...prev, ...nextVis }))
+        setSegmentOpacity(prev => ({ ...prev, ...nextOp }))
+      }
+      viewOverrideNonceRef.current += 1
+      setViewStateOverride({
+        nonce: viewOverrideNonceRef.current,
+        layout: target.viewport.layout === 'refine' ? 'single' : (target.viewport.show3DPanel ? '2x2' : '1+2'),
+        singlePlane: target.viewport.activePlane,
+        windowWidth: target.viewport.windowWidth,
+        windowLevel: target.viewport.windowLevel,
+        crosshairVoxel: target.viewport.crosshairVoxel,
+      })
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已恢复场景「${target.name}」视图状态` : `Restored scene "${target.name}"`,
+      })
+    } catch (error) {
+      setHistoryErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSceneBusy(false)
+    }
+  }, [client, openStudy, zh])
+
+  const handleRestoreRevision = useCallback(async (targetRevision: number) => {
+    if (readOnly || !openStudy || !activeSegmentationRef) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    const segId = activeSegmentationRef.id
+    void queue.enqueue(async () => {
+      setRestoreBusy(true)
+      setHistoryErrorMessage(null)
+      try {
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.restoreSegmentationRevision({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          restoreFrom: { id: segId, revision: targetRevision },
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, { prevHead: expectedHead })
+        setActionBanner({
+          kind: 'info',
+          message: zh
+            ? `已将分割历史版本 v${targetRevision} 恢复至草稿（${res.head.id}@${res.head.revision}）`
+            : `Restored revision v${targetRevision} into draft (${res.head.id}@${res.head.revision})`,
+        })
+      } catch (error) {
+        setHistoryErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setRestoreBusy(false)
+      }
+    })
+  }, [activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
 
   const queryLower = searchText.trim().toLowerCase()
   const filteredProjects = useMemo(
@@ -1564,15 +1968,32 @@ export function ResearchWorkbench({
               </div>
               <div className="flex items-center gap-1.5">
                 {!readOnly ? (
-                  <Button
-                    onClick={() => setImportDialogOpen(true)}
-                    size="xs"
-                    type="button"
-                    variant="outline"
-                  >
-                    <UploadIcon aria-hidden="true" className="size-3" />
-                    <span>{zh ? '导入掩膜/影像' : 'Import'}</span>
-                  </Button>
+                  <>
+                    <Button
+                      agentResponsibility
+                      data-testid="ms-export-volume-nifti-btn"
+                      disabled={!spatialSession.exportAllowed}
+                      onClick={() => void handleExportVolumeNifti()}
+                      size="xs"
+                      title={spatialSession.exportAllowed
+                        ? (zh ? '导出当前三维体数据为无损 NIfTI (.nii.gz)' : 'Export volume as lossless NIfTI')
+                        : (zh ? '当前部署策略限制本机导出' : 'Local export restricted')}
+                      type="button"
+                      variant="ghost"
+                    >
+                      <DownloadIcon aria-hidden="true" className="size-3" />
+                      <span>{zh ? '导出 NIfTI' : 'Export NIfTI'}</span>
+                    </Button>
+                    <Button
+                      onClick={() => setImportDialogOpen(true)}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      <UploadIcon aria-hidden="true" className="size-3" />
+                      <span>{zh ? '导入掩膜/影像' : 'Import'}</span>
+                    </Button>
+                  </>
                 ) : null}
                 <Button
                   onClick={() => setInspectorOpen(v => !v)}
@@ -1605,6 +2026,7 @@ export function ResearchWorkbench({
                   }
                 }}
                 onStrokeComplete={handleStrokeComplete}
+                onViewStateChange={(state) => { latestViewStateRef.current = state }}
                 readOnly={readOnly}
                 reviewDiff={reviewDiff}
                 segmentationRef={activeSegmentationRef}
@@ -1612,6 +2034,7 @@ export function ResearchWorkbench({
                 showSurface3d
                 store={volumeStore}
                 surfaceLayers={surfaceLayers}
+                viewStateOverride={viewStateOverride}
               />
 
               {inspectorOpen ? (
@@ -1640,10 +2063,13 @@ export function ResearchWorkbench({
                         canCreateBlank={volumeHasGrid}
                         editCount={draftEditCount}
                         errorMessage={segErrorMessage}
+                        exportAllowed={spatialSession.exportAllowed}
                         locale={locale}
                         onChangeSegmentOpacity={(segId, op) => setSegmentOpacity(prev => ({ ...prev, [segId]: op }))}
                         onCompactCheckpoint={handleCompactCheckpoint}
                         onCreateBlankSegmentation={label => void handleCreateBlankSegmentation(label)}
+                        onExportSegDicom={() => void handleExportSegDicom()}
+                        onExportSegNifti={() => void handleExportSegNifti()}
                         onOpenAiSheet={readOnly ? undefined : () => setAiDialogOpen(true)}
                         onOpenDraft={() => void handleOpenDraft()}
                         onRedo={handleRedo}
@@ -1663,10 +2089,14 @@ export function ResearchWorkbench({
                         activeSegmentationRef={activeSegmentationRef}
                         errorMessage={geomErrorMessage}
                         exportAllowed={spatialSession.exportAllowed}
+                        intensityUnit={volumeStore.descriptor?.intensityUnit}
                         locale={locale}
                         measurements={measurements}
+                        modality={volumeStore.descriptor?.modality}
                         onComputeVolume={() => void handleComputeVolume()}
                         onDeleteMeasurement={id => setMeasurements(prev => prev.filter(m => m.id !== id))}
+                        onExportObj={handleExportObj}
+                        onExportStl={handleExportStl}
                         onExportVtp={entry => void handleExportVtp(entry)}
                         onJumpToMeasurement={handleJumpToMeasurement}
                         onReconstructAll={handleReconstructAll}
@@ -1700,7 +2130,9 @@ export function ResearchWorkbench({
                         onConfirmSoloPolicyAndApprove={r => void handleConfirmSoloPolicyAndApprove(r)}
                         onCreateComment={msg => void handleCreateComment(msg)}
                         onJumpToComment={handleJumpToComment}
+                        onLoadCommentReplies={id => void handleLoadCommentReplies(id)}
                         onRejectReview={(r, reason) => void handleRejectReview(r, reason)}
+                        onReplyComment={(id, msg) => void handleReplyComment(id, msg)}
                         onResolveComment={(id, status) => void handleResolveComment(id, status)}
                         onSubmitReview={note => void handleSubmitReview(note)}
                         onToggleReviewDiff={r => void handleToggleReviewDiff(r)}
@@ -1713,6 +2145,12 @@ export function ResearchWorkbench({
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="history">
                       <ResearchHistoryPanel
                         activeReplay={activeReplay}
+                        activeSegmentationLatestRevision={
+                          activeSegmentations.find(a => a.id === activeSegmentationRef?.id)?.latestRevision
+                            ?? activeSegmentationRef?.revision
+                            ?? 0
+                        }
+                        activeSegmentationRef={activeSegmentationRef}
                         artifacts={activeArtifacts}
                         errorMessage={historyErrorMessage}
                         loading={runsLoading}
@@ -1720,8 +2158,15 @@ export function ResearchWorkbench({
                         onCloseReplay={() => setActiveReplay(null)}
                         onRefresh={() => openStudy && void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)}
                         onReplayRun={runId => void handleReplayRun(runId)}
+                        onRestoreRevision={rev => void handleRestoreRevision(rev)}
+                        onRestoreScene={scene => void handleRestoreScene(scene)}
+                        onSaveScene={name => void handleSaveScene(name)}
+                        readOnly={readOnly}
                         replayingRunId={replayingRunId}
+                        restoreBusy={restoreBusy}
                         runs={runs}
+                        sceneBusy={sceneBusy}
+                        scenes={scenes}
                       />
                     </TabsContent>
                   </Tabs>

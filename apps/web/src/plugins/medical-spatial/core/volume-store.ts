@@ -3,7 +3,16 @@ import {
   type CoreVolumeDescriptor,
   type MedicalSpatialCoreClient,
 } from './core-client.ts'
-import { voxelToWorldLPS, type ArtifactRef, type MprPlane, type RegularGrid, type VoxelDtype } from './mpr-geometry.ts'
+import {
+  describePlaneGeometry,
+  isHuStudy,
+  voxelToWorldLPS,
+  type ArtifactRef,
+  type MprPlane,
+  type PlaneGeometryDescriptor,
+  type RegularGrid,
+  type VoxelDtype,
+} from './mpr-geometry.ts'
 
 export interface SegmentIntensityStats {
   readonly voxelCount: number
@@ -32,6 +41,7 @@ export interface NativeVolumeStoreSnapshot {
   readonly volumeReady: boolean
   readonly maskVersion: number
   readonly descriptor: CoreVolumeDescriptor | null
+  readonly autoWindowLevel: { readonly width: number; readonly level: number } | null
   readonly error: Error | null
 }
 
@@ -111,7 +121,9 @@ export class NativeVolumeStore {
   #ny = 0
   #nz = 0
   #slicePixels = 0
-  #flipZ = false
+  #unloadedFillValue = -1000
+  #planeDescs: Readonly<Record<MprPlane, PlaneGeometryDescriptor>> | null = null
+  #autoWindowLevel: { readonly width: number; readonly level: number } | null = null
   #hydratedCount = 0
   #firstSliceReady = false
   #volumeReady = false
@@ -170,6 +182,7 @@ export class NativeVolumeStore {
         volumeReady: this.#volumeReady,
         maskVersion: this.#maskVersion,
         descriptor: this.#descriptor,
+        autoWindowLevel: this.#autoWindowLevel,
         error: this.#error,
       }
     }
@@ -219,7 +232,13 @@ export class NativeVolumeStore {
       this.#ny = ny
       this.#nz = nz
       this.#slicePixels = nx * ny
-      this.#flipZ = desc.grid.voxelToWorld[10] >= 0
+      this.#unloadedFillValue = isHuStudy(desc.intensityUnit, desc.modality) ? -1000 : 0
+      this.#planeDescs = {
+        axial: describePlaneGeometry(desc.grid, 'axial'),
+        coronal: describePlaneGeometry(desc.grid, 'coronal'),
+        sagittal: describePlaneGeometry(desc.grid, 'sagittal'),
+      }
+      this.#autoWindowLevel = null
       this.#sliceLoaded = new Uint8Array(nz)
       this.#sliceSlopes = new Float32Array(nz).fill(desc.defaultSlope)
       this.#sliceIntercepts = new Float32Array(nz).fill(desc.defaultIntercept)
@@ -232,6 +251,7 @@ export class NativeVolumeStore {
       // Step 1: Immediate single middle axial slice for instant first frame
       await this.#loadSliceRange(desc, firstZ, firstZ + 1, sliceBytes, signal)
       if (this.#disposed || signal.aborted) return
+      this.#recomputeAutoWindowLevelIfNeeded()
       this.#firstSliceReady = true
       this.#error = null
       this.#emit()
@@ -255,6 +275,7 @@ export class NativeVolumeStore {
       }
 
       if (this.#hydratedCount >= nz) {
+        this.#recomputeAutoWindowLevelIfNeeded()
         this.#volumeReady = true
         this.#emit()
       }
@@ -294,6 +315,50 @@ export class NativeVolumeStore {
     }
   }
 
+  #recomputeAutoWindowLevelIfNeeded(): void {
+    const desc = this.#descriptor
+    const data = this.#volumeData
+    if (!desc || !data || this.#hydratedCount === 0) return
+    if (isHuStudy(desc.intensityUnit, desc.modality)) return
+    if (
+      typeof desc.recommendedWindowWidth === 'number'
+      && desc.recommendedWindowWidth > 0
+      && typeof desc.recommendedWindowLevel === 'number'
+    ) {
+      return
+    }
+    const maxSamples = 4_096
+    const totalLoadedVoxels = this.#hydratedCount * this.#slicePixels
+    const stride = Math.max(1, Math.floor(totalLoadedVoxels / maxSamples))
+    const samples: number[] = []
+    let seen = 0
+    for (let z = 0; z < this.#nz; z += 1) {
+      if (this.#sliceLoaded[z] === 0) continue
+      const slope = this.#sliceSlopes[z] ?? 1
+      const intercept = this.#sliceIntercepts[z] ?? 0
+      const base = z * this.#slicePixels
+      for (let i = 0; i < this.#slicePixels; i += 1) {
+        if (seen % stride === 0) {
+          const v = data[base + i]! * slope + intercept
+          if (Number.isFinite(v)) samples.push(v)
+        }
+        seen += 1
+      }
+    }
+    if (samples.length < 2) return
+    samples.sort((a, b) => a - b)
+    const p2 = samples[Math.floor((samples.length - 1) * 0.02)]!
+    const p98 = samples[Math.floor((samples.length - 1) * 0.98)]!
+    const span = p98 - p2
+    const minVal = samples[0]!
+    const maxVal = samples[samples.length - 1]!
+    const effectiveLow = span > 1e-4 ? p2 : minVal
+    const effectiveHigh = span > 1e-4 ? p98 : maxVal
+    const width = Math.max(1, effectiveHigh - effectiveLow)
+    const level = (effectiveLow + effectiveHigh) / 2
+    this.#autoWindowLevel = { width, level }
+  }
+
   sampleHuAtVoxel(x: number, y: number, z: number): number | null {
     if (this.#volumeData === null || x < 0 || x >= this.#nx || y < 0 || y >= this.#ny || z < 0 || z >= this.#nz) {
       return null
@@ -305,10 +370,13 @@ export class NativeVolumeStore {
 
   extractPlaneHu(plane: MprPlane, sliceIndex: number): Float32Array | null {
     const data = this.#volumeData
-    if (data === null) return null
+    const planeDesc = this.#planeDescs?.[plane]
+    if (data === null || !planeDesc) return null
+    if (sliceIndex < 0 || sliceIndex >= planeDesc.sliceCount) return null
 
-    if (plane === 'axial') {
-      if (sliceIndex < 0 || sliceIndex >= this.#nz || this.#sliceLoaded[sliceIndex] === 0) return null
+    // Fast path for standard unflipped k-slice axial views (zero index arithmetic overhead)
+    if (planeDesc.sliceAxis === 2 && planeDesc.uAxis === 0 && planeDesc.vAxis === 1 && !planeDesc.flipU && !planeDesc.flipV) {
+      if (this.#sliceLoaded[sliceIndex] === 0) return null
       const out = new Float32Array(this.#slicePixels)
       const base = sliceIndex * this.#slicePixels
       const slope = this.#sliceSlopes[sliceIndex]!
@@ -319,43 +387,67 @@ export class NativeVolumeStore {
       return out
     }
 
+    if (planeDesc.sliceAxis === 2 && this.#sliceLoaded[sliceIndex] === 0) return null
     if (this.#hydratedCount === 0) return null
 
-    if (plane === 'coronal') {
-      if (sliceIndex < 0 || sliceIndex >= this.#ny) return null
-      const out = new Float32Array(this.#nx * this.#nz)
-      const yOffset = sliceIndex * this.#nx
-      for (let v = 0; v < this.#nz; v += 1) {
-        const z = this.#flipZ ? this.#nz - 1 - v : v
-        const dstRow = v * this.#nx
-        if (this.#sliceLoaded[z] === 0) {
-          out.fill(-1000, dstRow, dstRow + this.#nx)
-          continue
-        }
-        const srcRow = z * this.#slicePixels + yOffset
-        const slope = this.#sliceSlopes[z]!
-        const intercept = this.#sliceIntercepts[z]!
-        for (let x = 0; x < this.#nx; x += 1) {
-          out[dstRow + x] = data[srcRow + x]! * slope + intercept
+    const imgW = planeDesc.width
+    const imgH = planeDesc.height
+    const out = new Float32Array(imgW * imgH)
+    const dims = [this.#nx, this.#ny, this.#nz] as const
+    const strides = [1, this.#nx, this.#slicePixels] as const
+    const sliceOffset = sliceIndex * strides[planeDesc.sliceAxis]
+    const uDim = dims[planeDesc.uAxis]
+    const vDim = dims[planeDesc.vAxis]
+    const uStride = strides[planeDesc.uAxis]
+    const vStride = strides[planeDesc.vAxis]
+    const fill = this.#unloadedFillValue
+
+    if (planeDesc.sliceAxis === 2) {
+      const slope = this.#sliceSlopes[sliceIndex]!
+      const intercept = this.#sliceIntercepts[sliceIndex]!
+      for (let v = 0; v < imgH; v += 1) {
+        const vc = planeDesc.flipV ? vDim - 1 - v : v
+        const rowBase = sliceOffset + vc * vStride
+        const dstRow = v * imgW
+        for (let u = 0; u < imgW; u += 1) {
+          const uc = planeDesc.flipU ? uDim - 1 - u : u
+          out[dstRow + u] = data[rowBase + uc * uStride]! * slope + intercept
         }
       }
       return out
     }
 
-    if (sliceIndex < 0 || sliceIndex >= this.#nx) return null
-    const out = new Float32Array(this.#ny * this.#nz)
-    for (let v = 0; v < this.#nz; v += 1) {
-      const z = this.#flipZ ? this.#nz - 1 - v : v
-      const dstRow = v * this.#ny
-      if (this.#sliceLoaded[z] === 0) {
-        out.fill(-1000, dstRow, dstRow + this.#ny)
-        continue
+    if (planeDesc.vAxis === 2) {
+      for (let v = 0; v < imgH; v += 1) {
+        const z = planeDesc.flipV ? vDim - 1 - v : v
+        const dstRow = v * imgW
+        if (this.#sliceLoaded[z] === 0) {
+          out.fill(fill, dstRow, dstRow + imgW)
+          continue
+        }
+        const rowBase = sliceOffset + z * vStride
+        const slope = this.#sliceSlopes[z]!
+        const intercept = this.#sliceIntercepts[z]!
+        for (let u = 0; u < imgW; u += 1) {
+          const uc = planeDesc.flipU ? uDim - 1 - u : u
+          out[dstRow + u] = data[rowBase + uc * uStride]! * slope + intercept
+        }
       }
-      const sliceBase = z * this.#slicePixels + sliceIndex
-      const slope = this.#sliceSlopes[z]!
-      const intercept = this.#sliceIntercepts[z]!
-      for (let y = 0; y < this.#ny; y += 1) {
-        out[dstRow + y] = data[sliceBase + y * this.#nx]! * slope + intercept
+      return out
+    }
+
+    // uAxis === 2 (e.g. sagittal/coronal acquired volume sliced along non-k axis)
+    for (let v = 0; v < imgH; v += 1) {
+      const vc = planeDesc.flipV ? vDim - 1 - v : v
+      const rowBase = sliceOffset + vc * vStride
+      const dstRow = v * imgW
+      for (let u = 0; u < imgW; u += 1) {
+        const z = planeDesc.flipU ? uDim - 1 - u : u
+        if (this.#sliceLoaded[z] === 0) {
+          out[dstRow + u] = fill
+          continue
+        }
+        out[dstRow + u] = data[rowBase + z * uStride]! * this.#sliceSlopes[z]! + this.#sliceIntercepts[z]!
       }
     }
     return out
@@ -499,7 +591,9 @@ export class NativeVolumeStore {
     const prevKey = prevSegRef ? this.#maskCacheKey(prevSegRef, segmentId) : null
     const nextKey = this.#maskCacheKey(nextSegRef, segmentId)
     const prevMask = prevKey ? this.#masks3D.get(prevKey) : undefined
-    const canIncrementalAxial = plane === 'axial'
+    const planeDesc = plane ? this.#planeDescs?.[plane] : undefined
+    const isKAxisSlice = planeDesc ? planeDesc.sliceAxis === 2 : plane === 'axial'
+    const canIncrementalAxial = isKAxisSlice
       && typeof sliceIndex === 'number'
       && Number.isInteger(sliceIndex)
       && sliceIndex >= 0
@@ -599,37 +693,33 @@ export class NativeVolumeStore {
 
   extractPlaneMask(segRef: ArtifactRef, segmentId: string, plane: MprPlane, sliceIndex: number): Uint8Array | null {
     const mask3D = this.#touchMaskLru(this.#maskCacheKey(segRef, segmentId))
-    if (!mask3D || this.#nz === 0) return null
+    const planeDesc = this.#planeDescs?.[plane]
+    if (!mask3D || !planeDesc || this.#nz === 0) return null
+    if (sliceIndex < 0 || sliceIndex >= planeDesc.sliceCount) return null
 
-    if (plane === 'axial') {
-      if (sliceIndex < 0 || sliceIndex >= this.#nz) return null
+    if (planeDesc.sliceAxis === 2 && planeDesc.uAxis === 0 && planeDesc.vAxis === 1 && !planeDesc.flipU && !planeDesc.flipV) {
       const start = sliceIndex * this.#slicePixels
       return mask3D.subarray(start, start + this.#slicePixels)
     }
 
-    if (plane === 'coronal') {
-      if (sliceIndex < 0 || sliceIndex >= this.#ny) return null
-      const out = new Uint8Array(this.#nx * this.#nz)
-      const yOffset = sliceIndex * this.#nx
-      for (let v = 0; v < this.#nz; v += 1) {
-        const z = this.#flipZ ? this.#nz - 1 - v : v
-        const srcRow = z * this.#slicePixels + yOffset
-        const dstRow = v * this.#nx
-        for (let x = 0; x < this.#nx; x += 1) {
-          out[dstRow + x] = mask3D[srcRow + x]!
-        }
-      }
-      return out
-    }
+    const imgW = planeDesc.width
+    const imgH = planeDesc.height
+    const out = new Uint8Array(imgW * imgH)
+    const dims = [this.#nx, this.#ny, this.#nz] as const
+    const strides = [1, this.#nx, this.#slicePixels] as const
+    const sliceOffset = sliceIndex * strides[planeDesc.sliceAxis]
+    const uDim = dims[planeDesc.uAxis]
+    const vDim = dims[planeDesc.vAxis]
+    const uStride = strides[planeDesc.uAxis]
+    const vStride = strides[planeDesc.vAxis]
 
-    if (sliceIndex < 0 || sliceIndex >= this.#nx) return null
-    const out = new Uint8Array(this.#ny * this.#nz)
-    for (let v = 0; v < this.#nz; v += 1) {
-      const z = this.#flipZ ? this.#nz - 1 - v : v
-      const sliceBase = z * this.#slicePixels + sliceIndex
-      const dstRow = v * this.#ny
-      for (let y = 0; y < this.#ny; y += 1) {
-        out[dstRow + y] = mask3D[sliceBase + y * this.#nx]!
+    for (let v = 0; v < imgH; v += 1) {
+      const vc = planeDesc.flipV ? vDim - 1 - v : v
+      const rowBase = sliceOffset + vc * vStride
+      const dstRow = v * imgW
+      for (let u = 0; u < imgW; u += 1) {
+        const uc = planeDesc.flipU ? uDim - 1 - u : u
+        out[dstRow + u] = mask3D[rowBase + uc * uStride]!
       }
     }
     return out

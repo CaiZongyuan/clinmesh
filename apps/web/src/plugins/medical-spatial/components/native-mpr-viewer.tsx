@@ -42,6 +42,23 @@ import {
 } from './mpr-viewport.tsx'
 import { Surface3DViewport } from './surface-3d-viewport.tsx'
 
+export interface NativeMprViewState {
+  readonly layout: HangingLayoutId
+  readonly singlePlane: MprPlane
+  readonly windowWidth: number
+  readonly windowLevel: number
+  readonly crosshairVoxel: readonly [number, number, number]
+}
+
+export interface NativeMprViewStateOverride {
+  readonly nonce: number
+  readonly layout?: HangingLayoutId | undefined
+  readonly singlePlane?: MprPlane | undefined
+  readonly windowWidth?: number | undefined
+  readonly windowLevel?: number | undefined
+  readonly crosshairVoxel?: readonly [number, number, number] | undefined
+}
+
 export interface NativeMprViewerProps {
   readonly locale: 'zh-CN' | 'en-US'
   readonly store: NativeVolumeStore
@@ -55,7 +72,9 @@ export interface NativeMprViewerProps {
   readonly commentPins?: readonly MprSpatialCommentPin[] | undefined
   readonly reviewDiff?: MprReviewDiffOverlay | null | undefined
   readonly crosshairOverride?: readonly [number, number, number] | null | undefined
+  readonly viewStateOverride?: NativeMprViewStateOverride | null | undefined
   readonly onCrosshairChange?: ((voxel: [number, number, number]) => void) | undefined
+  readonly onViewStateChange?: ((state: NativeMprViewState) => void) | undefined
   readonly onDistanceMeasured?: ((record: Omit<DistanceMeasurementRecord, 'id' | 'label'>) => void) | undefined
   readonly onStrokeComplete?: ((event: MprStrokeEvent) => void) | undefined
   readonly onPolygonComplete?: ((event: MprPolygonEvent) => void) | undefined
@@ -84,7 +103,9 @@ export function NativeMprViewer({
   commentPins = EMPTY_COMMENT_PINS,
   reviewDiff = null,
   crosshairOverride = null,
+  viewStateOverride = null,
   onCrosshairChange,
+  onViewStateChange,
   onDistanceMeasured,
   onStrokeComplete,
   onPolygonComplete,
@@ -104,18 +125,20 @@ export function NativeMprViewer({
   )
 
   const grid = snapshot.descriptor?.grid ?? null
+  const effectiveRecommendedWidth = snapshot.descriptor?.recommendedWindowWidth ?? snapshot.autoWindowLevel?.width
+  const effectiveRecommendedLevel = snapshot.descriptor?.recommendedWindowLevel ?? snapshot.autoWindowLevel?.level
   const presets = useMemo(
     () => getWindowPresetsForStudy({
       modality: snapshot.descriptor?.modality,
       intensityUnit: snapshot.descriptor?.intensityUnit,
-      recommendedWidth: snapshot.descriptor?.recommendedWindowWidth,
-      recommendedLevel: snapshot.descriptor?.recommendedWindowLevel,
+      recommendedWidth: effectiveRecommendedWidth,
+      recommendedLevel: effectiveRecommendedLevel,
     }),
     [
+      effectiveRecommendedLevel,
+      effectiveRecommendedWidth,
       snapshot.descriptor?.intensityUnit,
       snapshot.descriptor?.modality,
-      snapshot.descriptor?.recommendedWindowLevel,
-      snapshot.descriptor?.recommendedWindowWidth,
     ],
   )
 
@@ -171,6 +194,45 @@ export function NativeMprViewer({
     if (!crosshairOverride) return
     setCrosshair([crosshairOverride[0], crosshairOverride[1], crosshairOverride[2]])
   }, [crosshairOverride])
+
+  // Apply explicit saved-scene presentation restore override
+  useEffect(() => {
+    if (!viewStateOverride) return
+    if (viewStateOverride.layout) {
+      const targetLayout = readOnly && !showSurface3d && viewStateOverride.layout === '3d'
+        ? '1+2'
+        : viewStateOverride.layout
+      setLayout(targetLayout)
+    }
+    if (viewStateOverride.singlePlane) {
+      setSinglePlane(viewStateOverride.singlePlane)
+    }
+    if (typeof viewStateOverride.windowWidth === 'number' && viewStateOverride.windowWidth > 0) {
+      setWindowWidth(viewStateOverride.windowWidth)
+    }
+    if (typeof viewStateOverride.windowLevel === 'number' && Number.isFinite(viewStateOverride.windowLevel)) {
+      setWindowLevel(viewStateOverride.windowLevel)
+    }
+    if (viewStateOverride.crosshairVoxel) {
+      const next: [number, number, number] = [
+        viewStateOverride.crosshairVoxel[0],
+        viewStateOverride.crosshairVoxel[1],
+        viewStateOverride.crosshairVoxel[2],
+      ]
+      setCrosshair(next)
+      onCrosshairChange?.(next)
+    }
+  }, [onCrosshairChange, readOnly, showSurface3d, viewStateOverride])
+
+  useEffect(() => {
+    onViewStateChange?.({
+      layout,
+      singlePlane,
+      windowWidth,
+      windowLevel,
+      crosshairVoxel: crosshair,
+    })
+  }, [crosshair, layout, onViewStateChange, singlePlane, windowLevel, windowWidth])
 
   // Reset edit tool back to crosshair if switching to read-only
   useEffect(() => {

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import type { CoreReconstructSurfaceResult, CoreSegmentSummary, CoreSpatialVolumeResult } from '../core/core-client.ts'
-import type { ArtifactRef, DistanceMeasurementRecord } from '../core/mpr-geometry.ts'
+import { isHuStudy, type ArtifactRef, type DistanceMeasurementRecord } from '../core/mpr-geometry.ts'
 import type { SegmentIntensityStats } from '../core/volume-store.ts'
 
 export interface SurfaceQueueEntry {
@@ -33,6 +33,8 @@ export interface GeometryPanelProps {
   readonly readOnly: boolean
   readonly exportAllowed: boolean
   readonly activeSegmentationRef: ArtifactRef | null
+  readonly modality?: string | null | undefined
+  readonly intensityUnit?: string | null | undefined
   readonly segments: readonly CoreSegmentSummary[]
   readonly segmentStats?: Readonly<Record<string, SegmentIntensityStats>> | undefined
   readonly surfaceQueue: Readonly<Record<string, SurfaceQueueEntry>>
@@ -45,6 +47,8 @@ export interface GeometryPanelProps {
   readonly onToggleSurfaceVisible: (segmentId: string) => void
   readonly onComputeVolume: () => void
   readonly onExportVtp: (entry: SurfaceQueueEntry) => void
+  readonly onExportStl?: ((entry: SurfaceQueueEntry) => void) | undefined
+  readonly onExportObj?: ((entry: SurfaceQueueEntry) => void) | undefined
   readonly onJumpToMeasurement: (record: DistanceMeasurementRecord) => void
   readonly onDeleteMeasurement: (id: string) => void
 }
@@ -62,6 +66,8 @@ export function GeometryPanel({
   readOnly,
   exportAllowed,
   activeSegmentationRef,
+  modality,
+  intensityUnit,
   segments,
   segmentStats,
   surfaceQueue,
@@ -74,11 +80,14 @@ export function GeometryPanel({
   onToggleSurfaceVisible,
   onComputeVolume,
   onExportVtp,
+  onExportStl,
+  onExportObj,
   onJumpToMeasurement,
   onDeleteMeasurement,
 }: GeometryPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [smoothing, setSmoothing] = useState('10')
+  const unitSuffix = isHuStudy(intensityUnit, modality) ? ' HU' : ''
 
   const smoothingIterations = Number(smoothing) || 0
   const hasAnyRunning = Object.values(surfaceQueue).some(item => item.status === 'running')
@@ -180,10 +189,11 @@ export function GeometryPanel({
                         )}
                       </Button>
                     ) : null}
-                    {status === 'ready' && res?.vtpAssetId ? (
+                    {status === 'ready' && (res?.vtpAssetId || res?.mesh) ? (
                       <Button
                         agentResponsibility
                         aria-label={zh ? '导出 VTP 网格' : 'Export VTP mesh'}
+                        data-testid={`ms-export-mesh-vtp-${seg.segmentId}`}
                         disabled={!exportAllowed}
                         onClick={() => entry && onExportVtp(entry)}
                         size="icon-xs"
@@ -251,8 +261,40 @@ export function GeometryPanel({
                       <div className="col-span-2 truncate">
                         <dt className="inline font-sans">{zh ? '灰度均值±SD：' : 'Mean ± SD: '}</dt>
                         <dd className="inline text-foreground">
-                          {stats.meanHu.toFixed(1)} ± {stats.stdHu.toFixed(1)} HU
+                          {stats.meanHu.toFixed(1)} ± {stats.stdHu.toFixed(1)}{unitSuffix}
                         </dd>
+                      </div>
+                    ) : null}
+                    {!readOnly && (onExportStl || onExportObj) ? (
+                      <div className="col-span-2 mt-1 flex flex-wrap items-center gap-1 border-t pt-1 font-sans">
+                        {onExportStl ? (
+                          <Button
+                            agentResponsibility
+                            data-testid={`ms-export-mesh-stl-${seg.segmentId}`}
+                            disabled={!exportAllowed}
+                            onClick={() => entry && onExportStl(entry)}
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                          >
+                            <DownloadIcon aria-hidden="true" className="size-3" />
+                            <span>STL</span>
+                          </Button>
+                        ) : null}
+                        {onExportObj ? (
+                          <Button
+                            agentResponsibility
+                            data-testid={`ms-export-mesh-obj-${seg.segmentId}`}
+                            disabled={!exportAllowed}
+                            onClick={() => entry && onExportObj(entry)}
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                          >
+                            <DownloadIcon aria-hidden="true" className="size-3" />
+                            <span>OBJ</span>
+                          </Button>
+                        ) : null}
                       </div>
                     ) : null}
                   </dl>
@@ -266,8 +308,8 @@ export function GeometryPanel({
                     {stats ? (
                       <p className="font-mono text-[10px] tabular-nums">
                         {zh
-                          ? `均值 ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${bboxDiagMm !== null ? ` · 外包对角线 ${bboxDiagMm.toFixed(1)} mm` : ''}`
-                          : `Mean ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${bboxDiagMm !== null ? ` · BBox Diag ${bboxDiagMm.toFixed(1)} mm` : ''}`}
+                          ? `均值 ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)}${unitSuffix}${bboxDiagMm !== null ? ` · 外包对角线 ${bboxDiagMm.toFixed(1)} mm` : ''}`
+                          : `Mean ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)}${unitSuffix}${bboxDiagMm !== null ? ` · BBox Diag ${bboxDiagMm.toFixed(1)} mm` : ''}`}
                       </p>
                     ) : null}
                   </div>

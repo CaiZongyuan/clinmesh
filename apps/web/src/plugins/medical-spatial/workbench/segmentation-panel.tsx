@@ -6,6 +6,7 @@ import { Slider } from '@clinmesh/ui/components/slider'
 import {
   AlertTriangleIcon,
   CheckIcon,
+  DownloadIcon,
   EyeIcon,
   EyeOffIcon,
   LoaderCircleIcon,
@@ -46,6 +47,9 @@ export interface SegmentationPanelProps {
   readonly onCompactCheckpoint: () => void
   readonly onRequestSubmitReview?: (() => void) | undefined
   readonly onOpenAiSheet?: (() => void) | undefined
+  readonly exportAllowed?: boolean | undefined
+  readonly onExportSegNifti?: (() => void) | undefined
+  readonly onExportSegDicom?: (() => void) | undefined
 }
 
 export function SegmentationPanel({
@@ -72,6 +76,9 @@ export function SegmentationPanel({
   onCompactCheckpoint,
   onRequestSubmitReview,
   onOpenAiSheet,
+  exportAllowed = false,
+  onExportSegNifti,
+  onExportSegDicom,
 }: SegmentationPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [newLabel, setNewLabel] = useState('Target_Lesion')
@@ -198,6 +205,41 @@ export function SegmentationPanel({
               >
                 <SparklesIcon aria-hidden="true" className="size-3 text-info" />
                 <span>{zh ? 'AI 自动分割' : 'AI Auto-Seg'}</span>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!readOnly && activeSegmentationRef && (onExportSegNifti || onExportSegDicom) ? (
+          <div className="flex flex-wrap items-center gap-1.5 border-t pt-2">
+            {onExportSegNifti ? (
+              <Button
+                agentResponsibility
+                data-testid="ms-export-seg-nifti-btn"
+                disabled={!exportAllowed || busyAction !== null || segments.length === 0}
+                onClick={onExportSegNifti}
+                size="xs"
+                title={exportAllowed ? (zh ? '导出 NIfTI (.nii.gz) 掩膜' : 'Export NIfTI mask') : (zh ? '本机导出策略受限' : 'Export restricted')}
+                type="button"
+                variant="ghost"
+              >
+                <DownloadIcon aria-hidden="true" className="size-3" />
+                <span>{zh ? '导出 NIfTI' : 'NIfTI'}</span>
+              </Button>
+            ) : null}
+            {onExportSegDicom ? (
+              <Button
+                agentResponsibility
+                data-testid="ms-export-seg-dicom-btn"
+                disabled={!exportAllowed || busyAction !== null || segments.length === 0}
+                onClick={onExportSegDicom}
+                size="xs"
+                title={exportAllowed ? (zh ? '导出标准 DICOM BINARY SEG (.seg.dcm)' : 'Export DICOM SEG') : (zh ? '本机导出策略受限' : 'Export restricted')}
+                type="button"
+                variant="ghost"
+              >
+                <DownloadIcon aria-hidden="true" className="size-3" />
+                <span>{zh ? '导出 DICOM SEG' : 'DICOM SEG'}</span>
               </Button>
             ) : null}
           </div>

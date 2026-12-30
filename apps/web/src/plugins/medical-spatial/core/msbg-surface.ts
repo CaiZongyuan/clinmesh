@@ -128,6 +128,85 @@ export function parseMsbgBinarySurface(input: ArrayBuffer | Uint8Array): ParsedM
   }
 }
 
+/**
+ * Serializes a parsed MSBG v1 surface mesh (LPS mm coordinates) into standard
+ * little-endian binary STL without external 3D library dependencies.
+ */
+export function serializeMsbgToBinaryStl(surface: ParsedMsbgSurface, headerLabel = 'ClinMesh Medical Spatial LPS mm'): Uint8Array {
+  const triCount = surface.triangleCount
+  const buf = new ArrayBuffer(84 + triCount * 50)
+  const out = new Uint8Array(buf)
+  const view = new DataView(buf)
+  const headerBytes = new TextEncoder().encode(headerLabel.slice(0, 80))
+  out.set(headerBytes, 0)
+  view.setUint32(80, triCount, true)
+
+  const verts = surface.vertices
+  const idx = surface.indices
+  let offset = 84
+  for (let t = 0; t < triCount; t += 1) {
+    const i0 = idx[t * 3]! * 3
+    const i1 = idx[t * 3 + 1]! * 3
+    const i2 = idx[t * 3 + 2]! * 3
+    const x0 = verts[i0]!; const y0 = verts[i0 + 1]!; const z0 = verts[i0 + 2]!
+    const x1 = verts[i1]!; const y1 = verts[i1 + 1]!; const z1 = verts[i1 + 2]!
+    const x2 = verts[i2]!; const y2 = verts[i2 + 1]!; const z2 = verts[i2 + 2]!
+    const ax = x1 - x0; const ay = y1 - y0; const az = z1 - z0
+    const bx = x2 - x0; const by = y2 - y0; const bz = z2 - z0
+    let nx = ay * bz - az * by
+    let ny = az * bx - ax * bz
+    let nz = ax * by - ay * bx
+    const len = Math.hypot(nx, ny, nz)
+    if (len > 1e-12) {
+      nx /= len; ny /= len; nz /= len
+    }
+    view.setFloat32(offset, nx, true); offset += 4
+    view.setFloat32(offset, ny, true); offset += 4
+    view.setFloat32(offset, nz, true); offset += 4
+    view.setFloat32(offset, x0, true); offset += 4
+    view.setFloat32(offset, y0, true); offset += 4
+    view.setFloat32(offset, z0, true); offset += 4
+    view.setFloat32(offset, x1, true); offset += 4
+    view.setFloat32(offset, y1, true); offset += 4
+    view.setFloat32(offset, z1, true); offset += 4
+    view.setFloat32(offset, x2, true); offset += 4
+    view.setFloat32(offset, y2, true); offset += 4
+    view.setFloat32(offset, z2, true); offset += 4
+    view.setUint16(offset, 0, true); offset += 2
+  }
+  return out
+}
+
+/**
+ * Serializes a parsed MSBG v1 surface mesh (LPS mm coordinates) into standard
+ * Wavefront ASCII OBJ with vertex positions and normals.
+ */
+export function serializeMsbgToObj(surface: ParsedMsbgSurface, objectName = 'surface'): string {
+  const safeName = objectName.replace(/[^\w.-]+/g, '_') || 'surface'
+  const lines: string[] = [
+    '# ClinMesh Medical Spatial surface mesh (patient LPS mm)',
+    `o ${safeName}`,
+  ]
+  const verts = surface.vertices
+  const norms = surface.normals
+  for (let i = 0; i < surface.vertexCount; i += 1) {
+    const b = i * 3
+    lines.push(`v ${verts[b]!.toFixed(5)} ${verts[b + 1]!.toFixed(5)} ${verts[b + 2]!.toFixed(5)}`)
+  }
+  for (let i = 0; i < surface.vertexCount; i += 1) {
+    const b = i * 3
+    lines.push(`vn ${norms[b]!.toFixed(5)} ${norms[b + 1]!.toFixed(5)} ${norms[b + 2]!.toFixed(5)}`)
+  }
+  const idx = surface.indices
+  for (let t = 0; t < surface.triangleCount; t += 1) {
+    const a = idx[t * 3]! + 1
+    const b = idx[t * 3 + 1]! + 1
+    const c = idx[t * 3 + 2]! + 1
+    lines.push(`f ${a}//${a} ${b}//${b} ${c}//${c}`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
 function computeVertexNormals(vertices: Float32Array, indices: Uint32Array, normals: Float32Array): void {
   normals.fill(0)
   for (let i = 0; i < indices.length; i += 3) {

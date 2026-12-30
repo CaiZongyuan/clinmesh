@@ -332,6 +332,13 @@ export interface CoreAiPrepareWeightsResult {
   }>
 }
 
+export interface CoreSpatialCommentReply {
+  readonly replyId: string
+  readonly message: string
+  readonly authorId: string
+  readonly createdAt: string
+}
+
 export interface CoreSpatialCommentItem {
   readonly commentId: string
   readonly message: string
@@ -340,6 +347,122 @@ export interface CoreSpatialCommentItem {
   readonly createdAt: string
   readonly pointLPS: readonly [number, number, number]
   readonly segmentId?: string | undefined
+  readonly replies?: readonly CoreSpatialCommentReply[] | undefined
+}
+
+export interface CoreHistoryDiffSegment {
+  readonly segmentId: string
+  readonly label: string
+  readonly unchanged: boolean
+  readonly addedVoxels: number
+  readonly removedVoxels: number
+}
+
+export interface CoreSavedSceneViewport {
+  readonly layout: 'mpr' | 'refine'
+  readonly show3DPanel: boolean
+  readonly activePlane: 'axial' | 'coronal' | 'sagittal'
+  readonly crosshairVoxel: readonly [number, number, number]
+  readonly zoom: number
+  readonly pan: readonly [number, number]
+  readonly windowWidth: number
+  readonly windowLevel: number
+  readonly showOverlay: boolean
+  readonly selectedSegmentId: string | null
+  readonly segmentAppearance: ReadonlyArray<{
+    readonly segmentId: string
+    readonly visible: boolean
+    readonly opacity: number
+  }>
+}
+
+export interface CoreSavedSceneItem {
+  readonly scene: ArtifactRef
+  readonly name: string
+  readonly description: string | null
+  readonly volumeRef: ArtifactRef
+  readonly segmentationRef: ArtifactRef | null
+  readonly viewport: CoreSavedSceneViewport
+  readonly savedAt: string
+}
+
+export interface CoreWorkspaceEvent {
+  readonly id: number | null
+  readonly eventType: string
+  readonly workspaceId: string | null
+  readonly projectId: string | null
+  readonly jobId: string | null
+  readonly operationId: string | null
+  readonly payload: Record<string, unknown>
+}
+
+export class SseStreamParser {
+  #buffer = ''
+  #eventName = ''
+  #eventId = ''
+  #dataLines: string[] = []
+
+  feed(chunk: string): CoreWorkspaceEvent[] {
+    this.#buffer += chunk.replace(/\r\n/g, '\n')
+    const events: CoreWorkspaceEvent[] = []
+    let newlineIdx = this.#buffer.indexOf('\n')
+    while (newlineIdx !== -1) {
+      const line = this.#buffer.slice(0, newlineIdx)
+      this.#buffer = this.#buffer.slice(newlineIdx + 1)
+      if (line.length === 0) {
+        const flushed = this.#flushFrame()
+        if (flushed) events.push(flushed)
+      } else if (!line.startsWith(':')) {
+        const colonIdx = line.indexOf(':')
+        const field = colonIdx === -1 ? line : line.slice(0, colonIdx)
+        const rawVal = colonIdx === -1 ? '' : line.slice(colonIdx + 1)
+        const value = rawVal.startsWith(' ') ? rawVal.slice(1) : rawVal
+        if (field === 'event') this.#eventName = value
+        else if (field === 'id') this.#eventId = value
+        else if (field === 'data') this.#dataLines.push(value)
+      }
+      newlineIdx = this.#buffer.indexOf('\n')
+    }
+    return events
+  }
+
+  #flushFrame(): CoreWorkspaceEvent | null {
+    if (this.#dataLines.length === 0 && !this.#eventName) {
+      this.#eventId = ''
+      return null
+    }
+    const rawData = this.#dataLines.join('\n')
+    const rawEvent = this.#eventName
+    const rawId = this.#eventId
+    this.#eventName = ''
+    this.#eventId = ''
+    this.#dataLines = []
+
+    let parsed: Record<string, unknown> = {}
+    if (rawData.trim().length > 0) {
+      try {
+        const obj = JSON.parse(rawData)
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          parsed = obj as Record<string, unknown>
+        }
+      } catch {
+        parsed = { raw: rawData }
+      }
+    }
+    const parsedId = rawId.trim().length > 0 && /^\d+$/.test(rawId.trim())
+      ? Number(rawId.trim())
+      : (typeof parsed.sequence === 'number' && Number.isInteger(parsed.sequence) ? parsed.sequence : null)
+    const eventType = rawEvent || (typeof parsed.eventType === 'string' ? parsed.eventType : 'message')
+    return {
+      id: parsedId,
+      eventType,
+      workspaceId: typeof parsed.workspaceId === 'string' ? parsed.workspaceId : null,
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId : null,
+      jobId: typeof parsed.jobId === 'string' ? parsed.jobId : null,
+      operationId: typeof parsed.operationId === 'string' ? parsed.operationId : null,
+      payload: asRecord(parsed.payload) ?? parsed,
+    }
+  }
 }
 
 export interface CoreReviewRequestItem {
@@ -1778,6 +1901,487 @@ export class MedicalSpatialCoreClient {
         ...(resolutionNote?.trim() ? { resolutionNote: resolutionNote.trim() } : {}),
       },
     })
+  }
+
+  async inspectComment(
+    projectId: string,
+    commentId: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly replies: CoreSpatialCommentReply[] }> {
+    const env = await this.execOp('comment.inspect', {
+      projectId,
+      input: { commentId, includeReplies: true, includeGrants: false },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawReplies = Array.isArray(data.replies) ? data.replies : []
+    const replies: CoreSpatialCommentReply[] = []
+    for (const entry of rawReplies) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.message !== 'string') continue
+      replies.push({
+        replyId: typeof rec.replyId === 'string' ? rec.replyId : `reply-${replies.length + 1}`,
+        message: rec.message,
+        authorId: typeof rec.authorId === 'string' ? rec.authorId : 'researcher',
+        createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : '',
+      })
+    }
+    return { replies }
+  }
+
+  async replyToComment(
+    projectId: string,
+    commentId: string,
+    message: string,
+  ): Promise<CoreSpatialCommentReply> {
+    const env = await this.execOp('comment.reply', {
+      projectId,
+      idempotencyKey: `clinmesh-cmt-reply-${commentId}-${Date.now()}`,
+      input: { commentId, message },
+    })
+    const data = asRecord(env.data) ?? {}
+    const rec = asRecord(data.reply) ?? data
+    return {
+      replyId: typeof rec.replyId === 'string' ? rec.replyId : `reply-${Date.now()}`,
+      message: typeof rec.message === 'string' ? rec.message : message,
+      authorId: typeof rec.authorId === 'string' ? rec.authorId : 'researcher',
+      createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
+    }
+  }
+
+  async diffSegmentationRevisions(
+    projectId: string,
+    from: ArtifactRef,
+    to: ArtifactRef,
+    segmentIds?: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<{ readonly unchanged: boolean; readonly segments: CoreHistoryDiffSegment[] }> {
+    const env = await this.execOp('history.diff', {
+      projectId,
+      input: {
+        from,
+        to,
+        ...(segmentIds && segmentIds.length > 0 ? { segmentIds: [...segmentIds] } : {}),
+      },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawSegments = Array.isArray(data.segments) ? data.segments : []
+    const segments: CoreHistoryDiffSegment[] = []
+    for (const entry of rawSegments) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.segmentId !== 'string') continue
+      segments.push({
+        segmentId: rec.segmentId,
+        label: typeof rec.label === 'string' ? rec.label : rec.segmentId,
+        unchanged: Boolean(rec.unchanged),
+        addedVoxels: typeof rec.addedVoxels === 'number' ? rec.addedVoxels : 0,
+        removedVoxels: typeof rec.removedVoxels === 'number' ? rec.removedVoxels : 0,
+      })
+    }
+    return {
+      unchanged: Boolean(data.unchanged),
+      segments,
+    }
+  }
+
+  async restoreSegmentationRevision(options: {
+    readonly projectId: string
+    readonly draftId: string
+    readonly expectedHead: ArtifactRef
+    readonly restoreFrom: ArtifactRef
+  }): Promise<{ readonly head: ArtifactRef; readonly changed: boolean }> {
+    const data = await this.runOpAndWait('history.restore', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-restore-${options.draftId}-${options.expectedHead.revision}-${options.restoreFrom.revision}-${Date.now()}`,
+      input: {
+        draftId: options.draftId,
+        expectedHead: options.expectedHead,
+        restoreFrom: options.restoreFrom,
+      },
+    })
+    return {
+      head: extractArtifactRefFromUnknown(data.head) ?? options.expectedHead,
+      changed: Boolean(data.changed),
+    }
+  }
+
+  async exportVolumeNifti(options: {
+    readonly projectId: string
+    readonly volume: ArtifactRef
+    readonly compression?: 'gzip' | 'none' | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<{ readonly blob: Blob; readonly fileName: string }> {
+    const compression = options.compression ?? 'gzip'
+    const data = await this.runOpAndWait('export.volumeNifti', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-exp-vol-${options.volume.id}-${options.volume.revision}-${compression}-${Date.now()}`,
+      input: { volume: options.volume, compression },
+      signal: options.signal,
+    })
+    const niftiAsset = asRecord(data.niftiAsset)
+    const files = Array.isArray(data.files) ? data.files : []
+    const volEntry = files.map(asRecord).find(f => f?.role === 'nifti-volume') ?? asRecord(files[0])
+    const assetId = typeof niftiAsset?.assetId === 'string'
+      ? niftiAsset.assetId
+      : (typeof asRecord(volEntry?.asset)?.assetId === 'string' ? asRecord(volEntry?.asset)!.assetId as string : null)
+    if (!assetId) {
+      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '导出 NIfTI 体数据未返回文件资产。', 500)
+    }
+    const manifestRec = asRecord(data.manifest)
+    const niftiFileRec = asRecord(manifestRec?.niftiFile)
+    const fileName = (typeof volEntry?.fileName === 'string' && volEntry.fileName.length > 0 ? volEntry.fileName : null)
+      ?? (typeof niftiFileRec?.fileName === 'string' && niftiFileRec.fileName.length > 0 ? niftiFileRec.fileName : null)
+      ?? `${options.volume.id}_v${options.volume.revision}.${compression === 'gzip' ? 'nii.gz' : 'nii'}`
+    const downloaded = await this.readAsset(assetId, { projectId: options.projectId, signal: options.signal })
+    return {
+      blob: new Blob([new Uint8Array(downloaded.bytes)], {
+        type: compression === 'gzip' ? 'application/gzip' : 'application/octet-stream',
+      }),
+      fileName,
+    }
+  }
+
+  async exportSegmentationNifti(options: {
+    readonly projectId: string
+    readonly segmentation: ArtifactRef
+    readonly segmentIds?: readonly string[] | undefined
+    readonly compression?: 'gzip' | 'none' | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<ReadonlyArray<{ readonly blob: Blob; readonly fileName: string; readonly segmentId?: string | undefined }>> {
+    const compression = options.compression ?? 'gzip'
+    const data = await this.runOpAndWait('export.nifti', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-exp-seg-nii-${options.segmentation.id}-${options.segmentation.revision}-${Date.now()}`,
+      input: {
+        segmentation: options.segmentation,
+        ...(options.segmentIds && options.segmentIds.length > 0 ? { segmentIds: [...options.segmentIds] } : {}),
+        compression,
+      },
+      signal: options.signal,
+    })
+    const rawFiles = Array.isArray(data.files) ? data.files : []
+    const maskEntries = rawFiles
+      .map(asRecord)
+      .filter((f): f is Record<string, unknown> => f !== null && f.role === 'nifti-segment-mask')
+    if (maskEntries.length === 0) {
+      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '导出 NIfTI 分割掩膜未返回文件资产。', 500)
+    }
+    const results: Array<{ readonly blob: Blob; readonly fileName: string; readonly segmentId?: string | undefined }> = []
+    for (const entry of maskEntries) {
+      const assetId = typeof asRecord(entry.asset)?.assetId === 'string' ? asRecord(entry.asset)!.assetId as string : null
+      if (!assetId) continue
+      const fileName = typeof entry.fileName === 'string' && entry.fileName.length > 0
+        ? entry.fileName
+        : `${options.segmentation.id}_${typeof entry.segmentId === 'string' ? entry.segmentId : 'mask'}.${compression === 'gzip' ? 'nii.gz' : 'nii'}`
+      const downloaded = await this.readAsset(assetId, { projectId: options.projectId, signal: options.signal })
+      results.push({
+        blob: new Blob([new Uint8Array(downloaded.bytes)], {
+          type: compression === 'gzip' ? 'application/gzip' : 'application/octet-stream',
+        }),
+        fileName,
+        segmentId: typeof entry.segmentId === 'string' ? entry.segmentId : undefined,
+      })
+    }
+    if (results.length === 0) {
+      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '导出 NIfTI 分割掩膜资产读取失败。', 500)
+    }
+    return results
+  }
+
+  async exportSegmentationDicomSeg(options: {
+    readonly projectId: string
+    readonly segmentation: ArtifactRef
+    readonly segmentIds?: readonly string[] | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<{ readonly blob: Blob; readonly fileName: string }> {
+    const data = await this.runOpAndWait('export.seg', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-exp-seg-dcm-${options.segmentation.id}-${options.segmentation.revision}-${Date.now()}`,
+      input: {
+        segmentation: options.segmentation,
+        ...(options.segmentIds && options.segmentIds.length > 0 ? { segmentIds: [...options.segmentIds] } : {}),
+        omitEmptyFrames: true,
+      },
+      signal: options.signal,
+    })
+    const dicomAsset = asRecord(data.dicomAsset)
+    const files = Array.isArray(data.files) ? data.files : []
+    const segEntry = files.map(asRecord).find(f => f?.role === 'dicom-binary-seg') ?? asRecord(files[0])
+    const assetId = typeof dicomAsset?.assetId === 'string'
+      ? dicomAsset.assetId
+      : (typeof asRecord(segEntry?.asset)?.assetId === 'string' ? asRecord(segEntry?.asset)!.assetId as string : null)
+    if (!assetId) {
+      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '导出 DICOM SEG 未返回文件资产。', 500)
+    }
+    const fileName = typeof segEntry?.fileName === 'string' && segEntry.fileName.length > 0
+      ? segEntry.fileName
+      : `${options.segmentation.id}_v${options.segmentation.revision}.seg.dcm`
+    const downloaded = await this.readAsset(assetId, { projectId: options.projectId, signal: options.signal })
+    return {
+      blob: new Blob([new Uint8Array(downloaded.bytes)], { type: 'application/dicom' }),
+      fileName,
+    }
+  }
+
+  async exportFormalMesh(options: {
+    readonly projectId: string
+    readonly mesh: ArtifactRef
+    readonly fallbackName?: string | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<{ readonly blob: Blob; readonly fileName: string }> {
+    const data = await this.runOpAndWait('export.mesh', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-exp-mesh-${options.mesh.id}-${options.mesh.revision}-${Date.now()}`,
+      input: { mesh: options.mesh },
+      signal: options.signal,
+    })
+    const vtpAsset = asRecord(data.vtpAsset)
+    const files = Array.isArray(data.files) ? data.files : []
+    const meshEntry = files.map(asRecord).find(f => f?.role === 'formal-surface-vtp') ?? asRecord(files[0])
+    const assetId = typeof vtpAsset?.assetId === 'string'
+      ? vtpAsset.assetId
+      : (typeof asRecord(meshEntry?.asset)?.assetId === 'string' ? asRecord(meshEntry?.asset)!.assetId as string : null)
+    if (!assetId) {
+      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '导出正式 VTP 网格未返回文件资产。', 500)
+    }
+    const fileName = typeof meshEntry?.fileName === 'string' && meshEntry.fileName.length > 0
+      ? meshEntry.fileName
+      : `${options.fallbackName ?? options.mesh.id}.vtp`
+    const downloaded = await this.readAsset(assetId, { projectId: options.projectId, signal: options.signal })
+    return {
+      blob: new Blob([new Uint8Array(downloaded.bytes)], { type: 'application/xml' }),
+      fileName,
+    }
+  }
+
+  async listScenes(
+    projectId: string,
+    volumeId?: string,
+    signal?: AbortSignal,
+  ): Promise<CoreSavedSceneItem[]> {
+    const env = await this.execOp('scene.list', {
+      projectId,
+      input: volumeId ? { volumeId, limit: 50 } : { limit: 50 },
+      signal,
+    })
+    const data = asRecord(env.data) ?? {}
+    const rawItems = Array.isArray(data.items) ? data.items : []
+    const scenes: CoreSavedSceneItem[] = []
+    for (const item of rawItems) {
+      const parsed = this.#parseSavedSceneRecord(asRecord(item))
+      if (parsed) scenes.push(parsed)
+    }
+    return scenes
+  }
+
+  async saveScene(options: {
+    readonly projectId: string
+    readonly name: string
+    readonly description?: string | undefined
+    readonly volumeRef: ArtifactRef
+    readonly segmentationRef?: ArtifactRef | null | undefined
+    readonly draftId?: string | null | undefined
+    readonly viewport: CoreSavedSceneViewport
+  }): Promise<CoreSavedSceneItem> {
+    const env = await this.execOp('scene.save', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-scene-save-${options.volumeRef.id}-${Date.now()}`,
+      input: {
+        name: options.name,
+        ...(options.description?.trim() ? { description: options.description.trim() } : {}),
+        volumeRef: options.volumeRef,
+        segmentationRef: options.segmentationRef ?? null,
+        draftId: options.draftId ?? null,
+        viewport: {
+          layout: options.viewport.layout,
+          show3DPanel: options.viewport.show3DPanel,
+          activePlane: options.viewport.activePlane,
+          crosshairVoxel: [
+            Math.max(0, Math.round(options.viewport.crosshairVoxel[0])),
+            Math.max(0, Math.round(options.viewport.crosshairVoxel[1])),
+            Math.max(0, Math.round(options.viewport.crosshairVoxel[2])),
+          ],
+          zoom: options.viewport.zoom,
+          pan: [options.viewport.pan[0], options.viewport.pan[1]],
+          windowWidth: Math.max(1, options.viewport.windowWidth),
+          windowLevel: options.viewport.windowLevel,
+          showOverlay: options.viewport.showOverlay,
+          selectedSegmentId: options.viewport.selectedSegmentId,
+          segmentAppearance: options.viewport.segmentAppearance.map(s => ({
+            segmentId: s.segmentId,
+            visible: s.visible,
+            opacity: s.opacity,
+          })),
+        },
+      },
+    })
+    const parsed = this.#parseSavedSceneRecord(asRecord(env.data))
+    if (parsed) return parsed
+    return {
+      scene: extractArtifactRefFromUnknown(asRecord(env.data)?.scene) ?? { id: `scene-${Date.now()}`, revision: 1 },
+      name: options.name,
+      description: options.description ?? null,
+      volumeRef: options.volumeRef,
+      segmentationRef: options.segmentationRef ?? null,
+      viewport: options.viewport,
+      savedAt: new Date().toISOString(),
+    }
+  }
+
+  async inspectScene(
+    projectId: string,
+    scene: ArtifactRef,
+    signal?: AbortSignal,
+  ): Promise<CoreSavedSceneItem | null> {
+    const env = await this.execOp('scene.inspect', {
+      projectId,
+      input: { scene },
+      signal,
+    })
+    return this.#parseSavedSceneRecord(asRecord(env.data))
+  }
+
+  #parseSavedSceneRecord(rec: Record<string, unknown> | null): CoreSavedSceneItem | null {
+    if (!rec) return null
+    const scene = extractArtifactRefFromUnknown(rec.scene)
+    const volumeRef = extractArtifactRefFromUnknown(rec.volumeRef)
+    const vp = asRecord(rec.viewport)
+    if (!scene || !volumeRef || !vp) return null
+    const rawCross = Array.isArray(vp.crosshairVoxel) && vp.crosshairVoxel.length === 3
+      && vp.crosshairVoxel.every((n): n is number => typeof n === 'number')
+      ? [vp.crosshairVoxel[0]!, vp.crosshairVoxel[1]!, vp.crosshairVoxel[2]!] as const
+      : [0, 0, 0] as const
+    const rawPan = Array.isArray(vp.pan) && vp.pan.length === 2
+      && vp.pan.every((n): n is number => typeof n === 'number')
+      ? [vp.pan[0]!, vp.pan[1]!] as const
+      : [0, 0] as const
+    const rawAppearance = Array.isArray(vp.segmentAppearance) ? vp.segmentAppearance : []
+    const segmentAppearance = rawAppearance
+      .map(asRecord)
+      .filter((a): a is Record<string, unknown> => a !== null && typeof a.segmentId === 'string')
+      .map(a => ({
+        segmentId: a.segmentId as string,
+        visible: a.visible !== false,
+        opacity: typeof a.opacity === 'number' ? a.opacity : 1,
+      }))
+    return {
+      scene,
+      name: typeof rec.name === 'string' && rec.name.length > 0 ? rec.name : scene.id,
+      description: typeof rec.description === 'string' ? rec.description : null,
+      volumeRef,
+      segmentationRef: extractArtifactRefFromUnknown(rec.segmentationRef),
+      viewport: {
+        layout: vp.layout === 'refine' ? 'refine' : 'mpr',
+        show3DPanel: vp.show3DPanel !== false,
+        activePlane: vp.activePlane === 'coronal' || vp.activePlane === 'sagittal' ? vp.activePlane : 'axial',
+        crosshairVoxel: rawCross,
+        zoom: typeof vp.zoom === 'number' && vp.zoom > 0 ? vp.zoom : 1,
+        pan: rawPan,
+        windowWidth: typeof vp.windowWidth === 'number' && vp.windowWidth > 0 ? vp.windowWidth : 1500,
+        windowLevel: typeof vp.windowLevel === 'number' ? vp.windowLevel : -600,
+        showOverlay: vp.showOverlay !== false,
+        selectedSegmentId: typeof vp.selectedSegmentId === 'string' ? vp.selectedSegmentId : null,
+        segmentAppearance,
+      },
+      savedAt: typeof rec.savedAt === 'string' ? rec.savedAt : '',
+    }
+  }
+
+  /**
+   * Subscribes to Core's SSE event stream (`GET /v1/events`) via same-origin proxy
+   * with `Last-Event-ID` resumption and bounded reconnect backoff before signaling
+   * graceful polling fallback.
+   */
+  async subscribeWorkspaceEvents(options: {
+    readonly projectId?: string | undefined
+    readonly afterSeq?: number | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly maxReconnectAttempts?: number | undefined
+    readonly retryDelayMs?: number | undefined
+    readonly onEvent: (event: CoreWorkspaceEvent) => void
+    readonly onConnectionChange?: ((state: 'connected' | 'reconnecting' | 'fallback') => void) | undefined
+  }): Promise<void> {
+    const maxAttempts = Math.max(0, options.maxReconnectAttempts ?? 3)
+    const baseDelayMs = Math.max(20, options.retryDelayMs ?? 1_000)
+    let lastSeq: number | null = typeof options.afterSeq === 'number' && Number.isInteger(options.afterSeq) && options.afterSeq >= 0
+      ? options.afterSeq
+      : null
+    let consecutiveFailures = 0
+
+    const sleepAbortable = (ms: number): Promise<void> => new Promise((resolve) => {
+      if (options.signal?.aborted) {
+        resolve()
+        return
+      }
+      const timer = globalThis.setTimeout(() => {
+        options.signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      const onAbort = () => {
+        globalThis.clearTimeout(timer)
+        resolve()
+      }
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+    })
+
+    while (!options.signal?.aborted) {
+      const query = new URLSearchParams({ workspaceId: this.workspaceId })
+      if (options.projectId) query.set('projectId', options.projectId)
+      if (lastSeq !== null) query.set('afterSeq', String(lastSeq))
+      const headers = this.#buildHeaders({
+        Accept: 'text/event-stream',
+        ...(lastSeq !== null ? { 'Last-Event-ID': String(lastSeq) } : {}),
+      })
+      try {
+        const response = await fetch(`${this.basePath}/v1/events?${query.toString()}`, {
+          method: 'GET',
+          credentials: 'include',
+          headers,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        })
+        const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+        if (!response.ok || !response.body || !contentType.includes('text/event-stream')) {
+          throw new MedicalSpatialCoreClientError('SSE_UNAVAILABLE', `SSE 事件流连接失败（HTTP ${response.status}）`, response.status, response.status >= 500)
+        }
+        consecutiveFailures = 0
+        options.onConnectionChange?.('connected')
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        const parser = new SseStreamParser()
+        try {
+          while (!options.signal?.aborted) {
+            const { value, done } = await reader.read()
+            if (done) break
+            const text = decoder.decode(value, { stream: true })
+            const frames = parser.feed(text)
+            for (const evt of frames) {
+              if (evt.id !== null) lastSeq = evt.id
+              options.onEvent(evt)
+            }
+          }
+          const trailing = decoder.decode()
+          if (trailing.length > 0) {
+            for (const evt of parser.feed(`${trailing}\n\n`)) {
+              if (evt.id !== null) lastSeq = evt.id
+              options.onEvent(evt)
+            }
+          }
+        } finally {
+          reader.releaseLock()
+        }
+        if (options.signal?.aborted) return
+      } catch {
+        if (options.signal?.aborted) return
+      }
+      consecutiveFailures += 1
+      if (consecutiveFailures > maxAttempts) {
+        options.onConnectionChange?.('fallback')
+        return
+      }
+      options.onConnectionChange?.('reconnecting')
+      await sleepAbortable(Math.min(8_000, baseDelayMs * (2 ** (consecutiveFailures - 1))))
+    }
   }
 
   async submitDraftForReview(options: {
