@@ -576,16 +576,18 @@ export function ClinicianAssistantSidebar({
             void queryClient.invalidateQueries({ queryKey: ['doctor-case'] })
           }
         }
-        if (block.type !== 'tool-call' || block.status !== 'done' || block.isError
+        if (block.type !== 'tool-call' || (block.status !== 'done' && block.status !== 'error')
           || !['clinical_changeset_propose', 'agent_action_propose'].includes(block.name)) continue
+        const failed = block.status === 'error' || block.isError
+        if (failed && block.name !== 'agent_action_propose') continue
         const key = `${selectedSessionId}:${block.callId}`
         if (completedProposalCalls.current.has(key)) continue
         completedProposalCalls.current.add(key)
+        // 免审批提议执行失败时回执为错误，但提议已落库，仍须刷新提议列表。
+        if (block.name === 'agent_action_propose') void queryClient.invalidateQueries({ queryKey: ['data-governance', 'agent-action-proposals'] })
+        if (failed) continue
         void queryClient.invalidateQueries({ queryKey: clinicalProposalQueryKeys.all })
-        if (block.name === 'agent_action_propose') {
-          void queryClient.invalidateQueries({ queryKey: ['data-governance', 'agent-action-proposals'] })
-          void queryClient.invalidateQueries({ queryKey: ['doctor-case'] })
-        }
+        if (block.name === 'agent_action_propose') void queryClient.invalidateQueries({ queryKey: ['doctor-case'] })
       }
     }
   }, [activeDetail?.messages, selectedSessionId, queryClient])

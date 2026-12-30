@@ -299,7 +299,10 @@ describe('Issue #1146 跨路径整体验收（后台整理 + 医生手改 + 助�
     const delegatedReviewTool = assistantToolResults.find(t => t.name === 'doctor_case_encounter_review_read')
     expect(delegatedReviewTool).toBeDefined()
     expect(delegatedReviewTool!.isError).toBe(false)
-    const delegatedReviewPayload = encounterReviewResponseSchema.parse(JSON.parse(delegatedReviewTool!.text))
+    const { omitted, ...delegatedReviewView } = z.looseObject({ omitted: z.record(z.string(), z.number().positive()).optional() })
+      .parse(JSON.parse(delegatedReviewTool!.text))
+    expect(omitted).toBeDefined()
+    const delegatedReviewPayload = encounterReviewResponseSchema.parse(delegatedReviewView)
     expect(delegatedReviewPayload.agentWorkLog.some(r => r.source === 'ambient-trigger')).toBe(true)
     expect(delegatedReviewPayload.agentWorkLog.some(r => r.source === 'assistant-chat')).toBe(true)
 

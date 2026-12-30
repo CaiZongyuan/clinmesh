@@ -86,6 +86,7 @@ export const BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS = new Set([
   'doctor.queue.list',
   'inpatient.admission.list',
   'registration.list',
+  'identity-quarantine.list',
   'registration.synthetic-case.list',
   'registration.synthetic-case.start',
   'registration.synthetic-case.start-inpatient',

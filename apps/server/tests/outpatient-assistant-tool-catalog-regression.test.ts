@@ -22,6 +22,7 @@ import {
   hisOpToToolName,
 } from '../src/modules/agent-runtime/application/agent-his-tools.ts'
 import { createDevReflectionRuntime } from '../src/modules/agent-runtime/application/agent-dev-reflection.ts'
+import { toolLoopRunKey } from '../src/modules/agent-runtime/application/agent-session-service.ts'
 import { createVisibleCaseReader } from '../src/modules/agent-runtime/application/agent-clinical-reader.ts'
 import { createOptionalExplorationToolsBundle } from '../src/modules/agent-runtime/application/optional-exploration-tools.ts'
 import {
@@ -29,6 +30,7 @@ import {
   createAgentScopeResolverFromPorts,
   type AgentScopeLookupPorts,
 } from '../src/modules/agent-runtime/application/agent-scope-resolver.ts'
+import { ConsultationDialogueError } from '../src/modules/agent-runtime/ports.ts'
 import { AskPatient } from '../src/modules/agent-runtime/application/ask-patient.ts'
 import { ambientExtension } from '../src/modules/agent-runtime/application/previsit-agent.ts'
 import { createPresentationToolsBundle } from '../src/modules/agent-runtime/domain/agent-presentation-tools.ts'
@@ -631,6 +633,95 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       expect(classifyToolError('doctor_case_get', 'Tool unavailable', 'tool_unavailable').kind).toBe('permission-refusal')
     })
 
+    it('守卫识别追加反思提示的 5xx 与 ZodError，并按运行中追加的消息重置计数', () => {
+      const e500 = JSON.stringify({
+        status: 500, error: { code: 'INTERNAL_ERROR', message: '合成失败' },
+        receiptLookup: { operationId: 'agent-action.propose', idempotencyKey: 'key-0002' },
+      })
+      expect(classifyToolError('agent_action_propose', `${e500}\n[DEV] 反思提示`)).toMatchObject({ kind: 'uncertain-write', status: 500 })
+      const zodError = z.object({ subjectId: z.string() }).safeParse({}).error!
+      expect(classifyToolError('clinical_changeset_propose', zodError.message).kind).toBe('validation')
+      expect(classifyToolError('ask_patient', JSON.stringify({ status: 503, error: { code: 'AI_TIMEOUT', message: 'x' } })))
+        .toMatchObject({ kind: 'uncertain-write', recoveryHint: expect.stringContaining('不得重复提问') })
+
+      const guard = new ClinicianToolLoopGuard({ maxTotalToolCallsPerMessage: 1 })
+      guard.startMessage(7)
+      expect(guard.beforeCall(7, 'doctor_case_get', { i: 1 }, toolLoopRunKey({ first: 5, inputs: [1] })).allowed).toBe(true)
+      expect(guard.beforeCall(7, 'doctor_case_get', { i: 2 }, toolLoopRunKey({ first: 5, inputs: [1] })).allowed).toBe(false)
+      expect(guard.beforeCall(7, 'doctor_case_get', { i: 2 }, toolLoopRunKey({ first: 5, inputs: [1, 2] })).allowed).toBe(true)
+    })
+
+    it('写入结果未知、提议执行失败与裁剪过的目录和回顾均如实返回', async () => {
+      const scope = {
+        workspaceId: 'ws-1', epoch: 'ep-1', roleCode: 'outpatient-doctor' as const,
+        caseId: 'case-a', encounterId: 'enc-a', patientId: 'pat-a', origin: ORIGIN,
+      }
+      let respond: () => Response = () => new Response('<html>')
+      const bundle = createProductionHisToolsBundle({
+        getDispatcher: () => ({ dispatch: async () => respond() }),
+        getSessionScope: () => scope,
+        getDelegatedSessionContext: () => ({
+          ...scope, actorId: 'actor-clinician-assistant', delegatedSessionId: 'del-1', delegatingActorId: 'doc-1',
+          scenarioRunId: 'run-1', practitionerId: 'prac-1', practitionerRoleId: 'practitioner-role-outpatient-doctor',
+          organizationId: 'org-1', locationId: 'loc-1',
+        }),
+        onMutationCommitted: async () => undefined,
+      })
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const tool = [...bundle.allCatalogTools, ...bundle.macroTools].find(item => item.name === name)!
+        const result = await tool.execute(args, buildToolCallApi(), {} as never)
+        return { isError: 'isError' in result && result.isError === true, text: firstOutputText(result) }
+      }
+      const propose = {
+        operationId: 'encounter.consultation.ask', rationale: '合成理由', expectedVersions: { 'Encounter/enc-a': '1' },
+        input: { encounterId: 'enc-a', expectedConsultationVersion: 1, message: '还疼吗' },
+      }
+      for (const failure of [() => new Response('<html>'), () => { throw new Error('合成断连') }]) {
+        respond = failure
+        const lost = await call('agent_action_propose', propose)
+        expect(lost.isError).toBe(true)
+        expect(JSON.parse(lost.text)).toMatchObject({
+          status: 500, error: { code: 'WRITE_OUTCOME_UNKNOWN' }, receiptLookup: { operationId: 'agent-action.propose' },
+        })
+        expect(classifyToolError('agent_action_propose', lost.text).kind).toBe('uncertain-write')
+      }
+
+      const at = '2026-12-30T00:00:00.000Z'
+      respond = () => Response.json({
+        auditId: 'audit-1', requestId: 'request-1', effects: [], warnings: [],
+        data: { proposal: {
+          proposalId: randomUUID(), operationId: 'encounter.consultation.ask', commandOperation: 'encounter.consultation.ask',
+          operationSummary: '追问', ownerModule: 'outpatient', allowedRoles: ['outpatient-doctor'], input: {}, expectedVersions: {},
+          patientId: 'pat-a', subjectKind: 'outpatient', subjectId: 'case-a', proposedByActorId: 'a', delegatedPractitionerRoleId: 'r',
+          agentGrantId: null, delegatingActorId: 'doc-1', delegatedSessionId: 'del-1', rationale: '合成理由', approvalMode: 'auto',
+          status: 'failed', decidedByActorId: null, decidedByPractitionerRoleId: null, decidedAt: null, decisionNote: null,
+          executionActorId: 'a', executionIdempotencyKey: 'proposal-exec:1', receipt: null,
+          error: { code: 'EXPECTED_VERSION_CONFLICT', message: '版本已变化', httpStatus: 409 }, createdAt: at, updatedAt: at,
+        } },
+      })
+      const failed = await call('agent_action_propose', propose)
+      expect(failed.isError, failed.text).toBe(true)
+      expect(JSON.parse(failed.text)).toMatchObject({ status: 409, error: { code: 'EXPECTED_VERSION_CONFLICT' }, proposalStatus: 'failed' })
+
+      const diagnoses = Array.from({ length: 30 }, (_, i) => ({ id: `d${i}`, code: `C${i}`, nameZh: i === 25 ? '胸痛' : `合成${i}` }))
+      respond = () => Response.json({ diagnoses, medications: [], laboratory: [] })
+      expect(JSON.parse((await call('macro_search_clinical_catalog', { kind: 'diagnosis', queries: ['胸痛'] })).text).results['胸痛'])
+        .toMatchObject({ status: 'matched', total: 1, items: [{ id: 'd25' }] })
+      expect(JSON.parse((await call('catalog_clinical_read', {})).text))
+        .toMatchObject({ total: { diagnoses: 30, medications: 0, laboratory: 0 }, truncated: true })
+      respond = () => Response.json({ items: [], total: 0 })
+      const emptyCatalog = JSON.parse((await call('macro_search_clinical_catalog', { kind: 'imaging' })).text)
+      expect(emptyCatalog).toMatchObject({ status: 'empty-catalog', mode: 'unfiltered' })
+      expect(emptyCatalog).not.toHaveProperty('message')
+
+      const review = compactHisOperationOutput('doctor.case.encounter-review.read', {
+        caseId: 'case-a', agentWorkLog: [], adviceHistory: [{ id: 'advice-1' }],
+        timeline: Array.from({ length: 30 }, () => ({ body: '字'.repeat(200) })),
+        recordChanges: Array.from({ length: 30 }, () => ({ currentValue: '值'.repeat(300), proposedValue: '值'.repeat(300) })),
+      })
+      expect(review).toMatchObject({ adviceHistory: [], timeline: [], omitted: { adviceHistory: 1, timeline: 30, recordChanges: 10 } })
+    })
+
     it('appendRecoveryHintToToolOutput 保持 JSON 错误信封合法并避免重复拼接', () => {
       const hint = '[LOOP-GUARD:STOP] 触发权限拒绝'
       const wrapped = appendRecoveryHintToToolOutput(
@@ -865,14 +956,11 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
       expect(execTool.replay).toBe('safe')
 
       // 显式 spy binding，确保真实执行 askTool 的 !('patientTurn' in data) 分支而非落入 else
+      const ask = vi.fn(async () => ({ data: { doctorTurn: { messageText: '是否胸闷？' }, pending: true } }))
       const askPatient = new AskPatient(
         {} as never,
         {} as never,
-        () => ({
-          ask: async () => ({
-            data: { doctorTurn: { messageText: '是否胸闷？' }, pending: true },
-          }),
-        }) as never,
+        () => ({ ask }) as never,
       )
       vi.spyOn(askPatient, 'binding').mockReturnValue({
         context: { actorId: 'actor-clinician-assistant', roleCode: 'outpatient-doctor', workspaceId: 'ws-1', epoch: 'ep-1' } as never,
@@ -899,6 +987,12 @@ describe('D3 门诊助手通用工具目录回归（4 层）', () => {
         pending: true,
         doctorTurnMessage: '是否胸闷？',
       })
+
+      // 患者回复超时时提问已写入，须带错误码返回，守卫才会要求先核对问诊记录
+      ask.mockRejectedValueOnce(new ConsultationDialogueError('AI_TIMEOUT', '合成超时'))
+      const lateRes = await askTool.execute({ message: '是否胸闷？' }, buildToolCallApi(), {} as never)
+      expect(lateRes.isError).toBe(true)
+      expect(classifyToolError('ask_patient', firstOutputText(lateRes))).toMatchObject({ kind: 'uncertain-write', code: 'AI_TIMEOUT' })
     })
 
     it('D1 agent-clinical-reader 区分空数据(ok=true)与未绑定/未授权(ok=false)', () => {

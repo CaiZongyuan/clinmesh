@@ -6,6 +6,7 @@ import {
   proposeClinicalChangesetInputSchema,
   serviceIndicationBatchItemSchema,
 } from '@clinmesh/contracts/clinical-proposal'
+import { agentActionProposeResponseSchema } from '@clinmesh/contracts/agent-actions'
 import { diagnosisConfirmationSchema } from '@clinmesh/contracts/his'
 import { createHash, randomUUID } from 'node:crypto'
 import type { JsonValue } from '@earendil-works/chord/json'
@@ -599,7 +600,7 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
         hasPendingDoctorTurn: lastTextTurn?.speaker === 'doctor',
         latestTurns: consultationTurns.slice(-6).map(t => ({
           speaker: t.speaker,
-          messageText: typeof t.messageText === 'string' ? t.messageText.slice(0, 220) : '',
+          messageText: typeof t.messageText !== 'string' ? '' : t.messageText.length > 220 ? `${t.messageText.slice(0, 219)}…` : t.messageText,
         })),
       } : undefined,
       triage: triage ? {
@@ -801,7 +802,16 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
     const laboratory = Array.isArray(obj.laboratory)
       ? obj.laboratory.slice(0, 20).map(({ id, nameZh, allowedIndicationCodes }) => ({ id, nameZh, allowedIndicationCodes }))
       : []
-    return { diagnoses, medications, laboratory }
+    const total = {
+      diagnoses: Array.isArray(obj.diagnoses) ? obj.diagnoses.length : 0,
+      medications: Array.isArray(obj.medications) ? obj.medications.length : 0,
+      laboratory: Array.isArray(obj.laboratory) ? obj.laboratory.length : 0,
+    }
+    return {
+      total,
+      truncated: total.diagnoses > diagnoses.length || total.medications > medications.length || total.laboratory > laboratory.length,
+      diagnoses, medications, laboratory,
+    }
   }
 
   if (opId === 'doctor.case.clinical-scores.read') {
@@ -893,19 +903,29 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
       agentWorkLog: selectedRuns,
       adviceHistory: rawAdvice.slice(-3),
     }
-    if (JSON.stringify(base).length <= 6_500) return base
+    // 被裁掉的条数必须告知，空数组不能让助手误以为没有记录。
+    const withOmitted = (view: Record<string, unknown>) => {
+      const omitted = Object.fromEntries(['timeline', 'recordChanges', 'agentWorkLog', 'adviceHistory'].flatMap(name => {
+        const all = obj[name]
+        const kept = view[name]
+        const count = (Array.isArray(all) ? all.length : 0) - (Array.isArray(kept) ? kept.length : 0)
+        return count > 0 ? [[name, count]] : []
+      }))
+      return Object.keys(omitted).length > 0 ? { ...view, omitted } : view
+    }
+    if (JSON.stringify(base).length <= 6_500) return withOmitted(base)
     const noAdvice = { ...base, adviceHistory: [] }
-    if (JSON.stringify(noAdvice).length <= 6_500) return noAdvice
+    if (JSON.stringify(noAdvice).length <= 6_500) return withOmitted(noAdvice)
     const noTimeline = { ...noAdvice, timeline: [] }
-    if (JSON.stringify(noTimeline).length <= 6_500) return noTimeline
-    return {
+    if (JSON.stringify(noTimeline).length <= 6_500) return withOmitted(noTimeline)
+    return withOmitted({
       ...noTimeline,
       agentWorkLog: selectedRuns.map(run => ({
         ...run,
         candidateOutcomes: undefined,
         toolCalls: Array.isArray(run.toolCalls) ? run.toolCalls.slice(0, 3) : [],
       })),
-    }
+    })
   }
 
   const serialized = JSON.stringify(raw)
@@ -1075,6 +1095,8 @@ function isReadOrReceiptTool(toolName: string): boolean {
   return op !== undefined && op.risk === 'read'
 }
 
+const proposalExecutionErrorSchema = z.object({ code: z.string(), message: z.string(), httpStatus: z.number() })
+
 const jsonRecordSchema = z.record(z.string(), z.unknown())
 
 interface PendingWriteCheck {
@@ -1097,8 +1119,12 @@ function parseJsonRecord(text: string): Record<string, unknown> {
 }
 
 /** 开发态反思提示可能追加在错误信封之后，只解析首行。 */
+function parseErrorEnvelope(errorText: string): Record<string, unknown> {
+  return parseJsonRecord(errorText.split('\n', 1)[0]!)
+}
+
 function readReceiptLookup(errorText: string): PendingWriteCheck['receiptLookup'] {
-  return receiptLookupErrorSchema.safeParse(parseJsonRecord(errorText.split('\n', 1)[0]!)).data?.receiptLookup
+  return receiptLookupErrorSchema.safeParse(parseErrorEnvelope(errorText)).data?.receiptLookup
 }
 
 /** 只有真正读到所需状态才解除写工具锁定；工具调用成功但相关子项失败、主体不符或回执未完成都不算。 */
@@ -1135,7 +1161,7 @@ function doesReadConfirmWrite(
     return kind === 'conflict'
       && (isPreflight ? output.case !== undefined : readToolName === 'doctor_case_get')
   }
-  if (readToolName === 'doctor_case_get' || isPreflight) return true
+  if (readToolName === 'doctor_case_get' || (isPreflight && output.case !== undefined)) return true
   const writePrefix = writeToolName.split('_').slice(0, 2).join('_')
   return writePrefix.length > 0 && readToolName.startsWith(`${writePrefix}_`)
 }
@@ -1147,18 +1173,16 @@ export function classifyToolError(
 ): ClassifiedToolError {
   let code = diagnosticCode?.trim() || ''
   let status: number | undefined
-  try {
-    const parsed = httpErrorEnvelopeSchema.safeParse(JSON.parse(errorText))
-    if (parsed.success) {
-      if (parsed.data.status !== undefined) status = parsed.data.status
-      if (!code && parsed.data.code) code = parsed.data.code
-      if (!code && parsed.data.error && typeof parsed.data.error === 'object' && parsed.data.error.code) {
-        code = parsed.data.error.code
-      }
+  const parsed = httpErrorEnvelopeSchema.safeParse(parseErrorEnvelope(errorText))
+  if (parsed.success) {
+    if (parsed.data.status !== undefined) status = parsed.data.status
+    if (!code && parsed.data.code) code = parsed.data.code
+    if (!code && parsed.data.error && typeof parsed.data.error === 'object' && parsed.data.error.code) {
+      code = parsed.data.error.code
     }
-  } catch {
-    // plain text fallback
   }
+  // ZodError 的 message 是问题数组的 JSON，不带错误名。
+  if (!code && /^\[\s*\{[\s\S]*"path": \[/.test(errorText)) code = 'VALIDATION_FAILED'
   if (!code) {
     const match = /\b([A-Z][A-Z0-9_]{3,})\b/.exec(errorText)
     code = match?.[1] ?? (/ZodError/i.test(errorText) ? 'VALIDATION_FAILED' : 'TOOL_ERROR')
@@ -1218,7 +1242,8 @@ export function classifyToolError(
       : `用 command_receipt_get(${JSON.stringify(receiptLookup)}) 核对原命令回执`
     const readStep = toolName === 'clinical_changeset_propose'
       ? '用 clinical_changeset_read 重读同一主体'
-      : toolName === 'agent_action_propose' ? '用不带状态筛选的 agent_action_list 核对提议' : '用对应读取工具核对'
+      : toolName === 'agent_action_propose' ? '用不带状态筛选的 agent_action_list 核对提议'
+        : toolName === 'ask_patient' ? '用 doctor_case_get 查看问诊记录（问题已写入时不得重复提问）' : '用对应读取工具核对'
     return {
       kind: 'uncertain-write',
       code,
@@ -1762,6 +1787,7 @@ const FALLBACK_BLOCKED_CROSS_PATIENT_OPS = new Set([
   'doctor.queue.list',
   'inpatient.admission.list',
   'registration.list',
+  'identity-quarantine.list',
   'registration.synthetic-case.list',
   'registration.synthetic-case.start',
   'registration.synthetic-case.start-inpatient',
@@ -2038,24 +2064,34 @@ export function createProductionHisToolsBundle(
         if (receipt.status !== 'completed' || receipt.operationId !== op.id || receipt.idempotencyKey !== key) throw new Error('Original reference receipt mismatch')
         return op.output.parse(receipt.response)
       }
-      const response = await dispatcher.dispatch(request)
-      const rawText = await response.text()
-      if (!response.ok) {
-        if (collection !== undefined && response.status < 500) await options.failedReferenceOperation?.(conversationId, collection.intentId)
-        // 5xx 时写入可能已经提交，附上原幂等键才能查询回执。
-        const formatted = formatHttpError(response.status, rawText,
-          key !== null && response.status >= 500 ? { operationId: op.id, idempotencyKey: key } : undefined)
-        const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
-        throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
+      let rejected = false
+      try {
+        const response = await dispatcher.dispatch(request)
+        const rawText = await response.text()
+        if (!response.ok) {
+          rejected = true
+          if (collection !== undefined && response.status < 500) await options.failedReferenceOperation?.(conversationId, collection.intentId)
+          // 5xx 时写入可能已经提交，附上原幂等键才能查询回执。
+          const formatted = formatHttpError(response.status, rawText,
+            key !== null && response.status >= 500 ? { operationId: op.id, idempotencyKey: key } : undefined)
+          const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
+          throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
+        }
+        const responseJson: unknown = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
+        const parsedJson = collectsClinicalReferences(op.id) ? op.output.parse(responseJson) : responseJson
+        if (collection !== undefined) await options.afterReferenceOperation?.(conversationId, collection.intentId, op.id, parsedJson)
+        options.devReflection?.recordToolOutcome(conversationId, operationId, true)
+        if (op.risk !== 'read') {
+          await options.onMutationCommitted(conversationId, op.id).catch(() => undefined)
+        }
+        return parsedJson
+      } catch (error) {
+        if (rejected || key === null) throw error
+        // 请求已发出但没拿到可用回执，写入可能已经提交。
+        throw new Error(formatHttpError(500, JSON.stringify({
+          error: { code: 'WRITE_OUTCOME_UNKNOWN', message: error instanceof Error ? error.message : String(error) },
+        }), { operationId: op.id, idempotencyKey: key }), { cause: error })
       }
-      const responseJson: unknown = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
-      const parsedJson = collectsClinicalReferences(op.id) ? op.output.parse(responseJson) : responseJson
-      if (collection !== undefined) await options.afterReferenceOperation?.(conversationId, collection.intentId, op.id, parsedJson)
-      options.devReflection?.recordToolOutcome(conversationId, operationId, true)
-      if (op.risk !== 'read') {
-        await options.onMutationCommitted(conversationId, op.id).catch(() => undefined)
-      }
-      return parsedJson
     }
 
     if (options.telemetry === undefined) {
@@ -2136,6 +2172,19 @@ export function createProductionHisToolsBundle(
             : undefined
           const raw = await executeHisOperation(api.conversationId, op.id, rawArgs,
             idempotencyKey === undefined ? undefined : { idempotencyKey })
+          if (op.id === 'agent-action.propose') {
+            const { proposal } = agentActionProposeResponseSchema.parse(raw).data
+            // 免审批提议落库后执行失败仍返回 200，不能当作成功。
+            if (proposal.status === 'failed' || proposal.status === 'expired') {
+              const failure = proposalExecutionErrorSchema.safeParse(proposal.error).data
+              return { isError: true, output: [{ type: 'text', text: JSON.stringify({
+                ...(failure === undefined ? {} : { status: failure.httpStatus }),
+                error: { code: failure?.code ?? 'PROPOSAL_NOT_EXECUTED', message: failure?.message ?? '提议未执行' },
+                proposalId: proposal.proposalId,
+                proposalStatus: proposal.status,
+              }) }] }
+            }
+          }
           const compact = compactHisOperationOutput(op.id, raw)
           const structured = toJsonValue(compact !== null && typeof compact === 'object' && !Array.isArray(compact)
             ? compact : { value: compact })
@@ -2472,7 +2521,7 @@ export function createProductionHisToolsBundle(
             const availableCount = matchedItems.filter(it => it.available !== false).length
             const unavailableCount = matchedItems.length - availableCount
             const status = matchedItems.length === 0
-              ? 'zero-match'
+              ? (isUnfiltered ? 'empty-catalog' : 'zero-match')
               : availableCount === 0
                 ? 'unavailable'
                 : (isUnfiltered ? 'unfiltered' : 'matched')
@@ -2524,15 +2573,11 @@ export function createProductionHisToolsBundle(
               const trimmedKw = kw.trim()
               if (args.kind === 'diagnosis' && trimmedKw.length < 3) {
                 const rawClinical = await executeHisOperation(api.conversationId, 'catalog.clinical.read', {})
-                const compactedClinical = compactHisOperationOutput('catalog.clinical.read', rawClinical) as {
-                  diagnoses?: Array<{ id?: string; code?: string; nameZh?: string }>
-                }
                 const lower = trimmedKw.toLowerCase()
-                const matched = (compactedClinical.diagnoses ?? []).filter(item =>
-                  (item.nameZh ?? '').toLowerCase().includes(lower)
-                  || (item.code ?? '').toLowerCase().includes(lower)
-                  || (item.id ?? '').toLowerCase().includes(lower),
-                )
+                // 在完整目录上匹配，压缩输出只保留前 20 条。
+                const matched = ((rawClinical as { diagnoses?: Array<{ id: string; code: string; nameZh: string }> }).diagnoses ?? [])
+                  .filter(item => [item.nameZh, item.code, item.id].some(value => value.toLowerCase().includes(lower)))
+                  .map(({ id, code, nameZh }) => ({ id, code, nameZh }))
                 return {
                   kw,
                   effectiveQuery: trimmedKw,

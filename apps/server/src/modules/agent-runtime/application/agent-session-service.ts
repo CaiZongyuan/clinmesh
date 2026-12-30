@@ -236,6 +236,11 @@ function projectPublicPendingApprovals(items: readonly StoredPendingApproval[] |
     .map(({ memoryId: _memoryId, memoryScope: _memoryScope, ...publicApproval }) => publicApproval)
 }
 
+/** 运行中途追加的消息并入同一次运行，以已接收的输入数区分，使计数按消息重置。 */
+export function toolLoopRunKey(run: { readonly first?: unknown; readonly inputs: readonly unknown[] } | undefined): string | null {
+  return run === undefined ? null : `${String(run.first ?? '')}:${run.inputs.length}`
+}
+
 function isDevReflectionRuntimeAllowed(): boolean {
   if (IS_PRODUCTION_BUILD) return false
   return process.env.NODE_ENV?.trim().toLowerCase() !== 'production'
@@ -2049,7 +2054,7 @@ export class AgentSessionService {
             const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
             if (meta?.kind !== 'clinician-assistant') return undefined
             const live = await api.snapshot(LiveDoc, api.conversationId, context)
-            const runKey = live?.run?.first !== undefined ? String(live.run.first) : null
+            const runKey = toolLoopRunKey(live?.run)
             const decision = toolLoopGuard.beforeCall(api.conversationId, call.name, call.arguments, runKey)
             if (!decision.allowed) {
               return { block: decision.reason }
@@ -2061,18 +2066,20 @@ export class AgentSessionService {
             const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
             if (meta?.kind !== 'clinician-assistant') return undefined
             const live = await api.snapshot(LiveDoc, api.conversationId, context)
-            const runKey = live?.run?.first !== undefined ? String(live.run.first) : null
-            const diagnosticCode = result.diagnostics?.find(d => d.code !== undefined)?.code
+            const runKey = toolLoopRunKey(live?.run)
+            const diagnostic = result.diagnostics?.find(d => d.code !== undefined)
+            const diagnosticCode = diagnostic?.code
+            // 工具抛出异常时正文为空，错误信息只在诊断里。
             const outputText = (result.output ?? [])
               .filter(item => item.type === 'text')
               .map(item => item.text)
-              .join('\n')
+              .join('\n') || (diagnostic?.message ?? '')
             const isError = result.isError === true
             const hint = toolLoopGuard.afterCall(
               api.conversationId,
               call.name,
               call.arguments,
-              { isError, text: outputText, diagnosticCode },
+              { isError, text: outputText, diagnosticCode: diagnosticCode === 'tool_error' ? undefined : diagnosticCode },
               runKey,
             )
             if (isError && (!hisToolNameSet.has(call.name) || diagnosticCode !== undefined)) {

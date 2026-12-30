@@ -8,6 +8,7 @@ import {
 } from '../src/modules/agent-runtime/application/ambient-trigger-service.ts'
 import { isDependentOrCorrectionTurn, type ConsultationFactsCollectionResult } from '../src/modules/agent-runtime/domain/ambient-reliability.ts'
 import { AmbientRunRepository } from '../src/modules/agent-runtime/infra/ambient-run-repository.ts'
+import { ChangesetProjectionService } from '../src/modules/clinical-proposal/application/changeset-projection.ts'
 
 const SCOPE = { workspaceId: 'ws', epoch: 'ep' }
 const CASE_ID = 'case-1'
@@ -53,6 +54,8 @@ describe('后台病历整理调度与分批起草', () => {
       segments: [] as Array<{ text: string; speaker: 'doctor' | 'patient' | 'other' | null; examLane?: boolean }>,
       factSubject: 'self' as 'self' | 'mother',
       factQuote: '活动后胸闷',
+      factConcept: 'symptom.chest-discomfort',
+      pendingNoteDrafts: [] as Array<{ fieldPath: string; value: string; stale?: boolean; turnId?: string }>,
       model: 'gpt-5-mini',
       aiTimeoutMs: undefined as number | undefined,
     }
@@ -73,7 +76,7 @@ describe('后台病历整理调度与分批起草', () => {
         version: state.factVersion, clues: [],
         facts: [{
           factId: '00000000-0000-4000-8000-000000000001', version: 1, subject: state.factSubject,
-          concept: 'symptom.chest-discomfort', status: 'present', q: {}, time: null, revisions: [],
+          concept: state.factConcept, status: 'present', q: {}, time: null, revisions: [],
           sources: [{ kind: 'patient', sessionId: CASE_ID, turn: 1, quote: state.factQuote }],
         }],
       }),
@@ -119,7 +122,18 @@ describe('后台病历整理调度与分批起草', () => {
                   payload: { items: [{ code: 'I20.9', display: '心绞痛' }] },
                 }],
               }
-            : null,
+            : state.pendingNoteDrafts.length > 0
+              ? {
+                  rev: 1, lastPreviewRev: null, lastPreviewAt: null,
+                  groups: [{
+                    groupKind: 'clinical-note', status: 'draft', payload: {},
+                    agentDrafts: state.pendingNoteDrafts.map((draft, index) => ({
+                      draftId: `old-${index}`, turnId: 'ambient-trigger:earlier', stale: false, rationale: '依据：「较早原话」· 第 1 版｜自述',
+                      sourceReferences: [{ reference: 'AmbientScribeSegment/amb-0.1', versionId: '1' }], ...draft,
+                    })),
+                  }],
+                }
+              : null,
         }),
         propose: ({ body }: { body: { proposals: Array<{ entries: ProposeDraftEntryInput[] }> } }) => {
           proposedEntries.push(...body.proposals[0]!.entries)
@@ -413,6 +427,93 @@ describe('后台病历整理调度与分批起草', () => {
     }
   })
 
+  it('医生说的话不作病史依据，但可支持评估与处置', async () => {
+    const fields = ['chiefComplaint', 'presentIllness', 'pastHistory', 'familyHistory', 'allergyHistory', 'assessment', 'disposition', 'followUp'] as const
+    for (const speaker of ['doctor', 'patient', null] as const) {
+      const h = harness()
+      h.state.segments = [{ text: '对青霉素过敏', speaker }]
+      h.hooks.draft = () => ({ summaryZh: '已整理', proposals: fields.map(field => ({
+        field, value: `${field} 正文`, rationale: '依据', sourceQuote: '对青霉素过敏', sourceKind: 'consultation',
+      })) })
+      h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+      await h.idle()
+      expect(h.proposedEntries.map(entry => entry.fieldPath.slice('clinicalNote.'.length)), String(speaker))
+        .toEqual(speaker === 'doctor' ? ['assessment', 'disposition', 'followUp'] : [...fields])
+      if (speaker === 'doctor') expect(h.latest().candidateOutcomes).toContainEqual({ field: 'allergyHistory', status: 'filtered', reason: 'source-not-patient' })
+    }
+  })
+
+  it('亲属的过敏与病史不写成患者本人的，仍可写入家族史', async () => {
+    const run = async (patch: (state: ReturnType<typeof harness>['state']) => void, sourceQuote: string) => {
+      const h = harness()
+      patch(h.state)
+      h.hooks.draft = () => ({ summaryZh: '已整理', proposals: (['pastHistory', 'familyHistory', 'allergyHistory'] as const).map(field => ({
+        field, value: `${field} 正文`, rationale: '依据', sourceQuote, sourceKind: 'consultation',
+      })) })
+      h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+      await h.idle()
+      return h.proposedEntries.map(entry => entry.fieldPath.slice('clinicalNote.'.length))
+    }
+    const fact = (factSubject: 'self' | 'mother', factQuote: string) => (state: ReturnType<typeof harness>['state']) => {
+      Object.assign(state, { factSubject, factQuote, factConcept: 'allergy.penicillin' })
+    }
+    expect(await run(fact('mother', '我妈对青霉素过敏'), '我妈对青霉素过敏')).toEqual(['familyHistory'])
+    expect(await run(fact('self', '我对青霉素过敏'), '我对青霉素过敏')).toEqual(['pastHistory', 'familyHistory', 'allergyHistory'])
+    for (const [text, own] of [['我爸对头孢过敏', false], ['他汀过敏，其他药不过敏', true]] as const) {
+      expect((await run(state => { state.segments = [{ text, speaker: 'patient' }] }, text)).includes('allergyHistory'), text).toBe(own)
+    }
+  })
+
+  it('整理不完整时不覆盖内容更全的待审草稿，保留原稿并可重试', async () => {
+    const pending = { fieldPath: 'clinicalNote.presentIllness', value: '胸闷三周。夜间加重。' }
+    const run = async (value: string, options: { speech: number; timeout: boolean; stale?: boolean }) => {
+      const h = harness()
+      h.state.speechCount = options.speech
+      h.state.pendingNoteDrafts = [{ ...pending, stale: options.stale === true }]
+      h.hooks.draft = call => {
+        if (call > 1 && options.timeout) throw new ChatCompletionsError('AI_TIMEOUT', 'timeout', { abortReason: 'timeout' })
+        return call > 1 ? { summaryZh: '无新增', proposals: [] } : speechProposal(value, `第 ${options.speech} 段听写原话`)
+      }
+      h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+      await h.idle()
+      return h
+    }
+    for (const options of [{ speech: 45, timeout: true }, { speech: 70, timeout: false }]) {
+      const kept = await run('胸闷三周。', options)
+      expect(kept.proposed).toEqual([])
+      expect(kept.latest()).toMatchObject({ status: 'completed', outcome: 'partial-applied', coverage: { truncated: true } })
+      expect(kept.latest().summary).toContain('保留原有草稿')
+      const extended = await run('胸闷三周。夜间加重。伴出汗。', options)
+      expect(extended.proposedEntries).toMatchObject([{ value: '胸闷三周。夜间加重。伴出汗。' }])
+      expect(extended.proposedEntries[0]!.sourceReferences).toContainEqual({ reference: 'AmbientScribeSegment/amb-0.1', versionId: '1' })
+    }
+    // 完整整理可以改写旧稿；已过期的旧稿不受保护。
+    expect((await run('胸闷三天。', { speech: 45, timeout: false })).proposed).toHaveLength(1)
+    expect((await run('胸闷三天。', { speech: 45, timeout: true, stale: true })).proposed).toHaveLength(1)
+  })
+
+  it('超出批次上限时以待审草稿为底稿续写', async () => {
+    const h = harness()
+    h.state.speechCount = 70
+    h.state.pendingNoteDrafts = [{ fieldPath: 'clinicalNote.presentIllness', value: '最早的内容。' }]
+    h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+    await h.idle()
+    expect(h.drafts[0]!.userPayload).toMatchObject({ currentFields: { presentIllness: '最早的内容。' } })
+  })
+
+  it('听写句段改标为不能作依据的说话人后，来源版本随之变化', () => {
+    const h = harness()
+    const version = (speaker: 'doctor' | 'patient' | 'other' | null, examLane = false) => {
+      h.state.segments = [{ text: '原话', speaker, examLane }]
+      return h.service.readDraftSourceVersion(doctor, CASE_ID, 'AmbientScribeSegment/amb-1.0')
+    }
+    // 停录时由未标自动标为患者不算变化，避免每次暂停都让草稿过期。
+    expect(version(null)).toBe(version('patient'))
+    expect(new Set([version('patient'), version('doctor'), version('other')]).size).toBe(3)
+    expect(version(null, true)).toBe(version('doctor', true))
+    expect(version('patient', true)).not.toBe(version('doctor', true))
+  })
+
   it('每个批次使用独立时限，前一批耗时不挤占后一批', async () => {
     const h = harness()
     h.state.speechCount = 45
@@ -426,5 +527,17 @@ describe('后台病历整理调度与分批起草', () => {
     await h.idle()
     expect(h.drafts).toHaveLength(3)
     expect(h.latest()).toMatchObject({ status: 'completed', coverage: { batchesRun: 3 } })
+  })
+})
+
+describe('口述查体草稿的过期判定', () => {
+  it.each([[undefined, false], ['1', false], ['2', true], ['3', true]] as const)('来源版本 %s 时过期为 %s', (version, stale) => {
+    const service = new ChangesetProjectionService({ draftSourceVersion: () => version } as never)
+    const draft = {
+      draftId: 'exam', stale: false, sourceReferences: [],
+      ambientSource: { sessionId: 'amb-0', seq: 1, startMs: 0, endMs: 10, examLane: true },
+    }
+    const result = service.evaluateDraftsStale({} as never, { subjectKind: 'outpatient', subjectId: 'case-1' } as never, [draft] as never, '2026-12-30T00:00:00.000Z')
+    expect(result).toMatchObject({ changed: stale, drafts: [{ stale }] })
   })
 })

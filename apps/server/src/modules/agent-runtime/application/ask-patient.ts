@@ -9,6 +9,7 @@ import type { StoredSessionMeta } from './agent-session-references.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
 
 const question = z.object({ message: z.string().trim().min(1).max(2000) }).strict()
+const codedError = z.object({ code: z.string(), message: z.string(), status: z.number().optional() })
 
 function forbidden() {
   return new AgentSessionError('AGENT_SESSION_FORBIDDEN', '本次就诊未授权助手代问或授权已失效', 403)
@@ -75,30 +76,39 @@ export class AskPatient {
       callers: ['model'], replay: 'unsafe',
       execute: async (raw, api) => {
         const { message } = question.parse(raw)
-        const meta = await resolve(api.conversationId)
-        const bound = meta && this.binding(meta)
-        if (!meta || !bound) throw forbidden()
-        const { context, target, encounterId } = bound
-        const key = createHash('sha256').update(JSON.stringify([meta.sessionId, api.taskId, api.callId])).digest('hex')
-        const { data } = await this.dialogue().ask({
-          context, encounterId, message, idempotencyKey: `ask-patient-${key}`,
-          expectedConsultationVersion: target.expectedConsultationVersion, expectedVersions: target.expectedVersions,
-        })
-        if (!('patientTurn' in data)) {
-          return {
-            output: [{
-              type: 'text',
-              text: JSON.stringify({
-                ok: true,
-                awaitingHuman: true,
-                pending: true,
-                doctorTurnMessage: data.doctorTurn.messageText,
-                message: '提问已写入问诊记录，当前等待真人患者回复；请勿重复提问或重试。',
-              }),
-            }],
+        try {
+          const meta = await resolve(api.conversationId)
+          const bound = meta && this.binding(meta)
+          if (!meta || !bound) throw forbidden()
+          const { context, target, encounterId } = bound
+          const key = createHash('sha256').update(JSON.stringify([meta.sessionId, api.taskId, api.callId])).digest('hex')
+          const { data } = await this.dialogue().ask({
+            context, encounterId, message, idempotencyKey: `ask-patient-${key}`,
+            expectedConsultationVersion: target.expectedConsultationVersion, expectedVersions: target.expectedVersions,
+          })
+          if (!('patientTurn' in data)) {
+            return {
+              output: [{
+                type: 'text',
+                text: JSON.stringify({
+                  ok: true,
+                  awaitingHuman: true,
+                  pending: true,
+                  doctorTurnMessage: data.doctorTurn.messageText,
+                  message: '提问已写入问诊记录，当前等待真人患者回复；请勿重复提问或重试。',
+                }),
+              }],
+            }
           }
+          return { output: [{ type: 'text', text: `助手代问　${data.doctorTurn.messageText}\n患者　${data.patientTurn.messageText}` }] }
+        } catch (error) {
+          // 保留错误码与状态：患者回复失败时医生提问可能已写入，守卫据此要求先核对再决定。
+          const failure = codedError.safeParse(error).data
+          if (failure === undefined) throw error
+          return { isError: true, output: [{ type: 'text', text: JSON.stringify({
+            status: failure.status, error: { code: failure.code, message: failure.message },
+          }) }] }
         }
-        return { output: [{ type: 'text', text: `助手代问　${data.doctorTurn.messageText}\n患者　${data.patientTurn.messageText}` }] }
       },
     })
   }

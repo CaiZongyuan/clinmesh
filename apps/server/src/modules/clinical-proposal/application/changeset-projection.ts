@@ -189,7 +189,16 @@ export class ChangesetProjectionService {
   ): { readonly drafts: ChangesetAgentDraftEntry[]; readonly changed: boolean } {
     let changed = false
     const evaluated = drafts.map(entry => {
-      if (entry.stale || entry.sourceReferences.length === 0) return entry
+      if (entry.stale) return entry
+      // 口述查体句段被改标为非医生时，据此起草的查体同样过期。
+      if (entry.ambientSource?.examLane && subject.subjectKind === 'outpatient') {
+        const reference = `AmbientScribeSegment/${entry.ambientSource.sessionId}.${entry.ambientSource.seq}`
+        const version = this.#ctx.draftSourceVersion?.(context, subject.subjectId, reference)
+        if (version !== undefined && version !== '1') {
+          changed = true
+          return { ...entry, stale: true, staleReason: `referenced-resource-updated:${reference}`, staleDetectedAt: now }
+        }
+      }
       for (const ref of entry.sourceReferences) {
         const parsedRef = parseResourceReference(ref.reference)
         if (parsedRef === undefined) continue
