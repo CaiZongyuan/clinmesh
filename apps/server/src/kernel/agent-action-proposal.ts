@@ -231,6 +231,7 @@ function resolveHttpPath(template: string, parsedInput: Record<string, unknown>)
 const NON_PATIENT_TIER2_OPERATIONS = new Set<string>([
   'admin.pci-case.prepare',
   'admin.authored-case-pack.prepare',
+  'admin.inpatient-monitoring-demo.prepare',
   'inpatient.pci-data.prepare',
   'registration.synthetic-case.start',
   'registration.synthetic-case.start-inpatient',

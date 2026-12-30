@@ -1217,4 +1217,129 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
     expect(screen.getByTestId('inpatient-queue-sort-select').getAttribute('data-sort-key')).toBe('admitted')
     expect(readOrder()).toEqual(['adm-new', 'adm-1', 'adm-2', 'adm-10'])
   })
+
+  it('出入量支持切换「自然日 00–24 / 护理日 07–07 / 滚动 24h」三种统计口径并实时重算汇总与三班拆解', async () => {
+    const user = userEvent.setup()
+    const fluidEntries = [
+      {
+        admissionId: 'adm-mon-1',
+        businessDay: '2026-08-23',
+        category: 'iv-infusion' as const,
+        direction: 'intake' as const,
+        id: 'f-prev-evening',
+        observationId: 'obs-f1',
+        observationVersion: '1',
+        provenanceId: 'prov-f1',
+        recordedAt: '2026-08-23T18:00:00+08:00',
+        recordedBy: 'nurse-1',
+        recordedByDisplay: '病区护士',
+        recordedByRole: 'ward-nurse' as const,
+        shiftCode: 'evening' as const,
+        volumeMl: 700,
+      },
+      {
+        admissionId: 'adm-mon-1',
+        businessDay: '2026-08-24',
+        category: 'oral' as const,
+        direction: 'intake' as const,
+        id: 'f-night-04',
+        observationId: 'obs-f2',
+        observationVersion: '1',
+        provenanceId: 'prov-f2',
+        recordedAt: '2026-08-24T04:00:00+08:00',
+        recordedBy: 'nurse-1',
+        recordedByDisplay: '病区护士',
+        recordedByRole: 'ward-nurse' as const,
+        shiftCode: 'night' as const,
+        volumeMl: 400,
+      },
+      {
+        admissionId: 'adm-mon-1',
+        businessDay: '2026-08-24',
+        category: 'iv-infusion' as const,
+        direction: 'intake' as const,
+        id: 'f-day-09',
+        observationId: 'obs-f3',
+        observationVersion: '1',
+        provenanceId: 'prov-f3',
+        recordedAt: '2026-08-24T09:00:00+08:00',
+        recordedBy: 'nurse-1',
+        recordedByDisplay: '病区护士',
+        recordedByRole: 'ward-nurse' as const,
+        shiftCode: 'day' as const,
+        volumeMl: 900,
+      },
+      {
+        admissionId: 'adm-mon-1',
+        businessDay: '2026-08-24',
+        category: 'urine' as const,
+        direction: 'output' as const,
+        id: 'f-day-11',
+        observationId: 'obs-f4',
+        observationVersion: '1',
+        provenanceId: 'prov-f4',
+        recordedAt: '2026-08-24T11:30:00+08:00',
+        recordedBy: 'nurse-1',
+        recordedByDisplay: '病区护士',
+        recordedByRole: 'ward-nurse' as const,
+        shiftCode: 'day' as const,
+        volumeMl: 350,
+      },
+    ]
+    const base = makeMonitoringBundle()
+    const customBundle = inpatientMonitoringBundleSchema.parse({
+      ...base,
+      businessDays: ['2026-08-23', '2026-08-24'],
+      dailyFluidBalances: [
+        { balanceAlert: 'none', businessDay: '2026-08-23', drainageMl: 0, entryCount: 1, ivInfusionMl: 700, netBalanceMl: 700, oliguriaAlert: false, oralMl: 0, totalIntakeMl: 700, totalOutputMl: 0, urineMl: 0 },
+        { balanceAlert: 'none', businessDay: '2026-08-24', drainageMl: 0, entryCount: 3, ivInfusionMl: 900, netBalanceMl: 950, oliguriaAlert: true, oralMl: 400, totalIntakeMl: 1300, totalOutputMl: 350, urineMl: 350 },
+      ],
+      fluidEntries,
+      summary: {
+        ...base.summary,
+        todayBusinessDay: '2026-08-24',
+        todayFluidBalance: { balanceAlert: 'none', businessDay: '2026-08-24', drainageMl: 0, entryCount: 3, ivInfusionMl: 900, netBalanceMl: 950, oliguriaAlert: true, oralMl: 400, totalIntakeMl: 1300, totalOutputMl: 350, urineMl: 350 },
+      },
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    function Harness() {
+      const write = useInpatientWriteIntent(doctorSession, async () => undefined)
+      return (
+        <InpatientMonitoring
+          bundle={customBundle}
+          error={null}
+          isPending={false}
+          locale="zh-CN"
+          onRetry={() => undefined}
+          session={doctorSession}
+          virtualTime="2026-08-24T12:00:00+08:00"
+          write={write}
+        />
+      )
+    }
+
+    render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
+
+    // 1. 默认「自然日 00–24」：08-24 含 04:00 (400) + 09:00 (900) - 11:30 (350) = +950 mL
+    const fluidCard = screen.getByTestId('inpatient-fluid-io-card')
+    expect(fluidCard.textContent).toContain('08-24')
+    expect(fluidCard.textContent).toContain('净 +950 mL')
+
+    // 2. 切至「护理日 07–07」：04:00 归入前一日 08-23（700 + 400 = +1100），08-24 仅含 09:00 - 11:30 = +550 mL
+    await user.click(screen.getByRole('button', { name: '护理日 07–07' }))
+    expect(screen.getByTestId('fluid-kpi-mode-badge').textContent).toBe('08-24 07–07')
+    expect(fluidCard.textContent).toContain('07:00–次日07:00')
+    expect(fluidCard.textContent).toContain('净 +1100 mL')
+    expect(fluidCard.textContent).toContain('净 +550 mL')
+
+    // 3. 切至「滚动 24h」：覆盖 08-23 12:00 ~ 08-24 12:00，总入 2000 / 总出 350 / 净 +1650，并按三班拆解
+    await user.click(screen.getByRole('button', { name: '滚动 24h' }))
+    expect(screen.getByTestId('fluid-kpi-mode-badge').textContent).toBe('滚动 24h')
+    const rollingPanel = screen.getByTestId('fluid-rolling-24h-panel')
+    expect(rollingPanel.textContent).toContain('净平衡 +1650 mL')
+    expect(screen.getByTestId('fluid-rolling-shift-day').textContent).toContain('净 +550 mL')
+    expect(screen.getByTestId('fluid-rolling-shift-evening').textContent).toContain('净 +700 mL')
+    expect(screen.getByTestId('fluid-rolling-shift-night').textContent).toContain('净 +400 mL')
+  })
 })

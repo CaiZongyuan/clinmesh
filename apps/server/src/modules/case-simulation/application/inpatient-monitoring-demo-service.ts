@@ -51,12 +51,36 @@ const DEMO_BED_SPECS = [
   },
 ] as const
 
+function formatShanghaiOffsetIso(epochMs: number): string {
+  const shanghai = new Date(epochMs + 8 * 3_600_000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}:${pad(shanghai.getUTCSeconds())}+08:00`
+}
+
 function shiftShanghaiIso(baseIso: string, hoursDelta: number): string {
   const baseMs = Date.parse(baseIso)
   const targetMs = baseMs + Math.round(hoursDelta * 3_600_000)
-  const shanghai = new Date(targetMs + 8 * 3_600_000)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}:${pad(shanghai.getUTCSeconds())}+08:00`
+  return formatShanghaiOffsetIso(targetMs)
+}
+
+/**
+ * Returns the next Shanghai calendar day (`YYYY-MM-DD`, strictly after `afterIso`'s Shanghai date)
+ * at the requested Shanghai local hour/minute, guaranteeing at least one Shanghai midnight is crossed
+ * regardless of what hour of day the administrator triggers the demo preparation.
+ */
+function resolveNextShanghaiDayTime(afterIso: string, hour: number, minute = 0): string {
+  const shanghai = new Date(Date.parse(afterIso) + 8 * 3_600_000)
+  const nextDayUtcMidnightMs = Date.UTC(
+    shanghai.getUTCFullYear(),
+    shanghai.getUTCMonth(),
+    shanghai.getUTCDate() + 1,
+    0,
+    0,
+    0,
+  )
+  // Convert Shanghai local wall time on that next day back to UTC epoch ms (-8h)
+  const targetMs = nextDayUtcMidnightMs + (hour - 8) * 3_600_000 + minute * 60_000
+  return formatShanghaiOffsetIso(targetMs)
 }
 
 /**
@@ -260,7 +284,8 @@ export class InpatientMonitoringDemoService {
       })
 
       // 5. T1 (+5h): 3床 林建国完成冠脉造影；1床 周秀兰入科分床、确诊与基线准备
-      advanceClockTo(shiftShanghaiIso(baseVirtualIso, 5))
+      const t1Iso = shiftShanghaiIso(baseVirtualIso, 5)
+      advanceClockTo(t1Iso)
       await this.#runInpatientAngiographyProcedure({
         admissionId: linAdmitted.admissionId,
         doctor,
@@ -268,7 +293,6 @@ export class InpatientMonitoringDemoService {
         note: '择期冠脉造影术完成，前降支中段 85% 狭窄（FFR 0.72），术程顺利，返病房后生命体征平稳。',
         patientName: linAdmitted.patientName,
         pharmacy,
-        plannedFor: shiftShanghaiIso(baseVirtualIso, 5),
         standbyAdHocPci: false,
         wardNurse,
       })
@@ -290,8 +314,9 @@ export class InpatientMonitoringDemoService {
         wardNurse,
       })
 
-      // 6. T2 (+23h，次日 08:00): 跨午夜生成当日执行单 → 完成发药与 MAR 给药；1床 周秀兰阶段 1 冠脉造影（进入 standby-pci，回报 FFR=0.86）
-      advanceClockTo(shiftShanghaiIso(baseVirtualIso, 23))
+      // 6. T2 (严格跨过上海午夜后的次日 08:00): 生成当日执行单 → 完成发药与 MAR 给药；1床 周秀兰阶段 1 冠脉造影（进入 standby-pci，回报 FFR=0.86）
+      const t2Iso = resolveNextShanghaiDayTime(inpatient.virtualTime(actor), 8, 0)
+      advanceClockTo(t2Iso)
       this.#fulfillDueInpatientExecutions(pharmacy, pharmacist, wardNurse, zhouAdmitted.admissionId)
       this.#fulfillDueInpatientExecutions(pharmacy, pharmacist, wardNurse, zhaoAdmitted.admissionId)
       this.#fulfillDueInpatientExecutions(pharmacy, pharmacist, wardNurse, linAdmitted.admissionId)
@@ -303,13 +328,13 @@ export class InpatientMonitoringDemoService {
         note: '阶段 1 冠脉造影及 FFR 测定完成，等待同台决策。',
         patientName: zhouAdmitted.patientName,
         pharmacy,
-        plannedFor: shiftShanghaiIso(baseVirtualIso, 23),
         standbyAdHocPci: true,
         wardNurse,
       })
 
-      // 7. T3 (+27h，次日 12:00): 为 2床 赵德明复查次日肾功/血钾（命中 Case Truth repeat 阶段）并灌入 3 床梯度监护数据（含赵德明 7 天演变轨迹）
-      advanceClockTo(shiftShanghaiIso(baseVirtualIso, 27))
+      // 7. T3 (同一上海日 12:00 +08:00): 为 2床 赵德明复查次日肾功/血钾（命中 Case Truth repeat 阶段）并灌入 3 床梯度监护数据（含赵德明 7 天演变轨迹）
+      const t3Iso = shiftShanghaiIso(t2Iso, 4)
+      advanceClockTo(t3Iso)
       await this.#seedInpatientFollowupLabs({
         admissionId: zhaoAdmitted.admissionId,
         diagnostics,
@@ -832,7 +857,6 @@ export class InpatientMonitoringDemoService {
     readonly note: string
     readonly patientName: string
     readonly pharmacy: PharmacyPort
-    readonly plannedFor: string
     readonly standbyAdHocPci: boolean
     readonly wardNurse: ActorContext
   }): Promise<void> {
@@ -841,6 +865,8 @@ export class InpatientMonitoringDemoService {
     if (angioProc === undefined) return
 
     const detailForSurgery = input.inpatient.detail(input.doctor, input.admissionId)
+    // 实时虚拟时钟会随系统墙钟毫秒递增，按当前虚拟时间加 5 分钟余量排程，避免 INPATIENT_SURGERY_TIME_CONFLICT。
+    const plannedFor = shiftShanghaiIso(input.inpatient.virtualTime(input.doctor), 5 / 60)
     const req = input.inpatient.requestSurgery(
       input.doctor,
       {
@@ -849,7 +875,7 @@ export class InpatientMonitoringDemoService {
         catalogVersion: angioProc.version,
         encounterVersion: detailForSurgery.admission.versionId,
         locationId: 'location-catheterization-lab',
-        plannedFor: input.plannedFor,
+        plannedFor,
         preopOrderPolicy: 'continue-active',
         procedureId: angioProc.id,
         reason: input.standbyAdHocPci

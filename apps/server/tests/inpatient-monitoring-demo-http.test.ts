@@ -25,7 +25,7 @@ afterEach(async () => {
   }
 })
 
-async function createRuntime() {
+async function createRuntime(options?: { readonly now?: () => Date }) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-inpatient-mon-demo-'))
   tempDirs.push(dir)
   const password = `Test-${randomUUID()}-Aa1!`
@@ -37,6 +37,7 @@ async function createRuntime() {
     demoPassword: password,
     demoProfile: 'full-hospital',
     migrationMode: 'apply',
+    ...(options?.now === undefined ? {} : { now: options.now }),
     skipStartupExamVerification: true,
     trustedOrigins: [ORIGIN],
   })
@@ -156,6 +157,16 @@ describe('Issue #1162: full-hospital 管理员一键准备 3 床梯度住院监�
       oliguriaAlert: true,
       urineMl: 380,
     })
+    expect(zhaoMon.summary.rolling24hFluidBalance).toMatchObject({
+      balanceAlert: 'positive-overload',
+      netBalanceMl: 2170,
+      totalIntakeMl: 3500,
+      totalOutputMl: 1330,
+      urineMl: 1330,
+    })
+    expect(zhaoMon.summary.rolling24hFluidBalance?.byShift.day.entryCount).toBeGreaterThan(0)
+    expect(zhaoMon.summary.rolling24hFluidBalance?.byShift.evening.entryCount).toBeGreaterThan(0)
+    expect(zhaoMon.summary.rolling24hFluidBalance?.byShift.night.entryCount).toBeGreaterThan(0)
 
     // 6. 1床 周秀兰包含穿刺点护理交班与窦缓 HR 51
     const zhouMonRes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${bed1.admissionId}/monitoring`, {
@@ -195,5 +206,56 @@ describe('Issue #1162: full-hospital 管理员一键准备 3 床梯度住院监�
     })
     expect(conflictRes.status).toBe(409)
     expect(apiErrorSchema.parse(await conflictRes.json()).error.code).toBe('INPATIENT_MONITORING_DEMO_WARD_NOT_EMPTY')
+  }, 60_000)
+
+  it('在晚间（19:41 +08:00）且系统墙钟实时推进的环境下准备 3 床演示病例不会触发计划手术时间冲突，且终点锚定北京时间 12:00', async () => {
+    // 模拟真实运行服务：起始于北京时间 19:41:12.456，每次读取墙钟推进 +250ms
+    let wallMs = Date.parse('2026-12-30T19:41:12.456+08:00')
+    const { password, runtime } = await createRuntime({
+      now: () => {
+        wallMs += 250
+        return new Date(wallMs)
+      },
+    })
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const doctorCookie = await signIn(runtime, 'inpatient-doctor@demo.clinmesh.local', password)
+
+    const session = (await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json()) as { actor: { epoch: string } }
+
+    const prepareRes = await runtime.app.request('/api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': randomUUID(),
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ input: { expectedEpoch: session.actor.epoch } }),
+    })
+    expect(prepareRes.status, await prepareRes.clone().text()).toBe(200)
+    const prepared = inpatientMonitoringDemoPrepareResponseSchema.parse(await prepareRes.json())
+    expect(prepared.data.beds).toHaveLength(3)
+
+    // 验证终点锚定在北京时间 12:xx（不会落到凌晨导致今日出入量跨自然日拆分）
+    const shanghaiHour = Number(
+      new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
+        .format(new Date(prepared.data.virtualTime)),
+    )
+    expect(shanghaiHour).toBe(12)
+
+    const zhaoBed = prepared.data.beds.find(bed => bed.patientName === '赵德明')!
+    const zhaoMonRes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${zhaoBed.admissionId}/monitoring`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(zhaoMonRes.status).toBe(200)
+    const zhaoMon = inpatientMonitoringBundleSchema.parse(await zhaoMonRes.json())
+    expect(zhaoMon.summary.todayFluidBalance).toMatchObject({
+      balanceAlert: 'positive-overload',
+      netBalanceMl: 1570,
+      oliguriaAlert: true,
+      urineMl: 380,
+    })
   }, 60_000)
 })

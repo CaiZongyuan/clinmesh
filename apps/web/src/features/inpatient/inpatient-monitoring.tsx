@@ -3,9 +3,16 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import type { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import type { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import type {
+  InpatientFluidBalanceMode,
   InpatientGlucoseSlot,
   InpatientMonitoringBundle,
 } from '@clinmesh/contracts/inpatient-monitoring'
+import {
+  NURSING_DAY_BOUNDARY_HOUR,
+  resolveShanghaiFluidStatDay,
+  summarizeFluidBalancesByBoundary,
+  summarizeRolling24hFluidBalance,
+} from '@clinmesh/core/inpatient-monitoring'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
@@ -267,10 +274,38 @@ export function InpatientMonitoring({
 
   const [selectedRange, setSelectedRange] = useState<[string, string] | null | undefined>(undefined)
   const [vitalsView, setVitalsView] = useState<'chart' | 'three-test' | 'table'>('chart')
+  const [fluidBalanceMode, setFluidBalanceMode] = useState<InpatientFluidBalanceMode>('natural-day')
   const [vitalDialogOpen, setVitalDialogOpen] = useState(false)
   const [fluidDialogOpen, setFluidDialogOpen] = useState(false)
   const [glucoseDialogOpen, setGlucoseDialogOpen] = useState(false)
   const [careDialogOpen, setCareDialogOpen] = useState(false)
+
+  const nursingDayFluidBalances = useMemo(
+    () => (
+      bundle
+        ? summarizeFluidBalancesByBoundary(bundle.fluidEntries, { boundaryHour: NURSING_DAY_BOUNDARY_HOUR })
+        : []
+    ),
+    [bundle],
+  )
+
+  const rollingAnchorIso = useMemo(() => {
+    if (virtualTime && !Number.isNaN(Date.parse(virtualTime))) return virtualTime
+    const latestEntryIso = bundle?.fluidEntries.at(-1)?.recordedAt ?? bundle?.vitalSignsHistory.at(-1)?.recordedAt
+    if (latestEntryIso) return latestEntryIso
+    return bundle ? `${bundle.summary.todayBusinessDay}T12:00:00+08:00` : null
+  }, [bundle, virtualTime])
+
+  const rolling24hBalance = useMemo(() => {
+    if (!bundle || !rollingAnchorIso) return null
+    if (
+      bundle.summary.rolling24hFluidBalance
+      && (!virtualTime || Math.abs(Date.parse(bundle.summary.rolling24hFluidBalance.windowEnd) - Date.parse(rollingAnchorIso)) < 60_000)
+    ) {
+      return bundle.summary.rolling24hFluidBalance
+    }
+    return summarizeRolling24hFluidBalance(bundle.fluidEntries, rollingAnchorIso)
+  }, [bundle, rollingAnchorIso, virtualTime])
 
   const marExecutions = useMemo<InpatientMarSwimlaneItem[]>(() => {
     if (!clinical) return []
@@ -347,9 +382,22 @@ export function InpatientMonitoring({
     { label: t('全部住院日', 'Full stay'), value: null },
   ]
 
+  const activeModeDailyBalances = fluidBalanceMode === 'nursing-day-07'
+    ? nursingDayFluidBalances
+    : bundle.dailyFluidBalances
+
   const filteredVitals = bundle.vitalSignsHistory.filter(item => businessDayInRange(item.businessDay, effectiveRange))
-  const filteredFluids = bundle.fluidEntries.filter(item => businessDayInRange(item.businessDay, effectiveRange))
-  const filteredFluidBalances = bundle.dailyFluidBalances.filter(item => businessDayInRange(item.businessDay, effectiveRange))
+  const filteredFluids = fluidBalanceMode === 'rolling-24h' && rolling24hBalance !== null
+    ? bundle.fluidEntries.filter((item) => {
+        const ts = Date.parse(item.recordedAt)
+        return !Number.isNaN(ts)
+          && ts >= Date.parse(rolling24hBalance.windowStart)
+          && ts <= Date.parse(rolling24hBalance.windowEnd)
+      })
+    : fluidBalanceMode === 'nursing-day-07'
+      ? bundle.fluidEntries.filter(item => businessDayInRange(resolveShanghaiFluidStatDay(item.recordedAt, NURSING_DAY_BOUNDARY_HOUR), effectiveRange))
+      : bundle.fluidEntries.filter(item => businessDayInRange(item.businessDay, effectiveRange))
+  const filteredFluidBalances = activeModeDailyBalances.filter(item => businessDayInRange(item.businessDay, effectiveRange))
   const filteredGlucose = bundle.glucoseReadings.filter(item => businessDayInRange(item.businessDay, effectiveRange))
   const filteredCare = bundle.dailyCareEntries
     .filter(item => businessDayInRange(item.businessDay, effectiveRange))
@@ -365,9 +413,28 @@ export function InpatientMonitoring({
     && filteredVitals.length > 0
     && resolveTrackVisible(GLUCOSE_TRACK_DEF, filteredGlucose.length > 0, trackOverrides)
 
-  const activeFluidBalance = singleFocusedDay !== null
-    ? bundle.dailyFluidBalances.find(item => item.businessDay === singleFocusedDay) ?? null
-    : filteredFluidBalances.at(-1) ?? summary.todayFluidBalance
+  const activeDailyFluidBalance = singleFocusedDay !== null
+    ? activeModeDailyBalances.find(item => item.businessDay === singleFocusedDay) ?? null
+    : filteredFluidBalances.at(-1) ?? (fluidBalanceMode === 'nursing-day-07' ? nursingDayFluidBalances.at(-1) ?? null : summary.todayFluidBalance)
+
+  const activeFluidBalance = fluidBalanceMode === 'rolling-24h'
+    ? (rolling24hBalance && rolling24hBalance.entryCount > 0 ? rolling24hBalance : null)
+    : activeDailyFluidBalance
+  const activeFluidBadgeLabel = fluidBalanceMode === 'rolling-24h'
+    ? t('滚动 24h', 'Rolling 24h')
+    : activeDailyFluidBalance
+      ? (fluidBalanceMode === 'nursing-day-07'
+          ? `${formatShortShanghaiDay(activeDailyFluidBalance.businessDay)} 07–07`
+          : formatShortShanghaiDay(activeDailyFluidBalance.businessDay))
+      : null
+  const fluidModeDescription = fluidBalanceMode === 'nursing-day-07'
+    ? t('三甲护理统计日口径：每日 07:00–次日 07:00（北京时间），早交班与三测单同口径汇总', 'Tertiary nursing-day cutoff: 07:00–next day 07:00 (UTC+8)')
+    : fluidBalanceMode === 'rolling-24h' && rolling24hBalance
+      ? t(
+          `滚动 24h 实时窗口：${formatShanghaiMinute(rolling24hBalance.windowStart).slice(5)} 至 ${formatShanghaiMinute(rolling24hBalance.windowEnd).slice(5)}（北京时间）`,
+          `Rolling 24h window: ${formatShanghaiMinute(rolling24hBalance.windowStart).slice(5)} – ${formatShanghaiMinute(rolling24hBalance.windowEnd).slice(5)} (UTC+8)`,
+        )
+      : t('自然日口径：每日 00:00–24:00（北京时间），与床日费及自然日三测单列一致', 'Natural day cutoff: 00:00–24:00 (UTC+8), aligned with daily bed fees')
 
   const glucoseGridDay = singleFocusedDay
     ?? filteredGlucose.at(-1)?.businessDay
@@ -558,9 +625,9 @@ export function InpatientMonitoring({
                 <DropletsIcon aria-hidden="true" className="size-3.5 text-info" />
                 {t('24h 出入量平衡', '24h fluid balance')}
               </CardTitle>
-              {activeFluidBalance ? (
-                <Badge variant="outline" className="tabular-nums">
-                  {formatShortShanghaiDay(activeFluidBalance.businessDay)}
+              {activeFluidBadgeLabel ? (
+                <Badge variant="outline" className="tabular-nums" data-testid="fluid-kpi-mode-badge">
+                  {activeFluidBadgeLabel}
                 </Badge>
               ) : null}
             </div>
@@ -743,7 +810,8 @@ export function InpatientMonitoring({
             <Suspense fallback={<Skeleton className="h-64 w-full" />}>
               <InpatientThreeTestSheet
                 businessDays={bundle.businessDays}
-                dailyFluidBalances={bundle.dailyFluidBalances}
+                dailyFluidBalances={activeModeDailyBalances}
+                fluidBoundaryLabel={fluidBalanceMode === 'nursing-day-07' ? '07–07' : undefined}
                 locale={locale}
                 printMeta={printMeta}
                 vitals={bundle.vitalSignsHistory}
@@ -805,55 +873,132 @@ export function InpatientMonitoring({
       {/* Row 3: 24h Fluid I/O & POCT Bedside Glucose */}
       <div className="grid gap-4 lg:grid-cols-2">
         {/* Fluid I/O Card */}
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
-            <div>
-              <CardTitle className="text-sm">{t('24h 出入量明细与日汇总', '24h fluid intake & output')}</CardTitle>
-              <CardDescription className="text-xs">
-                {t('用于造影术后水化、心衰容量负荷与少尿监测', 'Tracks post-procedure hydration, fluid balance, and urine output')}
-              </CardDescription>
+        <Card data-testid="inpatient-fluid-io-card">
+          <CardHeader className="flex flex-col gap-2 pb-3">
+            <div className="flex flex-row flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-sm">{t('24h 出入量明细与日汇总', '24h fluid intake & output')}</CardTitle>
+                <CardDescription className="text-xs">
+                  {fluidModeDescription}
+                </CardDescription>
+              </div>
+              {canWrite ? (
+                <Button type="button" size="xs" variant="outline" disabled={write.blocked} onClick={() => setFluidDialogOpen(true)}>
+                  <PlusIcon aria-hidden="true" data-icon="inline-start" />
+                  {t('新增', 'Add')}
+                </Button>
+              ) : null}
             </div>
-            {canWrite ? (
-              <Button type="button" size="xs" variant="outline" disabled={write.blocked} onClick={() => setFluidDialogOpen(true)}>
-                <PlusIcon aria-hidden="true" data-icon="inline-start" />
-                {t('新增', 'Add')}
-              </Button>
-            ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <ToggleGroup
+                aria-label={t('切换出入量统计口径', 'Switch fluid balance statistical cutoff')}
+                data-testid="fluid-balance-mode-switch"
+                data-view-switch=""
+                size="sm"
+                value={[fluidBalanceMode]}
+                variant="outline"
+                onValueChange={(vals) => {
+                  const first = vals[0]
+                  if (first === 'natural-day' || first === 'nursing-day-07' || first === 'rolling-24h') {
+                    setFluidBalanceMode(first)
+                  }
+                }}
+              >
+                <ToggleGroupItem value="natural-day">{t('自然日 00–24', 'Day 00–24')}</ToggleGroupItem>
+                <ToggleGroupItem value="nursing-day-07">{t('护理日 07–07', 'Nursing 07–07')}</ToggleGroupItem>
+                <ToggleGroupItem value="rolling-24h">{t('滚动 24h', 'Rolling 24h')}</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {fluidChartInMultiTrack ? (
-              <p className="rounded-md border border-dashed bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-                {t('24h 出入量与净平衡趋势曲线已同步至上方多轨监护区，可在「轨道显示」中随时开关。', '24h fluid trend is synced in the multi-track board above (toggleable via Tracks).')}
-              </p>
-            ) : (
-              <Suspense fallback={<Skeleton className="h-36 w-full" />}>
-                <InpatientFluidIoChart balances={filteredFluidBalances} locale={locale} />
-              </Suspense>
-            )}
-            {filteredFluidBalances.length > 0 ? (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {filteredFluidBalances.slice(-2).map(bal => (
-                  <div key={bal.businessDay} className="rounded-md border bg-muted/20 p-2.5 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium tabular-nums">{formatShortShanghaiDay(bal.businessDay)}</span>
-                      <span className={cn(
-                        'font-semibold tabular-nums',
-                        bal.balanceAlert !== 'none' ? 'text-warning' : 'text-foreground',
-                      )}>
-                        {t('净', 'Net')} {bal.netBalanceMl >= 0 ? '+' : ''}{bal.netBalanceMl} mL
-                      </span>
-                    </div>
-                    <p className="mt-1 tabular-nums text-muted-foreground">
-                      {t('入', 'In')} {bal.totalIntakeMl} · {t('出', 'Out')} {bal.totalOutputMl} · {t('尿', 'Urine')} {bal.urineMl} mL
-                    </p>
+            {fluidBalanceMode === 'rolling-24h' && rolling24hBalance ? (
+              <div className="space-y-2 rounded-md border bg-muted/20 p-3 text-xs" data-testid="fluid-rolling-24h-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium tabular-nums text-foreground">
+                    {t('滚动 24h 累计', 'Rolling 24h total')} · {formatShanghaiMinute(rolling24hBalance.windowStart).slice(5)} → {formatShanghaiMinute(rolling24hBalance.windowEnd).slice(5)}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {rolling24hBalance.oliguriaAlert ? (
+                      <Badge variant="outline" className="border-warning/50 bg-warning/10 text-warning">
+                        {t(`少尿 ${rolling24hBalance.urineMl} mL`, `Oliguria ${rolling24hBalance.urineMl} mL`)}
+                      </Badge>
+                    ) : null}
+                    <span className={cn(
+                      'font-semibold tabular-nums',
+                      rolling24hBalance.balanceAlert !== 'none' ? 'text-warning' : 'text-foreground',
+                    )}>
+                      {t('净平衡', 'Net')} {rolling24hBalance.netBalanceMl >= 0 ? '+' : ''}{rolling24hBalance.netBalanceMl} mL
+                    </span>
                   </div>
-                ))}
+                </div>
+                <p className="tabular-nums text-muted-foreground">
+                  {t('总入量', 'Intake')} {rolling24hBalance.totalIntakeMl} mL（{t('经口', 'Oral')} {rolling24hBalance.oralMl} / {t('输液', 'IV')} {rolling24hBalance.ivInfusionMl}）· {t('总出量', 'Output')} {rolling24hBalance.totalOutputMl} mL（{t('尿量', 'Urine')} {rolling24hBalance.urineMl}）
+                </p>
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  {([
+                    ['day', t('白班 08–16', 'Day 08–16')],
+                    ['evening', t('晚班 16–24', 'Evening 16–24')],
+                    ['night', t('夜班 00–08', 'Night 00–08')],
+                  ] as const).map(([shiftKey, label]) => {
+                    const bucket = rolling24hBalance.byShift[shiftKey]
+                    return (
+                      <div key={shiftKey} className="rounded border bg-background/80 p-2" data-testid={`fluid-rolling-shift-${shiftKey}`}>
+                        <p className="text-[11px] font-medium text-muted-foreground">{label}</p>
+                        <p className="mt-0.5 font-semibold tabular-nums text-foreground">
+                          {t('净', 'Net')} {bucket.netBalanceMl >= 0 ? '+' : ''}{bucket.netBalanceMl} mL
+                        </p>
+                        <p className="text-[11px] tabular-nums text-muted-foreground">
+                          {t('入', 'In')} {bucket.intakeMl} / {t('出', 'Out')} {bucket.outputMl}
+                        </p>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
-            ) : null}
+            ) : (
+              <>
+                {fluidChartInMultiTrack ? (
+                  <p className="rounded-md border border-dashed bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                    {t('24h 出入量与净平衡趋势曲线已同步至上方多轨监护区，可在「轨道显示」中随时开关。', '24h fluid trend is synced in the multi-track board above (toggleable via Tracks).')}
+                  </p>
+                ) : (
+                  <Suspense fallback={<Skeleton className="h-36 w-full" />}>
+                    <InpatientFluidIoChart balances={filteredFluidBalances} locale={locale} />
+                  </Suspense>
+                )}
+                {filteredFluidBalances.length > 0 ? (
+                  <div className="grid gap-2 sm:grid-cols-2" data-testid="fluid-daily-summary-grid">
+                    {filteredFluidBalances.slice(-2).map(bal => (
+                      <div key={bal.businessDay} className="rounded-md border bg-muted/20 p-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-medium tabular-nums">
+                            {formatShortShanghaiDay(bal.businessDay)}
+                            {fluidBalanceMode === 'nursing-day-07' ? (
+                              <span className="ml-1 text-[10px] font-normal text-muted-foreground">07:00–次日07:00</span>
+                            ) : null}
+                          </span>
+                          <span className={cn(
+                            'font-semibold tabular-nums',
+                            bal.balanceAlert !== 'none' ? 'text-warning' : 'text-foreground',
+                          )}>
+                            {t('净', 'Net')} {bal.netBalanceMl >= 0 ? '+' : ''}{bal.netBalanceMl} mL
+                          </span>
+                        </div>
+                        <p className="mt-1 tabular-nums text-muted-foreground">
+                          {t('入', 'In')} {bal.totalIntakeMl} · {t('出', 'Out')} {bal.totalOutputMl} · {t('尿', 'Urine')} {bal.urineMl} mL
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            )}
 
             {filteredFluids.length === 0 ? (
               <p className="py-3 text-center text-xs text-muted-foreground">
-                {t('当前时段暂无出入量明细。', 'No fluid I/O records in this range.')}
+                {fluidBalanceMode === 'rolling-24h'
+                  ? t('近 24 小时滚动窗口内暂无出入量明细。', 'No fluid I/O records in the rolling 24h window.')
+                  : t('当前时段暂无出入量明细。', 'No fluid I/O records in this range.')}
               </p>
             ) : (
               <ul className="divide-y rounded-md border text-xs">
@@ -865,6 +1010,9 @@ export function InpatientMonitoring({
                         className={entry.direction === 'intake' ? 'border-info/40 bg-info/10 text-info' : 'border-primary/40 bg-primary/10 text-primary'}
                       >
                         {fluidDirectionLabel(entry.direction, locale)}
+                      </Badge>
+                      <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                        {shiftLabel(entry.shiftCode, locale)}
                       </Badge>
                       <span className="font-medium">{fluidCategoryLabel(entry.category, locale)}</span>
                       <span className="font-semibold tabular-nums">

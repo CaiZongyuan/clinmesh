@@ -60,9 +60,15 @@ test('Issue #1160: 管理员一键准备 3 床住院监护演示病例 -> 病区
   await expect(page.getByTestId('monitoring-track-vitals-core')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId('mews-breakdown-grid')).toBeVisible()
 
-  // 切换至标准三测单核验 6 时点可打印表格
+  // 切换至标准三测单核验 6 时点可打印表格，并验证出入量「护理日 07–07 / 滚动 24h」统计口径切换
   await page.getByRole('button', { name: '标准三测单', exact: true }).click()
   await expect(page.getByTestId('inpatient-three-test-sheet')).toBeVisible()
+  const fluidModeSwitch = page.getByTestId('fluid-balance-mode-switch')
+  await fluidModeSwitch.getByRole('button', { name: '护理日 07–07', exact: true }).click()
+  await expect(page.getByTestId('fluid-kpi-mode-badge')).toContainText('07–07')
+  await fluidModeSwitch.getByRole('button', { name: '滚动 24h', exact: true }).click()
+  await expect(page.getByTestId('fluid-rolling-24h-panel')).toBeVisible()
+  await fluidModeSwitch.getByRole('button', { name: '自然日 00–24', exact: true }).click()
 
   // 核验右栏床旁安全红线（低氧 + 容量正平衡/少尿 + CKD 3b+）
   const redlines = page.getByTestId('inpatient-redlines-section')

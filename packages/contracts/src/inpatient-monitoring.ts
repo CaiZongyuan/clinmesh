@@ -140,6 +140,18 @@ export type InpatientFluidIoEntry = z.infer<typeof inpatientFluidIoEntrySchema>
 export const inpatientFluidBalanceAlertSchema = z.enum(['none', 'positive-overload', 'negative-deficit'])
 export type InpatientFluidBalanceAlert = z.infer<typeof inpatientFluidBalanceAlertSchema>
 
+export const inpatientFluidBalanceModeSchema = z.enum(['natural-day', 'nursing-day-07', 'rolling-24h'])
+export type InpatientFluidBalanceMode = z.infer<typeof inpatientFluidBalanceModeSchema>
+
+export const inpatientFluidShiftBucketSchema = z.object({
+  entryCount: z.number().int().nonnegative(),
+  intakeMl: z.number().int().nonnegative(),
+  netBalanceMl: z.number().int(),
+  outputMl: z.number().int().nonnegative(),
+  urineMl: z.number().int().nonnegative(),
+}).strict()
+export type InpatientFluidShiftBucket = z.infer<typeof inpatientFluidShiftBucketSchema>
+
 export const inpatientDailyFluidBalanceSchema = z.object({
   balanceAlert: inpatientFluidBalanceAlertSchema,
   businessDay: businessDaySchema,
@@ -154,6 +166,27 @@ export const inpatientDailyFluidBalanceSchema = z.object({
   urineMl: z.number().int().nonnegative(),
 }).strict()
 export type InpatientDailyFluidBalance = z.infer<typeof inpatientDailyFluidBalanceSchema>
+
+export const inpatientRollingFluidBalanceSchema = z.object({
+  balanceAlert: inpatientFluidBalanceAlertSchema,
+  byShift: z.object({
+    day: inpatientFluidShiftBucketSchema,
+    evening: inpatientFluidShiftBucketSchema,
+    night: inpatientFluidShiftBucketSchema,
+  }).strict(),
+  drainageMl: z.number().int().nonnegative(),
+  entryCount: z.number().int().nonnegative(),
+  ivInfusionMl: z.number().int().nonnegative(),
+  netBalanceMl: z.number().int(),
+  oliguriaAlert: z.boolean(),
+  oralMl: z.number().int().nonnegative(),
+  totalIntakeMl: z.number().int().nonnegative(),
+  totalOutputMl: z.number().int().nonnegative(),
+  urineMl: z.number().int().nonnegative(),
+  windowEnd: z.iso.datetime({ offset: true }),
+  windowStart: z.iso.datetime({ offset: true }),
+}).strict()
+export type InpatientRollingFluidBalance = z.infer<typeof inpatientRollingFluidBalanceSchema>
 
 export const inpatientGlucoseSlotSchema = z.enum([
   'fasting',
@@ -318,6 +351,7 @@ export const inpatientMonitoringSummarySchema = z.object({
   latestGlucose: inpatientGlucoseReadingSchema.nullable(),
   latestMews: inpatientMewsScoreSchema.nullable(),
   latestVital: inpatientVitalSignsHistoryItemSchema.nullable(),
+  rolling24hFluidBalance: inpatientRollingFluidBalanceSchema.nullable().optional(),
   todayBusinessDay: businessDaySchema,
   todayFluidBalance: inpatientDailyFluidBalanceSchema.nullable(),
   todayGlucoseAbnormalCount: z.number().int().nonnegative(),

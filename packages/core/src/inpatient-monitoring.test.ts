@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  NURSING_DAY_BOUNDARY_HOUR,
   calculateInpatientMews,
   classifyInpatientGlucose,
   deriveInpatientMonitoringSummary,
   resolveShanghaiBusinessDay,
+  resolveShanghaiFluidStatDay,
   resolveShanghaiShiftCode,
   summarizeDailyFluidBalances,
+  summarizeFluidBalancesByBoundary,
+  summarizeRolling24hFluidBalance,
 } from './inpatient-monitoring.ts'
 
 describe('Inpatient monitoring pure domain engine (@clinmesh/core/inpatient-monitoring)', () => {
@@ -236,5 +240,53 @@ describe('Inpatient monitoring pure domain engine (@clinmesh/core/inpatient-moni
     expect(afterRound.unacknowledgedEscalationCount).toBe(0)
     expect(afterRound.watchFlags.map(f => f.code)).not.toContain('nurse-escalation')
     expect(afterRound.watchFlags.map(f => f.code)).not.toContain('puncture-site-alert')
+  })
+
+  it('supports configurable 07:00 tertiary nursing-day cutoff and rolling 24h 3-shift fluid balance', () => {
+    // 06:59:59+08:00 belongs to previous nursing day; 07:00:00+08:00 starts the new nursing day
+    expect(resolveShanghaiFluidStatDay('2026-08-25T06:59:59+08:00', NURSING_DAY_BOUNDARY_HOUR)).toBe('2026-08-24')
+    expect(resolveShanghaiFluidStatDay('2026-08-25T07:00:00+08:00', NURSING_DAY_BOUNDARY_HOUR)).toBe('2026-08-25')
+    expect(resolveShanghaiFluidStatDay('2026-08-25T06:59:59+08:00', 0)).toBe('2026-08-25')
+
+    const entries = [
+      // Outside rolling 24h window relative to 2026-08-25T12:00:00+08:00
+      { businessDay: '2026-08-24', category: 'oral' as const, direction: 'intake' as const, recordedAt: '2026-08-24T10:00:00+08:00', shiftCode: 'day' as const, volumeMl: 500 },
+      // Evening shift on 08-24 (inside rolling 24h AND in 08-24 07-07 nursing day)
+      { businessDay: '2026-08-24', category: 'iv-infusion' as const, direction: 'intake' as const, recordedAt: '2026-08-24T18:00:00+08:00', shiftCode: 'evening' as const, volumeMl: 700 },
+      // Night shift at 04:00 on 08-25 (natural day -> 08-25, nursing day 07-07 -> 08-24, rolling 24h -> night bucket)
+      { businessDay: '2026-08-25', category: 'oral' as const, direction: 'intake' as const, recordedAt: '2026-08-25T04:00:00+08:00', shiftCode: 'night' as const, volumeMl: 400 },
+      // Day shift at 09:00 on 08-25 (in 08-25 under both natural & 07-07 nursing day, rolling 24h -> day bucket)
+      { businessDay: '2026-08-25', category: 'iv-infusion' as const, direction: 'intake' as const, recordedAt: '2026-08-25T09:00:00+08:00', shiftCode: 'day' as const, volumeMl: 900 },
+      { businessDay: '2026-08-25', category: 'urine' as const, direction: 'output' as const, recordedAt: '2026-08-25T11:30:00+08:00', shiftCode: 'day' as const, volumeMl: 350 },
+    ]
+
+    const naturalDays = summarizeFluidBalancesByBoundary(entries, { boundaryHour: 0 })
+    expect(naturalDays).toHaveLength(2)
+    expect(naturalDays[0]).toMatchObject({ businessDay: '2026-08-24', totalIntakeMl: 1200, totalOutputMl: 0 })
+    expect(naturalDays[1]).toMatchObject({ businessDay: '2026-08-25', totalIntakeMl: 1300, totalOutputMl: 350, urineMl: 350, oliguriaAlert: true })
+
+    const nursingDays = summarizeFluidBalancesByBoundary(entries, { boundaryHour: NURSING_DAY_BOUNDARY_HOUR })
+    expect(nursingDays).toHaveLength(2)
+    // 08-24 nursing day (08-24 07:00 ~ 08-25 07:00) captures 10:00 + 18:00 + 04:00 = 1600 mL
+    expect(nursingDays[0]).toMatchObject({ businessDay: '2026-08-24', totalIntakeMl: 1600, totalOutputMl: 0, balanceAlert: 'positive-overload' })
+    // 08-25 nursing day (08-25 07:00 ~) captures 09:00 (900 mL) and 11:30 urine (350 mL)
+    expect(nursingDays[1]).toMatchObject({ businessDay: '2026-08-25', totalIntakeMl: 900, totalOutputMl: 350, netBalanceMl: 550, oliguriaAlert: true })
+
+    const rolling = summarizeRolling24hFluidBalance(entries, '2026-08-25T12:00:00+08:00')
+    expect(rolling.windowStart).toBe('2026-08-24T12:00:00+08:00')
+    expect(rolling.windowEnd).toBe('2026-08-25T12:00:00+08:00')
+    // Excludes 08-24 10:00 (500 mL); includes 18:00 (700) + 04:00 (400) + 09:00 (900) = 2000 in, 350 out -> +1650 overload + oliguria
+    expect(rolling).toMatchObject({
+      balanceAlert: 'positive-overload',
+      entryCount: 4,
+      netBalanceMl: 1650,
+      oliguriaAlert: true,
+      totalIntakeMl: 2000,
+      totalOutputMl: 350,
+      urineMl: 350,
+    })
+    expect(rolling.byShift.day).toMatchObject({ entryCount: 2, intakeMl: 900, outputMl: 350, urineMl: 350, netBalanceMl: 550 })
+    expect(rolling.byShift.evening).toMatchObject({ entryCount: 1, intakeMl: 700, outputMl: 0, netBalanceMl: 700 })
+    expect(rolling.byShift.night).toMatchObject({ entryCount: 1, intakeMl: 400, outputMl: 0, netBalanceMl: 400 })
   })
 })

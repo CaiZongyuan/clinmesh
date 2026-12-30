@@ -680,6 +680,7 @@ export class InpatientMonitoringService {
     const summary = deriveInpatientMonitoringSummary({
       dailyCareEntries,
       dailyFluidBalances,
+      fluidEntries,
       glucoseReadings,
       nowIso,
       vitalSignsHistory,

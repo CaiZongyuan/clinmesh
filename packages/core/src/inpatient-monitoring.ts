@@ -2,6 +2,7 @@ import type {
   InpatientDailyCareEntry,
   InpatientDailyFluidBalance,
   InpatientFluidIoEntry,
+  InpatientFluidShiftBucket,
   InpatientGlucoseFlag,
   InpatientGlucoseReading,
   InpatientGlucoseSlot,
@@ -10,12 +11,17 @@ import type {
   InpatientMewsScore,
   InpatientMonitoringSummary,
   InpatientMonitoringWatchFlag,
+  InpatientRollingFluidBalance,
   InpatientShiftCode,
   InpatientVitalSignsHistoryItem,
   VitalConsciousness,
 } from '@clinmesh/contracts/inpatient-monitoring'
 
 export const SHANGHAI_TIME_ZONE = 'Asia/Shanghai'
+export const NURSING_DAY_BOUNDARY_HOUR = 7
+
+const HOUR_MS = 3_600_000
+const DAY_MS = 24 * HOUR_MS
 
 const shanghaiDayFormatter = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
@@ -36,6 +42,29 @@ export function resolveShanghaiBusinessDay(isoTimestamp: string): string {
     throw new Error(`Invalid ISO timestamp for Shanghai business day: ${isoTimestamp}`)
   }
   return shanghaiDayFormatter.format(date)
+}
+
+/**
+ * Resolves the statistical calendar day (`YYYY-MM-DD`, Asia/Shanghai) under a configurable
+ * daily cutoff hour (`boundaryHour` in 0..23).
+ * - `boundaryHour = 0`: natural calendar day (00:00–24:00 Asia/Shanghai)
+ * - `boundaryHour = 7`: Chinese tertiary-hospital nursing day (07:00–next day 07:00 Asia/Shanghai)
+ */
+export function resolveShanghaiFluidStatDay(isoTimestamp: string, boundaryHour = 0): string {
+  if (!Number.isInteger(boundaryHour) || boundaryHour < 0 || boundaryHour > 23) {
+    throw new Error(`Invalid Shanghai fluid boundary hour: ${boundaryHour}`)
+  }
+  const ms = Date.parse(isoTimestamp)
+  if (Number.isNaN(ms)) {
+    throw new Error(`Invalid ISO timestamp for Shanghai fluid stat day: ${isoTimestamp}`)
+  }
+  return shanghaiDayFormatter.format(new Date(ms - boundaryHour * HOUR_MS))
+}
+
+function formatShanghaiIso(ms: number): string {
+  const shanghai = new Date(ms + 8 * HOUR_MS)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}:${pad(shanghai.getUTCSeconds())}+08:00`
 }
 
 export function resolveShanghaiShiftCode(isoTimestamp: string): InpatientShiftCode {
@@ -209,72 +238,179 @@ export function classifyInpatientGlucose(
   return 'normal'
 }
 
-export function summarizeDailyFluidBalances(
-  entries: readonly Pick<InpatientFluidIoEntry, 'businessDay' | 'category' | 'direction' | 'volumeMl'>[],
+interface FluidAccumulator {
+  drainageMl: number
+  entryCount: number
+  ivInfusionMl: number
+  oralMl: number
+  totalIntakeMl: number
+  totalOutputMl: number
+  urineMl: number
+}
+
+function createFluidAccumulator(): FluidAccumulator {
+  return {
+    drainageMl: 0,
+    entryCount: 0,
+    ivInfusionMl: 0,
+    oralMl: 0,
+    totalIntakeMl: 0,
+    totalOutputMl: 0,
+    urineMl: 0,
+  }
+}
+
+function addEntryToFluidAccumulator(
+  acc: FluidAccumulator,
+  entry: Pick<InpatientFluidIoEntry, 'category' | 'direction' | 'volumeMl'>,
+): void {
+  acc.entryCount += 1
+  if (entry.direction === 'intake') {
+    acc.totalIntakeMl += entry.volumeMl
+    if (entry.category === 'iv-infusion') acc.ivInfusionMl += entry.volumeMl
+    if (entry.category === 'oral') acc.oralMl += entry.volumeMl
+  } else {
+    acc.totalOutputMl += entry.volumeMl
+    if (entry.category === 'urine') acc.urineMl += entry.volumeMl
+    if (entry.category === 'drainage') acc.drainageMl += entry.volumeMl
+  }
+}
+
+function finalizeFluidAccumulator(acc: FluidAccumulator) {
+  const netBalanceMl = acc.totalIntakeMl - acc.totalOutputMl
+  const balanceAlert =
+    netBalanceMl > 1500
+      ? ('positive-overload' as const)
+      : netBalanceMl < -1500
+        ? ('negative-deficit' as const)
+        : ('none' as const)
+  const oliguriaAlert = acc.urineMl > 0 && acc.urineMl < 400
+  return {
+    balanceAlert,
+    drainageMl: acc.drainageMl,
+    entryCount: acc.entryCount,
+    ivInfusionMl: acc.ivInfusionMl,
+    netBalanceMl,
+    oliguriaAlert,
+    oralMl: acc.oralMl,
+    totalIntakeMl: acc.totalIntakeMl,
+    totalOutputMl: acc.totalOutputMl,
+    urineMl: acc.urineMl,
+  }
+}
+
+export function summarizeFluidBalancesByBoundary(
+  entries: readonly (
+    Pick<InpatientFluidIoEntry, 'businessDay' | 'category' | 'direction' | 'volumeMl'>
+    & { readonly recordedAt?: string | undefined }
+  )[],
+  options?: { readonly boundaryHour?: number | undefined },
 ): InpatientDailyFluidBalance[] {
-  const byDay = new Map<string, {
-    drainageMl: number
-    entryCount: number
-    ivInfusionMl: number
-    oralMl: number
-    totalIntakeMl: number
-    totalOutputMl: number
-    urineMl: number
-  }>()
+  const boundaryHour = options?.boundaryHour ?? 0
+  if (!Number.isInteger(boundaryHour) || boundaryHour < 0 || boundaryHour > 23) {
+    throw new Error(`Invalid Shanghai fluid boundary hour: ${boundaryHour}`)
+  }
+  const byDay = new Map<string, FluidAccumulator>()
 
   for (const entry of entries) {
-    const acc = byDay.get(entry.businessDay) ?? {
-      drainageMl: 0,
-      entryCount: 0,
-      ivInfusionMl: 0,
-      oralMl: 0,
-      totalIntakeMl: 0,
-      totalOutputMl: 0,
-      urineMl: 0,
-    }
-    acc.entryCount += 1
-    if (entry.direction === 'intake') {
-      acc.totalIntakeMl += entry.volumeMl
-      if (entry.category === 'iv-infusion') acc.ivInfusionMl += entry.volumeMl
-      if (entry.category === 'oral') acc.oralMl += entry.volumeMl
-    } else {
-      acc.totalOutputMl += entry.volumeMl
-      if (entry.category === 'urine') acc.urineMl += entry.volumeMl
-      if (entry.category === 'drainage') acc.drainageMl += entry.volumeMl
-    }
-    byDay.set(entry.businessDay, acc)
+    const statDay =
+      boundaryHour === 0
+        ? (entry.recordedAt !== undefined ? resolveShanghaiFluidStatDay(entry.recordedAt, 0) : entry.businessDay)
+        : entry.recordedAt !== undefined
+          ? resolveShanghaiFluidStatDay(entry.recordedAt, boundaryHour)
+          : entry.businessDay
+    const acc = byDay.get(statDay) ?? createFluidAccumulator()
+    addEntryToFluidAccumulator(acc, entry)
+    byDay.set(statDay, acc)
   }
 
   return [...byDay.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([businessDay, acc]) => {
-      const netBalanceMl = acc.totalIntakeMl - acc.totalOutputMl
-      const balanceAlert =
-        netBalanceMl > 1500
-          ? 'positive-overload'
-          : netBalanceMl < -1500
-            ? 'negative-deficit'
-            : 'none'
-      const oliguriaAlert = acc.urineMl > 0 && acc.urineMl < 400
-      return {
-        balanceAlert,
-        businessDay,
-        drainageMl: acc.drainageMl,
-        entryCount: acc.entryCount,
-        ivInfusionMl: acc.ivInfusionMl,
-        netBalanceMl,
-        oliguriaAlert,
-        oralMl: acc.oralMl,
-        totalIntakeMl: acc.totalIntakeMl,
-        totalOutputMl: acc.totalOutputMl,
-        urineMl: acc.urineMl,
-      }
-    })
+    .map(([businessDay, acc]) => ({
+      ...finalizeFluidAccumulator(acc),
+      businessDay,
+    }))
+}
+
+export function summarizeDailyFluidBalances(
+  entries: readonly Pick<InpatientFluidIoEntry, 'businessDay' | 'category' | 'direction' | 'volumeMl'>[],
+): InpatientDailyFluidBalance[] {
+  return summarizeFluidBalancesByBoundary(entries, { boundaryHour: 0 })
+}
+
+function createShiftBucket(): {
+  entryCount: number
+  intakeMl: number
+  outputMl: number
+  urineMl: number
+} {
+  return { entryCount: 0, intakeMl: 0, outputMl: 0, urineMl: 0 }
+}
+
+function finalizeShiftBucket(raw: ReturnType<typeof createShiftBucket>): InpatientFluidShiftBucket {
+  return {
+    entryCount: raw.entryCount,
+    intakeMl: raw.intakeMl,
+    netBalanceMl: raw.intakeMl - raw.outputMl,
+    outputMl: raw.outputMl,
+    urineMl: raw.urineMl,
+  }
+}
+
+/**
+ * Summarizes fluid I/O over the exact rolling 24-hour window `[asOfIso - 24h, asOfIso]`,
+ * including 3-shift (day 08-16 / evening 16-24 / night 00-08 Asia/Shanghai) sub-totals.
+ */
+export function summarizeRolling24hFluidBalance(
+  entries: readonly (
+    Pick<InpatientFluidIoEntry, 'category' | 'direction' | 'recordedAt' | 'volumeMl'>
+    & { readonly shiftCode?: InpatientShiftCode | undefined }
+  )[],
+  asOfIso: string,
+): InpatientRollingFluidBalance {
+  const endMs = Date.parse(asOfIso)
+  if (Number.isNaN(endMs)) {
+    throw new Error(`Invalid asOfIso for rolling 24h fluid balance: ${asOfIso}`)
+  }
+  const startMs = endMs - DAY_MS
+  const acc = createFluidAccumulator()
+  const shifts = {
+    day: createShiftBucket(),
+    evening: createShiftBucket(),
+    night: createShiftBucket(),
+  }
+
+  for (const entry of entries) {
+    const ts = Date.parse(entry.recordedAt)
+    if (Number.isNaN(ts) || ts < startMs || ts > endMs) continue
+    addEntryToFluidAccumulator(acc, entry)
+    const shiftCode = entry.shiftCode ?? resolveShanghaiShiftCode(entry.recordedAt)
+    const bucket = shifts[shiftCode]
+    bucket.entryCount += 1
+    if (entry.direction === 'intake') {
+      bucket.intakeMl += entry.volumeMl
+    } else {
+      bucket.outputMl += entry.volumeMl
+      if (entry.category === 'urine') bucket.urineMl += entry.volumeMl
+    }
+  }
+
+  return {
+    ...finalizeFluidAccumulator(acc),
+    byShift: {
+      day: finalizeShiftBucket(shifts.day),
+      evening: finalizeShiftBucket(shifts.evening),
+      night: finalizeShiftBucket(shifts.night),
+    },
+    windowEnd: formatShanghaiIso(endMs),
+    windowStart: formatShanghaiIso(startMs),
+  }
 }
 
 export interface DeriveInpatientMonitoringSummaryInput {
   dailyCareEntries: readonly InpatientDailyCareEntry[]
   dailyFluidBalances: readonly InpatientDailyFluidBalance[]
+  fluidEntries?: readonly InpatientFluidIoEntry[] | undefined
   glucoseReadings: readonly InpatientGlucoseReading[]
   nowIso: string
   vitalSignsHistory: readonly InpatientVitalSignsHistoryItem[]
@@ -483,6 +619,11 @@ export function deriveInpatientMonitoringSummary(
     })
   }
 
+  const rolling24hFluidBalance =
+    input.fluidEntries !== undefined
+      ? summarizeRolling24hFluidBalance(input.fluidEntries, input.nowIso)
+      : undefined
+
   return {
     currentActivityLevel,
     currentDietStatus,
@@ -493,6 +634,7 @@ export function deriveInpatientMonitoringSummary(
     latestGlucose,
     latestMews,
     latestVital,
+    ...(rolling24hFluidBalance === undefined ? {} : { rolling24hFluidBalance }),
     todayBusinessDay,
     todayFluidBalance,
     todayGlucoseAbnormalCount,

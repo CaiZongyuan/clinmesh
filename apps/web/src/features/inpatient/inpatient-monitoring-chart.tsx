@@ -1372,12 +1372,14 @@ export interface InpatientThreeTestPrintMeta {
 export function InpatientThreeTestSheet({
   businessDays,
   dailyFluidBalances,
+  fluidBoundaryLabel,
   locale,
   printMeta,
   vitals,
 }: {
   businessDays: readonly string[]
   dailyFluidBalances: readonly InpatientDailyFluidBalance[]
+  fluidBoundaryLabel?: string | undefined
   locale: WorkspaceLocale
   printMeta?: InpatientThreeTestPrintMeta | undefined
   vitals: readonly InpatientVitalSignsHistoryItem[]
@@ -1811,7 +1813,9 @@ export function InpatientThreeTestSheet({
               ))}
             </TableRow>
             <TableRow>
-              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('24h 入/出/尿', '24h I/O')}</TableCell>
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">
+                {fluidBoundaryLabel ? `${t('24h 入/出/尿', '24h I/O')} (${fluidBoundaryLabel})` : t('24h 入/出/尿', '24h I/O')}
+              </TableCell>
               {days.map((day) => {
                 const bal = fluidByDay.get(day)
                 return (
