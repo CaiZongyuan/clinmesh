@@ -70,6 +70,7 @@ export const ambientCandidateOutcomeReasonSchema = z.enum([
   'exam-lane-required',
   'exam-segment-missing',
   'reproductive-quote-required',
+  'batch-not-merged',
   'deferred-doctor-edit',
   'deferred-signoff-preview',
   'proposal-failed',

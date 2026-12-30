@@ -155,6 +155,7 @@ function candidateReasonLabel(reason: string, zh: boolean): string {
     'exam-lane-required': ['查体须来自口述查体专道', 'Exam lane required'],
     'exam-segment-missing': ['口述查体片段缺失', 'Exam segment missing'],
     'reproductive-quote-required': ['缺少明确月经或孕产原话', 'Explicit quote required'],
+    'batch-not-merged': ['部分内容未能并入', 'Not merged'],
     'deferred-doctor-edit': ['医生编辑暂缓写入', 'Deferred for edit'],
     'deferred-signoff-preview': ['签批预演暂缓写入', 'Deferred for signoff'],
     'proposal-failed': ['待签批写入失败', 'Proposal failed'],

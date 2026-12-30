@@ -19,7 +19,7 @@ Status: implemented
    - 分离 `consultation_history_increment`（`35s / 20s / 1024`）与 `background_draft`（`40s / 25s / 1536`）的超时、输出上限与推理预算，仅对已确认支持的模型抑制额外推理（GLM 4.5 及以上用 `thinking` 关闭深度思考）并收紧预算，未确认的模型沿用部署超时且不设输出上限；遇 HTTP 400 时三项预算约束一起放开，重试成功才按模型记住；在 `previsit-agent.ts` 与 `byok-provider-resolver.ts` 中保留原始 `AI_TIMEOUT`/`AI_RESPONSE_INVALID` 错误码，区分超时、取消、替代、输出无效与停服并记录脱敏遥测。
    - 新增 SQLite `STRICT` 表 `ambient_fact_turn_state` 与 `ambient_case_state`（迁移 `0204_ambient-turn-extraction-state.sql`，归属 `agent-runtime`，无跨模块外键），按轮次独立维护状态与自动重试上限（不依赖 `actor_id`）；前序存在缺口时独立事件不阻塞，涉及更正的后续轮次标为待按序核对。
    - 按病例合并队列而非中止有效提取，不设合并轮数上限；临床事件类型与手动重试意图分开合并，互不覆盖；被暂停打断的整理视同暂停期间到达的事件，恢复后补跑（空暂停不触发）。
-   - 区分 `no-changes`、`partial-applied`、`all-rejected`、`deferred-doctor-edit`、`deferred-signoff-preview`、`proposal-failed`、`needs-review` 等结果并严格依提议回执统计 `affectedFields`；补齐 `menstrualHistory` 与 `obstetricHistory`（严禁按年龄性别推断）并采用多批覆盖及显式截断披露；每批独立计时，后续批次失败保留已完成批次。
+   - 区分 `no-changes`、`partial-applied`、`all-rejected`、`deferred-doctor-edit`、`deferred-signoff-preview`、`proposal-failed`、`needs-review` 等结果并严格依提议回执统计 `affectedFields`；补齐 `menstrualHistory` 与 `obstetricHistory`（严禁按年龄性别推断）并采用多批覆盖及显式截断披露；每批独立计时，后续批次失败保留已完成批次；同一字段由后续批次在前批内容上续写，未保留前批原文的结果不覆盖并披露。
    - 通过 SSE 推送后台状态迁移、服务端填充 `recordChanges[].sourceQuote`、病历工具栏支持所有可恢复状态原地重试并按 `draftId` 精确匹配来源（找不到时留空），并可按 `failedTurnIds` 只重试一轮，保持 `EncounterReviewWindow` 只读不变量。
 2. **门诊助手通用工具治理（`#1149`）**：
    - 在 `clinical_changeset_propose`、`hisOperationCatalog`、`CHANGESET_INVALID_FIELD_PATH` 与 `apps/cli/skills/` 中同步规范路径前缀、各组示例、处方行级 `instructions` 与裸字段纠错提示；空 `clinical_changeset_read` 与 `macro_outpatient_write_preflight` 明确 `expectedRev: 0` 与单轨边界；系统提示注入当前绑定 `patientId`。

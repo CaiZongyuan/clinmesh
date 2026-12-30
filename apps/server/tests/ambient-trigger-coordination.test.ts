@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import type { ProposeDraftEntryInput } from '@clinmesh/contracts/clinical-proposal'
 import { ChatCompletionsError } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import {
@@ -55,6 +56,7 @@ describe('后台病历整理调度与分批起草', () => {
     const passes: Array<{ manual: boolean; targetTurnId: string | undefined }> = []
     const drafts: CompleteJsonInput[] = []
     const proposed: string[][] = []
+    const proposedEntries: ProposeDraftEntryInput[] = []
     const hooks: {
       collect: (pass: number, signal: AbortSignal) => Promise<ConsultationFactsCollectionResult> | ConsultationFactsCollectionResult
       draft: (call: number, input: CompleteJsonInput) => Promise<unknown> | unknown
@@ -116,7 +118,8 @@ describe('后台病历整理调度与分批起草', () => {
               }
             : null,
         }),
-        propose: ({ body }: { body: { proposals: Array<{ entries: Array<{ fieldPath: string }> }> } }) => {
+        propose: ({ body }: { body: { proposals: Array<{ entries: ProposeDraftEntryInput[] }> } }) => {
+          proposedEntries.push(...body.proposals[0]!.entries)
           const agentDrafts = body.proposals[0]!.entries.map((entry, index) => ({ draftId: `d-${index}`, fieldPath: entry.fieldPath }))
           proposed.push(agentDrafts.map(item => item.fieldPath))
           return {
@@ -141,7 +144,7 @@ describe('后台病历整理调度与分批起草', () => {
       } as never),
     })
     const idle = () => service.waitForIdle(SCOPE, CASE_ID)
-    return { service, runs, state, passes, drafts, proposed, hooks, idle, latest: () => runs.list(KEY)[0]! }
+    return { service, runs, state, passes, drafts, proposed, proposedEntries, hooks, idle, latest: () => runs.list(KEY)[0]! }
   }
 
   const speechProposal = (value: string, sourceQuote: string) => ({
@@ -287,6 +290,55 @@ describe('后台病历整理调度与分批起草', () => {
       coverage: { batchesRun: 1, speechSegmentsIncluded: 20, totalSpeechSegments: 45, truncated: true },
     })
     expect(h.latest().summary).toContain('第 2/3 批')
+  })
+
+  it('多批补充同一字段时在前批内容上续写，保留全部内容与来源', async () => {
+    const h = harness()
+    h.state.speechCount = 45
+    const seen: string[] = []
+    h.hooks.draft = (call, input) => {
+      const current = (input.userPayload as { currentFields: Record<string, string> }).currentFields.presentIllness ?? ''
+      seen.push(current)
+      return speechProposal(`${current}第 ${call} 批内容。`, `第 ${[45, 25, 5][call - 1]} 段听写原话`)
+    }
+    h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+    await h.idle()
+    expect(seen).toEqual(['', '第 1 批内容。', '第 1 批内容。第 2 批内容。'])
+    expect(h.proposedEntries).toHaveLength(1)
+    expect(h.proposedEntries[0]).toMatchObject({
+      value: '第 1 批内容。第 2 批内容。第 3 批内容。',
+      sourceReferences: [44, 24, 4].map(seq => ({ reference: `AmbientScribeSegment/amb-1.${seq}`, versionId: '1' })),
+    })
+    for (const seq of [45, 25, 5]) expect(h.proposedEntries[0]!.rationale).toContain(`第 ${seq} 段听写原话`)
+    expect(h.latest()).toMatchObject({ outcome: 'needs-review', coverage: { batchesRun: 3, truncated: false } })
+    expect(h.latest().output?.proposals).toMatchObject([{ value: '第 1 批内容。第 2 批内容。第 3 批内容。' }])
+  })
+
+  it('后续批次未保留前批内容时先要求纠正，仍不保留则不覆盖并披露', async () => {
+    const h = harness()
+    h.state.speechCount = 25
+    h.hooks.draft = (call, input) => {
+      if (call === 1) return speechProposal('胸闷。有高血压。', '第 25 段听写原话')
+      const kept = speechProposal('胸闷。 \n有高血压；偶有头晕。', '第 5 段听写原话')
+      expect(input.validate?.(kept, { attempt: 1, maxAttempts: 2 })).toMatchObject({ ok: true })
+      const dropped = speechProposal('胸闷。否认有高血压。', '第 5 段听写原话')
+      expect(input.validate?.(dropped, { attempt: 1, maxAttempts: 2 })).toMatchObject({ ok: false, issues: [{ code: 'batch-not-merged' }] })
+      expect(input.validate?.(dropped, { attempt: 2, maxAttempts: 2 })).toMatchObject({ ok: true })
+      return dropped
+    }
+    h.service.schedule(doctor, CASE_ID, 'ambient-scribe')
+    await h.idle()
+    expect(h.proposedEntries).toMatchObject([{ value: '胸闷。有高血压。' }])
+    expect(h.latest()).toMatchObject({
+      outcome: 'partial-applied',
+      coverage: { truncated: true },
+      candidateOutcomes: [
+        { field: 'presentIllness', status: 'filtered', reason: 'batch-not-merged' },
+        { field: 'presentIllness', status: 'submitted' },
+      ],
+    })
+    expect(h.latest().summary).toContain('现病史有部分内容未能并入')
+    expect(h.latest().summary).not.toContain('未通过出处校验')
   })
 
   it('每个批次使用独立时限，前一批耗时不挤占后一批', async () => {
