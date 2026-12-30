@@ -840,15 +840,65 @@ export class MedicalSpatialCoreClient {
       'X-MS-Workspace-Id': this.workspaceId,
       'X-MS-Project-Id': projectId,
     })
-    const response = await fetch(`${this.basePath}/v1/uploads/${encodeURIComponent(uploadSessionId)}/files?${query.toString()}`, {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: new Uint8Array(bytes),
-      ...(signal === undefined ? {} : { signal }),
+    const url = `${this.basePath}/v1/uploads/${encodeURIComponent(uploadSessionId)}/files?${query.toString()}`
+    const maxAttempts = 6
+    const baseDelayMs = 60
+
+    const sleepAbortable = (ms: number): Promise<void> => new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'))
+        return
+      }
+      const onAbort = () => {
+        globalThis.clearTimeout(timer)
+        reject(signal?.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'))
+      }
+      const timer = globalThis.setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      signal?.addEventListener('abort', onAbort, { once: true })
     })
-    if (!response.ok) {
-      throw new MedicalSpatialCoreClientError('UPLOAD_STAGE_FAILED', `上传文件失败（HTTP ${response.status}）`, response.status)
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let response: Response
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: new Uint8Array(bytes),
+          ...(signal === undefined ? {} : { signal }),
+        })
+      } catch (error) {
+        if (signal?.aborted || attempt + 1 >= maxAttempts) {
+          throw error
+        }
+        await sleepAbortable(Math.min(1_000, baseDelayMs * (2 ** attempt)))
+        continue
+      }
+
+      if (response.ok) return
+
+      const raw = await response.json().catch(() => null)
+      const parsed = coreEnvelopeSchema.safeParse(raw)
+      const err = parsed.success ? parsed.data.error : null
+      const retryable = err?.retryable === true
+        || response.status >= 500
+        || response.status === 408
+        || response.status === 429
+
+      if (retryable && !signal?.aborted && attempt + 1 < maxAttempts) {
+        await sleepAbortable(Math.min(1_000, baseDelayMs * (2 ** attempt)))
+        continue
+      }
+
+      throw new MedicalSpatialCoreClientError(
+        err?.code ?? 'UPLOAD_STAGE_FAILED',
+        err?.message ?? `上传文件失败（HTTP ${response.status}）`,
+        response.status,
+        retryable,
+      )
     }
   }
 

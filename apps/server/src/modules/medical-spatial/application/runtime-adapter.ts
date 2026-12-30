@@ -802,6 +802,7 @@ const coreJsonEnvelopeSchema = z.object({
   error: z.object({
     code: z.string().nullable().optional(),
     message: z.string().nullable().optional(),
+    retryable: z.boolean().nullable().optional(),
   }).passthrough().nullable().optional(),
 }).passthrough()
 
@@ -844,38 +845,65 @@ export async function importCtDicomFilesToCore(
     )
   }
 
-  async function requestJson(path: string, init: RequestInit): Promise<z.infer<typeof coreJsonEnvelopeSchema>> {
+  async function requestJson(
+    path: string,
+    init: RequestInit,
+    retryOptions: {
+      readonly maxAttempts?: number
+      readonly retryOnServerError?: boolean
+      readonly baseDelayMs?: number
+    } = {},
+  ): Promise<z.infer<typeof coreJsonEnvelopeSchema>> {
+    const maxAttempts = retryOptions.maxAttempts ?? 3
+    const retryOnServerError = retryOptions.retryOnServerError ?? false
+    const baseDelayMs = retryOptions.baseDelayMs ?? 120
     const headers = new Headers(init.headers)
     headers.set('Origin', input.origin)
     headers.set('X-MS-Session', input.sessionToken)
     headers.set('Accept', 'application/json')
-    let response: Response | undefined
+
     let lastError: unknown
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let response: Response
       try {
         response = await fetch(`${input.origin}${path}`, {
           ...init,
           headers,
         })
-        break
       } catch (error) {
         lastError = error
-        if (attempt < 2) {
-          await new Promise(resolveWait => setTimeout(resolveWait, 120 * (attempt + 1)))
+        if (attempt + 1 < maxAttempts) {
+          await new Promise(resolveWait => setTimeout(resolveWait, Math.min(1_000, baseDelayMs * (2 ** attempt))))
+          continue
         }
+        throw new MedicalSpatialError(
+          'MEDICAL_SPATIAL_BRIDGE_FAILED',
+          sanitizeMedicalSpatialPublicMessage(lastError, '无法连接本地 Medical Spatial 侧车，请改用 2D 常规阅片。'),
+          503,
+          'SIDECAR_UNAVAILABLE',
+        )
       }
-    }
-    if (response === undefined) {
-      throw new MedicalSpatialError(
-        'MEDICAL_SPATIAL_BRIDGE_FAILED',
-        sanitizeMedicalSpatialPublicMessage(lastError, '无法连接本地 Medical Spatial 侧车，请改用 2D 常规阅片。'),
-        503,
-        'SIDECAR_UNAVAILABLE',
-      )
-    }
-    const raw = await response.json().catch(() => null)
-    const parsed = coreJsonEnvelopeSchema.safeParse(raw)
-    if (!response.ok || !parsed.success) {
+
+      const raw = await response.json().catch(() => null)
+      const parsed = coreJsonEnvelopeSchema.safeParse(raw)
+      if (response.ok && parsed.success) {
+        return parsed.data
+      }
+
+      const envelopeRetryable = parsed.success && parsed.data.error?.retryable === true
+      const retryableStatus =
+        response.status === 408
+        || response.status === 429
+        || response.status === 502
+        || response.status === 503
+        || response.status === 504
+        || (retryOnServerError && response.status >= 500)
+
+      if ((envelopeRetryable || retryableStatus) && attempt + 1 < maxAttempts) {
+        await new Promise(resolveWait => setTimeout(resolveWait, Math.min(1_000, baseDelayMs * (2 ** attempt))))
+        continue
+      }
+
       const errMsg = parsed.success ? parsed.data.error?.message : undefined
       throw new MedicalSpatialError(
         'MEDICAL_SPATIAL_BRIDGE_FAILED',
@@ -884,7 +912,13 @@ export async function importCtDicomFilesToCore(
         'SIDECAR_UNAVAILABLE',
       )
     }
-    return parsed.data
+
+    throw new MedicalSpatialError(
+      'MEDICAL_SPATIAL_BRIDGE_FAILED',
+      sanitizeMedicalSpatialPublicMessage(lastError, '临床 CT 三维导入失败，请改用 2D 常规阅片。'),
+      503,
+      'SIDECAR_UNAVAILABLE',
+    )
   }
 
   async function execOp(
@@ -942,7 +976,9 @@ export async function importCtDicomFilesToCore(
   const { uploadSessionId } = uploadParsed.data
 
   // Stage slices sequentially so Core's per-session metadata file (`session.json`) is updated
-  // atomically without concurrent rename contention (especially on Windows).
+  // atomically without concurrent rename contention; retry transient 5xx / retryable staging errors
+  // (e.g. Windows NTFS/Defender transient EPERM/EBUSY on rapid `renameSync` over `session.json`).
+  // Core deduplicates by fileName & SHA-256 (`isDuplicateIdentical`), so slice retries are idempotent.
   for (const file of input.dicomFiles) {
     const bytes = await readFile(file.filePath)
     const query = new URLSearchParams({
@@ -950,16 +986,20 @@ export async function importCtDicomFilesToCore(
       projectId: input.projectId,
       fileName: file.fileName,
     })
-    await requestJson(`/v1/uploads/${encodeURIComponent(uploadSessionId)}/files?${query.toString()}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'X-MS-File-Name': file.fileName,
-        'X-MS-Workspace-Id': input.workspaceId,
-        'X-MS-Project-Id': input.projectId,
+    await requestJson(
+      `/v1/uploads/${encodeURIComponent(uploadSessionId)}/files?${query.toString()}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-MS-File-Name': file.fileName,
+          'X-MS-Workspace-Id': input.workspaceId,
+          'X-MS-Project-Id': input.projectId,
+        },
+        body: new Uint8Array(bytes),
       },
-      body: new Uint8Array(bytes),
-    })
+      { maxAttempts: 6, retryOnServerError: true, baseDelayMs: 60 },
+    )
   }
 
   // 3. Execute study.import and await async worker job
@@ -982,6 +1022,7 @@ export async function importCtDicomFilesToCore(
       const jobEnvelope = await requestJson(
         `/v1/jobs/${encodeURIComponent(imported.jobId)}?workspaceId=${encodeURIComponent(input.workspaceId)}`,
         { method: 'GET' },
+        { maxAttempts: 4, retryOnServerError: true, baseDelayMs: 80 },
       )
       const jobParsed = coreJobSchema.safeParse(jobEnvelope.data ?? jobEnvelope)
       if (!jobParsed.success) {

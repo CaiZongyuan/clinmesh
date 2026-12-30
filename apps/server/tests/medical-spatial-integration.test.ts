@@ -1013,6 +1013,94 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     })
   })
 
+  it('retries transient retryable 5xx slice staging failures (e.g. Windows session.json rename contention) with intact bytes', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'clinmesh-ms-retry-'))
+    tempDirs.push(tempDir)
+    const slice1Bytes = Buffer.from('DICM-SLICE-01-PAYLOAD')
+    const slice2Bytes = Buffer.from('DICM-SLICE-02-PAYLOAD')
+    const slice1 = join(tempDir, '00001.dcm')
+    const slice2 = join(tempDir, '00002.dcm')
+    await writeFile(slice1, slice1Bytes)
+    await writeFile(slice2, slice2Bytes)
+
+    const attemptsByFile = new Map<string, number>()
+    const committedByFile = new Map<string, Buffer>()
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const url = req.url ?? '/'
+      const chunks: Buffer[] = []
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
+      const rawBody = Buffer.concat(chunks)
+      res.setHeader('Content-Type', 'application/json')
+
+      if (url === '/v1/operations/project.list') {
+        res.end(JSON.stringify({ ok: true, data: { items: [{ projectId: 'clinical-study' }] } }))
+        return
+      }
+      if (url === '/v1/uploads') {
+        res.end(JSON.stringify({ ok: true, data: { uploadSessionId: 'up_retry_001' } }))
+        return
+      }
+      if (url.startsWith('/v1/uploads/up_retry_001/files')) {
+        const parsedUrl = new URL(url, 'http://127.0.0.1')
+        const fileName = parsedUrl.searchParams.get('fileName') ?? ''
+        const attempt = (attemptsByFile.get(fileName) ?? 0) + 1
+        attemptsByFile.set(fileName, attempt)
+
+        // Simulate transient Windows renameSync EPERM/EBUSY on the first 2 attempts of slice 2.
+        if (fileName === '00002.dcm' && attempt <= 2) {
+          res.statusCode = 500
+          res.end(JSON.stringify({
+            ok: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: 'Failed to stream uploaded file to staging area.',
+              retryable: true,
+            },
+          }))
+          return
+        }
+        committedByFile.set(fileName, rawBody)
+        res.end(JSON.stringify({ ok: true, data: { file: { fileName }, duplicate: false } }))
+        return
+      }
+      if (url === '/v1/operations/study.import') {
+        res.end(JSON.stringify({ ok: true, data: { volume: { id: 'vol_retry_001', revision: 1 } } }))
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } }))
+    })
+    httpServers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Expected TCP port')
+    const origin = `http://127.0.0.1:${address.port}`
+
+    const imported = await importCtDicomFilesToCore({
+      origin,
+      workspaceId: 'ws_retry',
+      projectId: 'clinical-study',
+      sessionToken: 'ms_tok_retry',
+      studyCacheKey: 'retrykey001',
+      dicomFiles: [
+        { fileName: '00001.dcm', filePath: slice1, bytes: slice1Bytes.byteLength, sha256: '0'.repeat(64) },
+        { fileName: '00002.dcm', filePath: slice2, bytes: slice2Bytes.byteLength, sha256: '1'.repeat(64) },
+      ],
+    })
+
+    expect(imported).toEqual({
+      projectId: 'clinical-study',
+      volumeRef: 'vol_retry_001@1',
+    })
+    expect(attemptsByFile.get('00001.dcm')).toBe(1)
+    expect(attemptsByFile.get('00002.dcm')).toBe(3)
+    expect(committedByFile.get('00001.dcm')?.equals(slice1Bytes)).toBe(true)
+    expect(committedByFile.get('00002.dcm')?.equals(slice2Bytes)).toBe(true)
+  })
+
   it('proxies allowlisted Core routes with Range 206, enforces lease ownership, blocks non-allowlisted paths, and enforces local-file-export policy', async () => {
     const coreServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
       const url = req.url ?? '/'

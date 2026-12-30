@@ -1126,4 +1126,57 @@ describe('Medical Spatial native web plugin (M1)', () => {
     expect(screen.queryByTestId('medical-spatial-header-actions')).toBeNull()
     expect(screen.getByTestId('medical-spatial-native-workbench')).toBeTruthy()
   })
+
+  it('retries transient retryable 5xx slice staging failures in MedicalSpatialCoreClient.stageUploadFile without retrying 403', async () => {
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6])
+    let transientCalls = 0
+    let lastBodyBytes: Uint8Array | null = null
+    let forbiddenCalls = 0
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('fileName=slice-retry.dcm')) {
+        transientCalls += 1
+        if (init?.body instanceof Uint8Array) {
+          lastBodyBytes = new Uint8Array(init.body)
+        }
+        if (transientCalls <= 2) {
+          return new Response(JSON.stringify({
+            ok: false,
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: 'Failed to stream uploaded file to staging area.',
+              retryable: true,
+            },
+          }), { status: 500, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({ ok: true, data: { file: { fileName: 'slice-retry.dcm' } } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('fileName=slice-forbidden.dcm')) {
+        forbiddenCalls += 1
+        return new Response(JSON.stringify({
+          ok: false,
+          error: { code: 'FORBIDDEN', message: 'Read-only lease', retryable: false },
+        }), { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-upload/core',
+      workspaceId: 'ws-ms-1',
+    })
+
+    await client.stageUploadFile('up-1', 'slice-retry.dcm', payload, 'proj-1')
+    expect(transientCalls).toBe(3)
+    expect(Array.from(lastBodyBytes ?? [])).toEqual([1, 2, 3, 4, 5, 6])
+
+    await expect(
+      client.stageUploadFile('up-1', 'slice-forbidden.dcm', payload, 'proj-1'),
+    ).rejects.toThrow('Read-only lease')
+    expect(forbiddenCalls).toBe(1)
+  })
 })
