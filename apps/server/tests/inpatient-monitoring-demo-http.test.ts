@@ -206,6 +206,40 @@ describe('Issue #1162: full-hospital 管理员一键准备 3 床梯度住院监�
     })
     expect(conflictRes.status).toBe(409)
     expect(apiErrorSchema.parse(await conflictRes.json()).error.code).toBe('INPATIENT_MONITORING_DEMO_WARD_NOT_EMPTY')
+
+    // 9. 常规「重置数据（保留患者库）」重放 3 例 registered 登记至新世代后，可再次一键准备 3 床演示病例
+    const curRun = (await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
+      headers: { cookie: adminCookie },
+    })).json()) as { scenarioRunId: string }
+    const resetRes = await runtime.app.request(`/api/sim/v1/scenario-runs/${curRun.scenarioRunId}/actions/reset`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': randomUUID(),
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ clearPatientLibrary: false }),
+    })
+    expect(resetRes.status, await resetRes.clone().text()).toBe(200)
+    const nextSession = (await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json()) as { actor: { epoch: string } }
+    expect(nextSession.actor.epoch).not.toBe(epoch)
+
+    const secondPrepareRes = await runtime.app.request('/api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': randomUUID(),
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ input: { expectedEpoch: nextSession.actor.epoch } }),
+    })
+    expect(secondPrepareRes.status, await secondPrepareRes.clone().text()).toBe(200)
+    const secondPrepared = inpatientMonitoringDemoPrepareResponseSchema.parse(await secondPrepareRes.json())
+    expect(secondPrepared.data.beds).toHaveLength(3)
   }, 60_000)
 
   it('在晚间（19:41 +08:00）且系统墙钟实时推进的环境下准备 3 床演示病例不会触发计划手术时间冲突，且终点锚定北京时间 12:00', async () => {

@@ -57,6 +57,15 @@ export class SyntheticCaseVisitService {
     return coronaryMaterial(this.#cases.registrationAuthoring(input))
   }
 
+  findInpatientMaterialization(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): { readonly admissionId: string; readonly patientId: string } | undefined {
+    const target = this.#cases.findMaterializationAccessTarget(context.workspaceId, context.epoch, caseId)
+    if (target?.visitKind !== 'inpatient') return undefined
+    return { admissionId: target.encounterId, patientId: target.patientId }
+  }
+
   listReadyForRegistration(input: {
     context: ActorContext
     page: number

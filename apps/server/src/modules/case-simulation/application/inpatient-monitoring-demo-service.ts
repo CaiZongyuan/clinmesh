@@ -180,14 +180,37 @@ export class InpatientMonitoringDemoService {
       )
     }
 
-    // 2. 空白病区守卫：避免覆盖已有演练数据
+    // 2. 空白病区守卫：避免覆盖已有在院/占床或非演示患者的住院数据。
+    // 注：常规「重置数据（保留患者库）」会将旧世代的 3 例演示病例以 status='registered'（未分床）重放至新世代；
+    // 若当前世代仅存在这 3 例演示病例的未分床重放登记且默认 3 张演示床全空，允许直接复用其待接诊登记继续编排。
     const existingAdmissions = inpatient.list(doctor).items
     if (existingAdmissions.length > 0) {
-      throw new AuthoredCasePackError(
-        'INPATIENT_MONITORING_DEMO_WARD_NOT_EMPTY',
-        '当前数据世代已存在住院记录，为避免覆盖现有演练数据，请先重置演练后再准备 3 床住院监护演示病例',
-        409,
+      const hasNonReusableAdmission = existingAdmissions.some(
+        item => item.status !== 'registered' || item.wardId !== DEMO_WARD_ID || item.bedId !== undefined,
       )
+      if (hasNonReusableAdmission) {
+        throw new AuthoredCasePackError(
+          'INPATIENT_MONITORING_DEMO_WARD_NOT_EMPTY',
+          '当前数据世代已存在住院记录，为避免覆盖现有演练数据，请先重置演练后再准备 3 床住院监护演示病例',
+          409,
+        )
+      }
+      const existingPack = this.#deps.scenarioData.readAuthoredCasePack(actor)
+      const demoDraftIds = new Set<string>(DEMO_BED_SPECS.map(spec => spec.draftId))
+      const replayedDemoAdmissionIds = new Set<string>()
+      for (const entry of existingPack.cases) {
+        if (!demoDraftIds.has(entry.draftId) || !entry.case?.caseId) continue
+        const mat = this.#deps.caseVisits.findInpatientMaterialization(actor, entry.case.caseId)
+        if (mat !== undefined) replayedDemoAdmissionIds.add(mat.admissionId)
+      }
+      const hasForeignRegistration = existingAdmissions.some(item => !replayedDemoAdmissionIds.has(item.id))
+      if (hasForeignRegistration) {
+        throw new AuthoredCasePackError(
+          'INPATIENT_MONITORING_DEMO_WARD_NOT_EMPTY',
+          '当前数据世代已存在其他患者的住院登记，为避免覆盖现有演练数据，请先重置演练后再准备 3 床住院监护演示病例',
+          409,
+        )
+      }
     }
 
     const inpatientCatalog = inpatient.catalog(wardNurse)
@@ -441,19 +464,20 @@ export class InpatientMonitoringDemoService {
     readonly wardNurse: ActorContext
   }): Promise<{ readonly admissionId: string; readonly patientId: string; readonly patientName: string }> {
     const syntheticCase = this.#deps.scenarioData.getSyntheticCase(input.admin, input.syntheticCaseId)
-    const started = this.#deps.caseVisits.startInpatient({
-      caseId: syntheticCase.caseId,
-      context: input.registrar,
-      idempotencyKey: `mon-demo-start-${input.bedId}-${randomUUID()}`,
-      request: {
-        activeBriefRevision: syntheticCase.activeBriefRevision!,
-        expectedCaseRevision: syntheticCase.revision,
-        expectedEpoch: input.epoch,
-        wardId: DEMO_WARD_ID,
-      },
-    }).data
-
-    const admissionId = started.admissionId
+    const existingMat = this.#deps.caseVisits.findInpatientMaterialization(input.doctor, syntheticCase.caseId)
+    const admissionId = existingMat !== undefined
+      ? existingMat.admissionId
+      : this.#deps.caseVisits.startInpatient({
+          caseId: syntheticCase.caseId,
+          context: input.registrar,
+          idempotencyKey: `mon-demo-start-${input.bedId}-${randomUUID()}`,
+          request: {
+            activeBriefRevision: syntheticCase.activeBriefRevision!,
+            expectedCaseRevision: syntheticCase.revision,
+            expectedEpoch: input.epoch,
+            wardId: DEMO_WARD_ID,
+          },
+        }).data.admissionId
     const registered = input.inpatient.detail(input.registrar, admissionId)
     const received = input.inpatient.assignBed(
       input.wardNurse,
@@ -572,7 +596,7 @@ export class InpatientMonitoringDemoService {
 
     return {
       admissionId,
-      patientId: started.patientId,
+      patientId: registered.admission.patientId,
       patientName: registered.admission.patientName,
     }
   }
