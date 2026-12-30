@@ -6,6 +6,7 @@ import { WorkspaceRepository } from '../src/kernel/index.ts'
 import { expect, it, vi } from 'vitest'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
+import type { VoicePort } from '../src/modules/voice/ports.ts'
 import { startServer } from '../src/server.ts'
 import { startOnPremVoiceProtocols, StaffVoiceSocket } from './fixtures/on-prem-voice.ts'
 import { practitionerRoleHeader } from './fixtures/request-role.ts'
@@ -127,23 +128,37 @@ it('binds a staff stream, revises in place, and preserves the unknown tail on di
     ]}))
     socket.terminate()
     await once(socket,'close')
-    await receipt(await runtime.app.request(`${path}/speaker`,mutation(doctor,{input:{caseId,sessionId:data.sessionId,revision:2,seq:0,speaker:'doctor'}})))
+    // 连续标注合并为一次后台整理；未定稿句段与重复标注不触发。
+    const saved = vi.fn()
+    const unsubscribe = (runtime.voice as VoicePort).onAmbientSegmentSaved!(saved)
+    const mark = async (revision: number, seq: number, speaker: string) => receipt(await runtime.app.request(`${path}/speaker`,
+      mutation(doctor, {input:{caseId,sessionId:data.sessionId,revision,seq,speaker}})))
+    await mark(2, 0, 'patient')
+    await mark(3, 0, 'doctor')
+    expect(saved).not.toHaveBeenCalled()
     expect(await read()).toMatchObject({segments:[{speaker:'doctor'}, {examLane:false, finalized:false}]})
-    const again = await receipt(await runtime.app.request(`${path}/start`,mutation(doctor,{input:{caseId,revision:3}})))
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 4_000 })
+    expect(saved).toHaveBeenCalledWith(expect.objectContaining({ caseId }))
+    await mark(4, 0, 'doctor')
+    await mark(5, 1, 'patient')
+    await new Promise(resolve => setTimeout(resolve, 2_000))
+    expect(saved).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    const again = await receipt(await runtime.app.request(`${path}/start`,mutation(doctor,{input:{caseId,revision:6}})))
     const second = ws = new StaffVoiceSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/api/voice/stt`, { headers })
     await once(second,'open')
-    second.send(JSON.stringify({type:'start',ambient:{caseId, sessionId:again.data.sessionId, revision:4}}))
+    second.send(JSON.stringify({type:'start',ambient:{caseId, sessionId:again.data.sessionId, revision:7}}))
     expect(await message(second)).toMatchObject({type:'ready'})
     const frames = services.audioFrames
     second.send(Buffer.alloc(9600))
     await vi.waitFor(() => expect(services.audioFrames).toBeGreaterThan(frames))
-    await receipt(await runtime.app.request(`${path}/exam-lane.toggle`,mutation(doctor,{input:{caseId,revision:4,active:true}})))
-    second.send(JSON.stringify({type:'exam-boundary',revision:5}))
+    await receipt(await runtime.app.request(`${path}/exam-lane.toggle`,mutation(doctor,{input:{caseId,revision:7,active:true}})))
+    second.send(JSON.stringify({type:'exam-boundary',revision:8}))
     second.send(Buffer.alloc(9600))
     await vi.waitFor(async () => expect(await read()).toMatchObject({segments:[{examLane:true},{examLane:false},
       {seq:2,examLane:false,timing:{status:'known'}},{seq:3,examLane:false,timing:{status:'unknown'}}]}))
     const closed = once(second,'close')
-    await receipt(await runtime.app.request(`${path}/decline`,mutation(doctor,{input:{caseId,revision:5}})))
+    await receipt(await runtime.app.request(`${path}/decline`,mutation(doctor,{input:{caseId,revision:8}})))
     await closed
     const before = await read()
     await runtime.close()
