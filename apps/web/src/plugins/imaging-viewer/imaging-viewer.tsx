@@ -2,36 +2,55 @@ import type { ImagingSeriesView } from '@clinmesh/contracts/imaging'
 import { Button } from '@clinmesh/ui/components/button'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import { QueryClientContext, useQuery } from '@tanstack/react-query'
+import { LoaderCircleIcon, SparklesIcon } from 'lucide-react'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { openMedicalSpatialWorkbenchWithHandoff } from '../../shell/medical-spatial-handoff.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
-import type { ImagingViewerSlotProps, ImagingViewerSource } from '../../shell/plugin-contracts.ts'
+import type {
+  ImagingViewerSlotProps,
+  ImagingViewerSource,
+  MedicalSpatialClinicalBridgeProbeResult,
+} from '../../shell/plugin-contracts.ts'
 import { MedicalSpatialClinicalViewerSlot, usePluginRegistry } from '../../shell/plugin-registry.tsx'
+import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
+import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { imagingEngines, type ImagingEngine } from './imaging-engines.ts'
 
 export type { ImagingViewerSource }
 
+const UNAVAILABLE_BRIDGE_STATUS: MedicalSpatialClinicalBridgeProbeResult = {
+  clinicalBridgeAvailable: false,
+  writeAllowed: false,
+}
+
 function MedicalSpatialBridgeProbe({
-  onAvailabilityChange,
+  onStatusChange,
   scopeKey,
 }: {
-  readonly onAvailabilityChange: (available: boolean) => void
+  readonly onStatusChange: (status: MedicalSpatialClinicalBridgeProbeResult) => void
   readonly scopeKey: string
 }) {
   const registry = usePluginRegistry()
   const probeQuery = useQuery({
     queryKey: ['medical-spatial-clinical-availability', scopeKey],
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<MedicalSpatialClinicalBridgeProbeResult> => {
       const mod = await registry.loadPlugin('medical-spatial')
-      if (mod === null) return false
-      return await mod.probeClinicalBridgeAvailable(signal)
+      if (mod === null) return UNAVAILABLE_BRIDGE_STATUS
+      if (mod.probeClinicalBridgeStatus !== undefined) {
+        return await mod.probeClinicalBridgeStatus(signal)
+      }
+      return {
+        clinicalBridgeAvailable: await mod.probeClinicalBridgeAvailable(signal),
+        writeAllowed: false,
+      }
     },
     retry: false,
     staleTime: 15_000,
   })
-  const available = probeQuery.data === true
+  const status = probeQuery.data ?? UNAVAILABLE_BRIDGE_STATUS
   useEffect(() => {
-    onAvailabilityChange(available)
-  }, [available, onAvailabilityChange])
+    onStatusChange(status)
+  }, [onStatusChange, status])
   return null
 }
 
@@ -42,15 +61,19 @@ function MedicalSpatialBridgeProbe({
  */
 export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }: ImagingViewerSlotProps) {
   const zh = locale === 'zh-CN'
+  const messages = getWorkspaceMessages(locale)
   const registry = usePluginRegistry()
   const queryClient = useContext(QueryClientContext)
   const medicalSpatialEnabled = registry.isEnabled('medical-spatial')
   const [seriesIndex, setSeriesIndex] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d')
-  const [clinicalBridgeAvailable, setClinicalBridgeAvailable] = useState(false)
+  const [bridgeStatus, setBridgeStatus] = useState<MedicalSpatialClinicalBridgeProbeResult>(UNAVAILABLE_BRIDGE_STATUS)
+  const [handoffPending, setHandoffPending] = useState(false)
+  const [handoffError, setHandoffError] = useState<string | null>(null)
   const rootRef = useRef<HTMLElement>(null)
   const reportedRef = useRef(false)
+  const handoffAbortRef = useRef<AbortController | null>(null)
   const frameShownRef = useRef(onFrameShown)
   frameShownRef.current = onFrameShown
   const { loadBlock, study } = source
@@ -66,13 +89,63 @@ export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }:
 
   useEffect(() => {
     setViewMode('2d')
+    setHandoffPending(false)
+    setHandoffError(null)
+    handoffAbortRef.current?.abort()
+    handoffAbortRef.current = null
     if (!shouldProbeClinicalBridge) {
-      setClinicalBridgeAvailable(false)
+      setBridgeStatus(UNAVAILABLE_BRIDGE_STATUS)
+    }
+    return () => {
+      handoffAbortRef.current?.abort()
+      handoffAbortRef.current = null
     }
   }, [clinicalContext?.scopeKey, shouldProbeClinicalBridge, study.studyId])
 
-  const canSwitch3dMpr = shouldProbeClinicalBridge && clinicalBridgeAvailable
+  const canSwitch3dMpr = shouldProbeClinicalBridge && bridgeStatus.clinicalBridgeAvailable
+  const canOpenWorkbenchHandoff = canSwitch3dMpr && bridgeStatus.writeAllowed
   const activeViewMode = canSwitch3dMpr ? viewMode : '2d'
+
+  const handleOpenInWorkbench = useCallback(async () => {
+    if (!canOpenWorkbenchHandoff || handoffPending) return
+    handoffAbortRef.current?.abort()
+    const controller = new AbortController()
+    handoffAbortRef.current = controller
+    setHandoffPending(true)
+    setHandoffError(null)
+    try {
+      const mod = await registry.loadPlugin('medical-spatial')
+      if (controller.signal.aborted) return
+      if (mod?.handoffClinicalStudyToWorkbench === undefined) {
+        setHandoffError(zh ? '三维影像工作台桥接插件暂不可用。' : '3D imaging workbench bridge is unavailable.')
+        return
+      }
+      const handoff = await mod.handoffClinicalStudyToWorkbench(study.studyId, {
+        title: zh ? '临床胸部 CT（AI / 3D 重建）' : 'Clinical Chest CT (AI / 3D)',
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
+      if (fullscreen) {
+        await document.exitFullscreen?.().catch(() => undefined)
+        if (controller.signal.aborted) return
+      }
+      openMedicalSpatialWorkbenchWithHandoff({
+        projectId: handoff.projectId,
+        volumeRef: handoff.volumeRef,
+        title: handoff.title,
+        alreadyImported: handoff.alreadyImported,
+      })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      const normalized = error instanceof Error ? error : new Error(String(error))
+      setHandoffError(getWorkspaceErrorMessage(normalized, messages))
+    } finally {
+      if (handoffAbortRef.current === controller) {
+        handoffAbortRef.current = null
+        setHandoffPending(false)
+      }
+    }
+  }, [canOpenWorkbenchHandoff, fullscreen, handoffPending, messages, registry, study.studyId, zh])
 
   useEffect(() => {
     // DSH Surface 位于 ShadowRoot 内：document.fullscreenElement 会被重定向为 shadow host，
@@ -110,7 +183,7 @@ export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }:
     >
       {shouldProbeClinicalBridge && clinicalContext !== undefined ? (
         <MedicalSpatialBridgeProbe
-          onAvailabilityChange={setClinicalBridgeAvailable}
+          onStatusChange={setBridgeStatus}
           scopeKey={`${clinicalContext.scopeKey}:${study.studyId}`}
         />
       ) : null}
@@ -149,6 +222,31 @@ export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }:
             </SegmentedControlItem>
           </SegmentedControl>
         ) : null}
+        {canOpenWorkbenchHandoff ? (
+          <Button
+            agentResponsibility
+            data-testid="imaging-viewer-open-workbench-btn"
+            disabled={handoffPending}
+            onClick={() => void handleOpenInWorkbench()}
+            size="xs"
+            title={zh
+              ? '一键桥接至医疗三维影像工作台，进行 AI 自动分割与 3D 表面重建（仅存科研工作区，不写入病历）'
+              : 'Open a research copy in 3D Imaging Workbench for AI segmentation and 3D reconstruction'}
+            type="button"
+            variant="outline"
+          >
+            {handoffPending ? (
+              <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+            ) : (
+              <SparklesIcon aria-hidden="true" className="size-3 text-info" />
+            )}
+            <span>
+              {handoffPending
+                ? (zh ? '正在桥接至三维工作台…' : 'Sending to 3D Workbench…')
+                : (zh ? 'AI / 3D 重建' : 'AI / 3D Rebuild')}
+            </span>
+          </Button>
+        ) : null}
         <Button
           className="ml-auto"
           onClick={() => {
@@ -162,6 +260,18 @@ export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }:
           {fullscreen ? (zh ? '退出全屏' : 'Exit full screen') : (zh ? '全屏' : 'Full screen')}
         </Button>
       </div>
+      {handoffError !== null ? (
+        <div
+          className="flex items-center justify-between gap-2 border-b bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
+          data-testid="imaging-viewer-handoff-error"
+          role="alert"
+        >
+          <span>{handoffError}</span>
+          <Button onClick={() => setHandoffError(null)} size="xs" type="button" variant="ghost">
+            {zh ? '关闭' : 'Dismiss'}
+          </Button>
+        </div>
+      ) : null}
       {activeViewMode === '3d' && clinicalContext !== undefined ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <MedicalSpatialClinicalViewerSlot
@@ -169,8 +279,10 @@ export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }:
             locale={locale}
             onFallbackTo2d={() => setViewMode('2d')}
             onFrameShown={handleFrameShown}
+            onOpenWorkbench={canOpenWorkbenchHandoff ? () => void handleOpenInWorkbench() : undefined}
             scopeKey={clinicalContext.scopeKey}
             studyId={study.studyId}
+            writeAllowed={bridgeStatus.writeAllowed}
           />
         </div>
       ) : (

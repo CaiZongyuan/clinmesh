@@ -75,6 +75,7 @@ export function useDoctorCaseModel({
   queueView,
   onQueueViewChange,
   correctionNavigation,
+  goldenLaunchTarget,
   locale,
   onCorrectionNavigationHandled,
   onSelectedCaseIdChange,
@@ -256,8 +257,13 @@ export function useDoctorCaseModel({
   useEffect(() => {
     setLaboratoryItemId(undefined)
     setIndicationCode('')
-    // 完诊纠错由详情页选择目标分区，不能被切例初始化覆盖。
-    if (correctionNavigation?.caseId !== activeCaseId || correctionNavigation?.handled !== false) setActiveCaseSection('record')
+    // 完诊纠错或一键三维影像黄金病例由目标控制器选择分区，不能被切例初始化覆盖。
+    if (
+      (correctionNavigation?.caseId !== activeCaseId || correctionNavigation?.handled !== false)
+      && goldenLaunchTarget?.caseId !== activeCaseId
+    ) {
+      setActiveCaseSection('record')
+    }
   }, [activeCaseId, session.actor.epoch, session.actor.workspaceId])
   const [reviewCaseId, setReviewCaseId] = useState<string>()
   const selectQueueCase = (caseId: string) => {

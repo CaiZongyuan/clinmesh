@@ -13,6 +13,7 @@ import {
 import { createMedicalSpatialRouter } from './http/routes.ts'
 import {
   MEDICAL_SPATIAL_PORT,
+  type MedicalSpatialClinicalAiAdvisoryRunner,
   type MedicalSpatialPort,
   type MedicalSpatialRuntimeFactory,
   type MedicalSpatialStudyImporter,
@@ -23,6 +24,7 @@ export interface CreateMedicalSpatialModuleOptions {
     readonly config?: MedicalSpatialRuntimeConfig | undefined
     readonly runtimeFactory?: MedicalSpatialRuntimeFactory | undefined
     readonly studyImporter?: MedicalSpatialStudyImporter | undefined
+    readonly advisoryRunner?: MedicalSpatialClinicalAiAdvisoryRunner | undefined
     readonly simulatedPythonWorkerAvailable?: boolean | undefined
     readonly env?: Readonly<Record<string, string | undefined>> | undefined
     readonly now?: (() => Date) | undefined
@@ -64,6 +66,7 @@ export function createMedicalSpatialModule(
         deploymentPolicy,
         runtimeFactory: options.medicalSpatial?.runtimeFactory,
         studyImporter: options.medicalSpatial?.studyImporter,
+        advisoryRunner: options.medicalSpatial?.advisoryRunner,
         simulatedPythonWorkerAvailable: options.medicalSpatial?.simulatedPythonWorkerAvailable,
         env: options.medicalSpatial?.env,
         now: options.medicalSpatial?.now ?? options.now,

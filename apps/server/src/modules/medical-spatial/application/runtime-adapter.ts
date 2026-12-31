@@ -4,6 +4,7 @@ import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
+  MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS,
   MEDICAL_SPATIAL_DEFAULT_CLINICAL_PROJECT_ID,
   MEDICAL_SPATIAL_DEFAULT_IDLE_GRACE_MS,
   MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS,
@@ -13,10 +14,12 @@ import {
   MEDICAL_SPATIAL_DEFAULT_RESEARCH_PROJECT_ID,
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
+  medicalSpatialClinicalAiAdvisorySurfaceSchema,
   medicalSpatialPinnedRefSchema,
   medicalSpatialRuntimeConfigSchema,
   parseMedicalSpatialWorkerArgsEnv,
   sanitizeMedicalSpatialPublicMessage,
+  type MedicalSpatialClinicalAiAdvisorySurface,
   type MedicalSpatialDegradationCode,
   type MedicalSpatialPythonWorkerStatus,
   type MedicalSpatialRuntimeConfig,
@@ -25,6 +28,8 @@ import {
 import { z } from 'zod'
 import {
   MedicalSpatialError,
+  type MedicalSpatialClinicalAiAdvisoryRunInput,
+  type MedicalSpatialClinicalAiAdvisoryRunResult,
   type MedicalSpatialRuntimeFactory,
   type MedicalSpatialStudioLease,
   type MedicalSpatialStudioOpenOptions,
@@ -122,6 +127,7 @@ export interface ResolvedMedicalSpatialConfig {
   readonly clinicalProjectId: string
   readonly leaseTtlMs: number
   readonly idleGraceMs: number
+  readonly clinicalIdleGraceMs: number
   readonly maxLifetimeMs: number
   readonly maxSessions: number
   readonly maxProxyBodyBytes: number
@@ -245,6 +251,7 @@ export function resolveMedicalSpatialRuntimeConfig(input: {
     clinicalProjectId: explicit.clinicalProjectId ?? MEDICAL_SPATIAL_DEFAULT_CLINICAL_PROJECT_ID,
     leaseTtlMs: explicit.leaseTtlMs ?? MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS,
     idleGraceMs: explicit.idleGraceMs ?? MEDICAL_SPATIAL_DEFAULT_IDLE_GRACE_MS,
+    clinicalIdleGraceMs: explicit.idleGraceMs ?? MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS,
     maxLifetimeMs: explicit.maxLifetimeMs ?? MEDICAL_SPATIAL_DEFAULT_MAX_LIFETIME_MS,
     maxSessions: explicit.maxSessions ?? MEDICAL_SPATIAL_DEFAULT_MAX_SESSIONS,
     maxProxyBodyBytes: explicit.maxProxyBodyBytes ?? MEDICAL_SPATIAL_DEFAULT_PROXY_MAX_BODY_BYTES,
@@ -481,7 +488,8 @@ async function launch(config) {
       throw new Error("Core server entry does not export ensureWorkspaceService");
     }
     const workerCmd = typeof config.workerCommand === "string" ? config.workerCommand.trim() : "";
-    const workerOptions = workerCmd
+    const enablePersistentWorker = !config.readOnly;
+    const workerOptions = enablePersistentWorker && workerCmd
       ? { commandSpec: { command: workerCmd, args: Array.isArray(config.workerArgs) ? [...config.workerArgs] : [] } }
       : undefined;
 
@@ -491,7 +499,7 @@ async function launch(config) {
       host: "127.0.0.1",
       port: 0,
       mode: "host-managed",
-      persistentWorker: true,
+      persistentWorker: enablePersistentWorker,
       ...(workerOptions ? { workerOptions } : {}),
       allowedEmbedOrigins: [],
       allowedImportRoots: [],
@@ -921,23 +929,27 @@ const coreVolumeRefSchema = z.object({
   revision: z.number().int().positive(),
 }).passthrough()
 
-const coreJobSchema = z.object({
+const coreGenericJobSchema = z.object({
   status: z.string().min(1),
-  result: z.object({
-    volume: coreVolumeRefSchema.nullable().optional(),
-  }).passthrough().nullable().optional(),
+  result: z.unknown().optional(),
   error: z.object({
     message: z.string().nullable().optional(),
   }).passthrough().nullable().optional(),
 }).passthrough()
 
-/**
- * 服务端受控内部桥接：通过回环 HTTP Upload Session 将已核验的原始 `.dcm` 字节流
- * 导入只读临床 Medical Spatial 项目，严禁向 Core 暴露宿主机本地目录路径。
- */
-export async function importCtDicomFilesToCore(
-  input: MedicalSpatialStudyImportInput,
-): Promise<MedicalSpatialStudyImportResult> {
+interface CoreLoopbackRetryOptions {
+  readonly maxAttempts?: number
+  readonly retryOnServerError?: boolean
+  readonly baseDelayMs?: number
+}
+
+function createCoreLoopbackClient(input: {
+  readonly origin: string
+  readonly workspaceId: string
+  readonly sessionToken: string
+  readonly connectErrorFallback: string
+  readonly requestErrorFallback: string
+}) {
   if (!isMedicalSpatialLoopbackOrigin(input.origin)) {
     throw new MedicalSpatialError(
       'MEDICAL_SPATIAL_UNAVAILABLE',
@@ -950,11 +962,7 @@ export async function importCtDicomFilesToCore(
   async function requestJson(
     path: string,
     init: RequestInit,
-    retryOptions: {
-      readonly maxAttempts?: number
-      readonly retryOnServerError?: boolean
-      readonly baseDelayMs?: number
-    } = {},
+    retryOptions: CoreLoopbackRetryOptions = {},
   ): Promise<z.infer<typeof coreJsonEnvelopeSchema>> {
     const maxAttempts = retryOptions.maxAttempts ?? 3
     const retryOnServerError = retryOptions.retryOnServerError ?? false
@@ -980,7 +988,7 @@ export async function importCtDicomFilesToCore(
         }
         throw new MedicalSpatialError(
           'MEDICAL_SPATIAL_BRIDGE_FAILED',
-          sanitizeMedicalSpatialPublicMessage(lastError, '无法连接本地 Medical Spatial 侧车，请改用 2D 常规阅片。'),
+          sanitizeMedicalSpatialPublicMessage(lastError, input.connectErrorFallback),
           503,
           'SIDECAR_UNAVAILABLE',
         )
@@ -1009,7 +1017,7 @@ export async function importCtDicomFilesToCore(
       const errMsg = parsed.success ? parsed.data.error?.message : undefined
       throw new MedicalSpatialError(
         'MEDICAL_SPATIAL_BRIDGE_FAILED',
-        sanitizeMedicalSpatialPublicMessage(errMsg, '临床 CT 三维导入失败，请改用 2D 常规阅片。'),
+        sanitizeMedicalSpatialPublicMessage(errMsg, input.requestErrorFallback),
         503,
         'SIDECAR_UNAVAILABLE',
       )
@@ -1017,7 +1025,7 @@ export async function importCtDicomFilesToCore(
 
     throw new MedicalSpatialError(
       'MEDICAL_SPATIAL_BRIDGE_FAILED',
-      sanitizeMedicalSpatialPublicMessage(lastError, '临床 CT 三维导入失败，请改用 2D 常规阅片。'),
+      sanitizeMedicalSpatialPublicMessage(lastError, input.requestErrorFallback),
       503,
       'SIDECAR_UNAVAILABLE',
     )
@@ -1043,22 +1051,86 @@ export async function importCtDicomFilesToCore(
     })
   }
 
+  async function execOpAndWait(
+    operationId: string,
+    payload: {
+      readonly projectId?: string
+      readonly idempotencyKey?: string
+      readonly input: Record<string, unknown>
+    },
+    waitOptions: {
+      readonly timeoutMs: number
+      readonly pollIntervalMs: number
+      readonly invalidStatusMessage: string
+      readonly failedFallbackMessage: string
+      readonly timeoutMessage: string
+    },
+  ): Promise<unknown> {
+    const envelope = await execOp(operationId, payload)
+    if (typeof envelope.jobId !== 'string' || envelope.jobId.length === 0) {
+      return envelope.data
+    }
+    const deadline = Date.now() + waitOptions.timeoutMs
+    while (Date.now() < deadline) {
+      const jobEnv = await requestJson(
+        `/v1/jobs/${encodeURIComponent(envelope.jobId)}?workspaceId=${encodeURIComponent(input.workspaceId)}`,
+        { method: 'GET' },
+        { maxAttempts: 4, retryOnServerError: true, baseDelayMs: 80 },
+      )
+      const jobParsed = coreGenericJobSchema.safeParse(jobEnv.data ?? jobEnv)
+      if (!jobParsed.success) {
+        throw new MedicalSpatialError('MEDICAL_SPATIAL_BRIDGE_FAILED', waitOptions.invalidStatusMessage, 503, 'SIDECAR_UNAVAILABLE')
+      }
+      if (jobParsed.data.status === 'succeeded') {
+        return jobParsed.data.result
+      }
+      if (jobParsed.data.status === 'failed' || jobParsed.data.status === 'cancelled') {
+        throw new MedicalSpatialError(
+          'MEDICAL_SPATIAL_BRIDGE_FAILED',
+          sanitizeMedicalSpatialPublicMessage(jobParsed.data.error?.message, waitOptions.failedFallbackMessage),
+          503,
+          'SIDECAR_UNAVAILABLE',
+        )
+      }
+      await new Promise(resolveWait => setTimeout(resolveWait, waitOptions.pollIntervalMs))
+    }
+    throw new MedicalSpatialError('MEDICAL_SPATIAL_BRIDGE_FAILED', waitOptions.timeoutMessage, 503, 'SIDECAR_UNAVAILABLE')
+  }
+
+  return { requestJson, execOp, execOpAndWait }
+}
+
+/**
+ * 服务端受控内部桥接：通过回环 HTTP Upload Session 将已核验的原始 `.dcm` 字节流
+ * 导入只读临床 Medical Spatial 项目，严禁向 Core 暴露宿主机本地目录路径。
+ */
+export async function importCtDicomFilesToCore(
+  input: MedicalSpatialStudyImportInput,
+): Promise<MedicalSpatialStudyImportResult> {
+  const core = createCoreLoopbackClient({
+    origin: input.origin,
+    workspaceId: input.workspaceId,
+    sessionToken: input.sessionToken,
+    connectErrorFallback: '无法连接本地 Medical Spatial 侧车，请改用 2D 常规阅片。',
+    requestErrorFallback: '临床 CT 三维导入失败，请改用 2D 常规阅片。',
+  })
+
   // 1. Ensure clinical study project exists
-  const listed = await execOp('project.list', { input: { limit: 100 } })
+  const listed = await core.execOp('project.list', { input: { limit: 100 } })
   const listData = coreProjectListSchema.safeParse(listed.data)
   const exists = listData.success && (listData.data.items ?? []).some(item => item.projectId === input.projectId)
   if (!exists) {
-    await execOp('project.create', {
+    await core.execOp('project.create', {
       idempotencyKey: `clinmesh-proj-${input.studyCacheKey}`,
       input: {
         projectId: input.projectId,
-        name: 'Clinical CT Study (Read-Only)',
+        name: input.projectName ?? 'Clinical CT Study (Read-Only)',
       },
     })
   }
 
   // 2. Create upload session and stage verified DICOM bytes
-  const uploadCreated = await requestJson('/v1/uploads', {
+  const uploadCreated = await core.requestJson('/v1/uploads', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -1088,7 +1160,7 @@ export async function importCtDicomFilesToCore(
       projectId: input.projectId,
       fileName: file.fileName,
     })
-    await requestJson(
+    await core.requestJson(
       `/v1/uploads/${encodeURIComponent(uploadSessionId)}/files?${query.toString()}`,
       {
         method: 'POST',
@@ -1105,52 +1177,30 @@ export async function importCtDicomFilesToCore(
   }
 
   // 3. Execute study.import and await async worker job
-  const imported = await execOp('study.import', {
-    projectId: input.projectId,
-    idempotencyKey: `clinmesh-study-import-${input.studyCacheKey}`,
-    input: {
-      source: {
-        kind: 'uploadSession',
-        uploadSessionId,
+  const importResultRaw = await core.execOpAndWait(
+    'study.import',
+    {
+      projectId: input.projectId,
+      idempotencyKey: `clinmesh-study-import-${input.studyCacheKey}`,
+      input: {
+        source: {
+          kind: 'uploadSession',
+          uploadSessionId,
+        },
+        name: input.volumeName ?? 'Chest CT (Read-Only)',
       },
-      name: 'Chest CT (Read-Only)',
     },
-  })
+    {
+      timeoutMs: 120_000,
+      pollIntervalMs: 50,
+      invalidStatusMessage: '三维影像导入任务状态异常。',
+      failedFallbackMessage: '三维 CT 解码任务失败，请使用 2D 常规阅片。',
+      timeoutMessage: '三维 CT 导入执行超时，请使用 2D 常规阅片。',
+    },
+  )
 
-  let volume: z.infer<typeof coreVolumeRefSchema> | undefined
-  if (typeof imported.jobId === 'string' && imported.jobId.length > 0) {
-    const deadline = Date.now() + 120_000
-    while (Date.now() < deadline) {
-      const jobEnvelope = await requestJson(
-        `/v1/jobs/${encodeURIComponent(imported.jobId)}?workspaceId=${encodeURIComponent(input.workspaceId)}`,
-        { method: 'GET' },
-        { maxAttempts: 4, retryOnServerError: true, baseDelayMs: 80 },
-      )
-      const jobParsed = coreJobSchema.safeParse(jobEnvelope.data ?? jobEnvelope)
-      if (!jobParsed.success) {
-        throw new MedicalSpatialError('MEDICAL_SPATIAL_BRIDGE_FAILED', '三维影像导入任务状态异常。', 503, 'SIDECAR_UNAVAILABLE')
-      }
-      if (jobParsed.data.status === 'succeeded') {
-        volume = jobParsed.data.result?.volume ?? undefined
-        break
-      }
-      if (jobParsed.data.status === 'failed' || jobParsed.data.status === 'cancelled') {
-        throw new MedicalSpatialError(
-          'MEDICAL_SPATIAL_BRIDGE_FAILED',
-          sanitizeMedicalSpatialPublicMessage(jobParsed.data.error?.message, '三维 CT 解码任务失败，请使用 2D 常规阅片。'),
-          503,
-          'SIDECAR_UNAVAILABLE',
-        )
-      }
-      await new Promise(resolveWait => setTimeout(resolveWait, 50))
-    }
-  } else {
-    const syncResult = z.object({ volume: coreVolumeRefSchema }).passthrough().safeParse(imported.data)
-    if (syncResult.success) {
-      volume = syncResult.data.volume
-    }
-  }
-
+  const parsedImport = z.object({ volume: coreVolumeRefSchema }).passthrough().safeParse(importResultRaw)
+  const volume = parsedImport.success ? parsedImport.data.volume : undefined
   if (volume === undefined) {
     throw new MedicalSpatialError(
       'MEDICAL_SPATIAL_BRIDGE_FAILED',
@@ -1164,5 +1214,336 @@ export async function importCtDicomFilesToCore(
   return {
     projectId: input.projectId,
     volumeRef,
+  }
+}
+
+const coreAiListModelsSchema = z.object({
+  config: z.object({
+    defaultModelId: z.string().min(1).optional(),
+    backend: z.string().min(1).optional(),
+  }).passthrough().optional(),
+  runtime: z.object({
+    totalsegmentatorInstalled: z.boolean().optional(),
+  }).passthrough().optional(),
+  models: z.array(z.object({
+    id: z.string().min(1),
+    displayName: z.string().min(1).optional(),
+    enabled: z.boolean().optional(),
+    weightsReady: z.boolean().optional(),
+  }).passthrough()).optional(),
+}).passthrough()
+
+const coreAiRunResultSchema = z.object({
+  modelId: z.string().min(1).optional(),
+  displayName: z.string().min(1).optional(),
+  backend: z.string().min(1).optional(),
+  deviceUsed: z.string().min(1).optional(),
+  segmentation: coreVolumeRefSchema.nullable().optional(),
+  segments: z.array(z.object({
+    segmentId: z.string().min(1),
+    label: z.string().min(1).optional(),
+    empty: z.boolean().optional(),
+    voxelCount: z.number().nonnegative().optional(),
+  }).passthrough()).optional(),
+}).passthrough()
+
+const coreReconstructResultSchema = z.object({
+  mesh: coreVolumeRefSchema.nullable().optional(),
+  segmentId: z.string().min(1).optional(),
+  label: z.string().min(1).optional(),
+  isEmpty: z.boolean().optional(),
+  triangleCount: z.number().int().nonnegative().optional(),
+  surfaceAreaMm2: z.number().finite().nonnegative().optional(),
+  sourceMaskVolumeMl: z.number().finite().nonnegative().optional(),
+  boundsLPS: z.tuple([
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+  ]).nullable().optional(),
+  binaryGeometryAssetRef: z.object({ assetId: z.string().min(1) }).passthrough().nullable().optional(),
+}).passthrough()
+
+const MSBG_DIAMETER_DIRECTIONS: ReadonlyArray<readonly [number, number, number]> = (() => {
+  const dirs: Array<readonly [number, number, number]> = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ]
+  const samples = 64
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5))
+  for (let i = 0; i < samples; i += 1) {
+    // Upper hemisphere Fibonacci lattice; tracking both min & max projections covers the full sphere.
+    const z = (i + 0.5) / samples
+    const r = Math.sqrt(Math.max(0, 1 - z * z))
+    const theta = goldenAngle * i
+    dirs.push([r * Math.cos(theta), r * Math.sin(theta), z])
+  }
+  return dirs
+})()
+
+/**
+ * Computes the actual 3D Feret maximum diameter (mm) directly from MSBG v1 patient-LPS surface vertices
+ * using directional extremal support points (never overestimating with an axis-aligned bounding-box diagonal).
+ */
+export function computeMsbgMaxDiameterMm(bytes: Uint8Array): number | null {
+  if (bytes.byteLength < 24) return null
+  if (bytes[0] !== 0x4d || bytes[1] !== 0x53 || bytes[2] !== 0x42 || bytes[3] !== 0x47) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (view.getUint32(4, true) !== 1) return null
+  const vertexCount = view.getUint32(8, true)
+  if (vertexCount < 2) return null
+  const vertexByteLength = vertexCount * 12
+  if (bytes.byteLength < 24 + vertexByteLength) return null
+
+  const getCoord = (vertexIndex: number): readonly [number, number, number] => {
+    const off = 24 + vertexIndex * 12
+    return [
+      view.getFloat32(off, true),
+      view.getFloat32(off + 4, true),
+      view.getFloat32(off + 8, true),
+    ]
+  }
+
+  let candidateIndices: number[]
+  if (vertexCount <= 256) {
+    candidateIndices = Array.from({ length: vertexCount }, (_, idx) => idx)
+  } else {
+    const dirCount = MSBG_DIAMETER_DIRECTIONS.length
+    const minVal = new Float64Array(dirCount).fill(Number.POSITIVE_INFINITY)
+    const maxVal = new Float64Array(dirCount).fill(Number.NEGATIVE_INFINITY)
+    const minIdx = new Int32Array(dirCount).fill(-1)
+    const maxIdx = new Int32Array(dirCount).fill(-1)
+
+    for (let i = 0; i < vertexCount; i += 1) {
+      const off = 24 + i * 12
+      const x = view.getFloat32(off, true)
+      const y = view.getFloat32(off + 4, true)
+      const z = view.getFloat32(off + 8, true)
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+      for (let d = 0; d < dirCount; d += 1) {
+        const [dx, dy, dz] = MSBG_DIAMETER_DIRECTIONS[d]!
+        const proj = x * dx + y * dy + z * dz
+        if (proj < minVal[d]!) {
+          minVal[d] = proj
+          minIdx[d] = i
+        }
+        if (proj > maxVal[d]!) {
+          maxVal[d] = proj
+          maxIdx[d] = i
+        }
+      }
+    }
+
+    const unique = new Set<number>()
+    for (let d = 0; d < dirCount; d += 1) {
+      if (minIdx[d]! >= 0) unique.add(minIdx[d]!)
+      if (maxIdx[d]! >= 0) unique.add(maxIdx[d]!)
+    }
+    candidateIndices = [...unique]
+  }
+
+  if (candidateIndices.length < 2) return null
+  const coords = candidateIndices
+    .map(idx => getCoord(idx))
+    .filter(([x, y, z]) => Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))
+  if (coords.length < 2) return null
+
+  let maxSq = 0
+  for (let i = 0; i < coords.length; i += 1) {
+    const [ax, ay, az] = coords[i]!
+    for (let j = i + 1; j < coords.length; j += 1) {
+      const [bx, by, bz] = coords[j]!
+      const dx = ax - bx
+      const dy = ay - by
+      const dz = az - bz
+      const sq = dx * dx + dy * dy + dz * dz
+      if (sq > maxSq) maxSq = sq
+    }
+  }
+  const diameter = Math.sqrt(maxSq)
+  return Number.isFinite(diameter) && diameter > 0 ? diameter : null
+}
+
+function parsePinnedVolumeRef(ref: string): { readonly id: string; readonly revision: number } {
+  const at = ref.lastIndexOf('@')
+  if (at <= 0) {
+    throw new MedicalSpatialError('MEDICAL_SPATIAL_BRIDGE_FAILED', '无效的三维体数据引用。', 503, 'SIDECAR_UNAVAILABLE')
+  }
+  const id = ref.slice(0, at)
+  const revision = Number(ref.slice(at + 1))
+  if (!Number.isInteger(revision) || revision <= 0) {
+    throw new MedicalSpatialError('MEDICAL_SPATIAL_BRIDGE_FAILED', '无效的三维体数据版本号。', 503, 'SIDECAR_UNAVAILABLE')
+  }
+  return { id, revision }
+}
+
+/**
+ * 服务端受控内部桥接：在隔离的 Zone 2 临床建议工作区中经本机回环执行本地 AI 自动分割
+ * 与平滑 VTK 3D 表面重建（含 MSBG 二进制表面资产），不写入 ClinMesh 临床病历库。
+ */
+export async function runClinicalAiAdvisoryInCore(
+  input: MedicalSpatialClinicalAiAdvisoryRunInput,
+): Promise<MedicalSpatialClinicalAiAdvisoryRunResult> {
+  const core = createCoreLoopbackClient({
+    origin: input.origin,
+    workspaceId: input.workspaceId,
+    sessionToken: input.sessionToken,
+    connectErrorFallback: '无法连接本地 Medical Spatial 侧车执行 AI 3D 重建。',
+    requestErrorFallback: 'AI 3D 辅助重建执行失败，请稍后重试或改用三维工作台。',
+  })
+
+  // 1. Inspect available AI models & runtime backend so we pick real TotalSegmentator when weights exist,
+  //    or transparently fall back to heuristic-smoke when local weights are not installed yet.
+  const listedRaw = await core.execOpAndWait(
+    'ai.listModels',
+    { input: { includeDisabled: false } },
+    {
+      timeoutMs: 30_000,
+      pollIntervalMs: 80,
+      invalidStatusMessage: 'AI 模型列表查询异常。',
+      failedFallbackMessage: 'AI 模型列表查询失败。',
+      timeoutMessage: 'AI 模型列表查询超时。',
+    },
+  ).catch(() => ({}))
+  const listed = coreAiListModelsSchema.safeParse(listedRaw)
+  const models = listed.success ? (listed.data.models ?? []) : []
+  const selectedModel = models.find(m => m.id === input.modelId && m.enabled !== false)
+    ?? models.find(m => m.id === 'lung_nodules' && m.enabled !== false)
+    ?? models.find(m => m.enabled !== false)
+  const resolvedModelId = selectedModel?.id ?? input.modelId
+  const totalsegReady = listed.success
+    && listed.data.runtime?.totalsegmentatorInstalled === true
+    && selectedModel?.weightsReady === true
+  const resolvedBackend = input.backend ?? (totalsegReady ? 'totalsegmentator' : 'heuristic-smoke')
+
+  // 2. Run local AI segmentation inside the isolated Zone 2 advisory workspace
+  const volume = parsePinnedVolumeRef(input.volumeRef)
+  const runNonce = input.runNonce ?? 'initial'
+  const segRaw = await core.execOpAndWait(
+    'ai.runSegmentation',
+    {
+      projectId: input.projectId,
+      idempotencyKey: `clinmesh-ai-adv-seg-${input.advisoryCacheKey}-${resolvedModelId}-${resolvedBackend}-${runNonce}`,
+      input: {
+        volume,
+        modelId: resolvedModelId,
+        backend: resolvedBackend,
+        device: input.device ?? 'auto',
+        fallbackToCpu: true,
+        resultMode: 'derived-segmentation-set',
+        autoReconstruct3d: false,
+        name: 'AI 3D 辅助重建建议',
+      },
+    },
+    {
+      timeoutMs: 600_000,
+      pollIntervalMs: 120,
+      invalidStatusMessage: 'AI 3D 分割任务状态异常。',
+      failedFallbackMessage: 'AI 3D 辅助分割任务失败。',
+      timeoutMessage: 'AI 3D 辅助分割执行超时。',
+    },
+  )
+  const segParsed = coreAiRunResultSchema.safeParse(segRaw)
+  if (!segParsed.success || !segParsed.data.segmentation) {
+    throw new MedicalSpatialError('MEDICAL_SPATIAL_BRIDGE_FAILED', 'AI 3D 辅助分割未返回有效的掩膜结果。', 503, 'SIDECAR_UNAVAILABLE')
+  }
+
+  const segmentation = segParsed.data.segmentation
+  const segmentationRef = medicalSpatialPinnedRefSchema.parse(`${segmentation.id}@${segmentation.revision}`)
+  const nonEmptySegments = (segParsed.data.segments ?? []).filter(seg => !seg.empty && (seg.voxelCount ?? 0) > 0)
+
+  // 3. Reconstruct lightweight smoothed preview VTK 3D surfaces with browser-ready MSBG v1 binary assets
+  //    (preserves exact full-resolution sourceMaskVolumeMl while keeping thin-slice CT reconstruction fast).
+  const surfaces: MedicalSpatialClinicalAiAdvisorySurface[] = []
+  let lastReconstructError: unknown = null
+  for (const seg of nonEmptySegments) {
+    try {
+      const reconRaw = await core.execOpAndWait(
+        'spatial.reconstruct',
+        {
+          projectId: input.projectId,
+          idempotencyKey: `clinmesh-ai-adv-recon-${input.advisoryCacheKey}-${segmentation.id}-${segmentation.revision}-${seg.segmentId}`,
+          input: {
+            segmentation,
+            segmentId: seg.segmentId,
+            meshRole: 'preview',
+            smoothingIterations: 8,
+            decimationTargetReduction: 0.5,
+            includeVtp: false,
+            includeBrowserBinary: true,
+          },
+        },
+        {
+          timeoutMs: 180_000,
+          pollIntervalMs: 120,
+          invalidStatusMessage: 'AI 3D 表面重建任务状态异常。',
+          failedFallbackMessage: 'AI 3D 表面重建任务失败。',
+          timeoutMessage: 'AI 3D 表面重建执行超时。',
+        },
+      )
+      const recon = coreReconstructResultSchema.safeParse(reconRaw)
+      if (!recon.success || recon.data.isEmpty || !recon.data.mesh || !recon.data.binaryGeometryAssetRef?.assetId) {
+        continue
+      }
+      const bounds = recon.data.boundsLPS ?? null
+      let maxDiameterMm: number | null = null
+      try {
+        const assetQuery = new URLSearchParams({
+          workspaceId: input.workspaceId,
+          projectId: input.projectId,
+        })
+        const assetResp = await fetch(
+          `${input.origin}/v1/assets/${encodeURIComponent(recon.data.binaryGeometryAssetRef.assetId)}?${assetQuery.toString()}`,
+          {
+            method: 'GET',
+            headers: {
+              Origin: input.origin,
+              'X-MS-Session': input.sessionToken,
+            },
+          },
+        )
+        if (assetResp.ok) {
+          maxDiameterMm = computeMsbgMaxDiameterMm(new Uint8Array(await assetResp.arrayBuffer()))
+        }
+      } catch {
+        maxDiameterMm = null
+      }
+      surfaces.push(medicalSpatialClinicalAiAdvisorySurfaceSchema.parse({
+        segmentId: recon.data.segmentId ?? seg.segmentId,
+        label: recon.data.label ?? seg.label ?? seg.segmentId,
+        meshRef: `${recon.data.mesh.id}@${recon.data.mesh.revision}`,
+        binaryGeometryAssetId: recon.data.binaryGeometryAssetRef.assetId,
+        triangleCount: recon.data.triangleCount ?? 0,
+        surfaceAreaMm2: recon.data.surfaceAreaMm2 ?? 0,
+        volumeMl: recon.data.sourceMaskVolumeMl ?? 0,
+        maxDiameterMm,
+        boundsLPS: bounds,
+      }))
+    } catch (error) {
+      lastReconstructError = error
+    }
+  }
+
+  if (nonEmptySegments.length > 0 && surfaces.length === 0 && lastReconstructError !== null) {
+    throw lastReconstructError instanceof MedicalSpatialError
+      ? lastReconstructError
+      : new MedicalSpatialError(
+          'MEDICAL_SPATIAL_BRIDGE_FAILED',
+          sanitizeMedicalSpatialPublicMessage(lastReconstructError, 'AI 3D 表面重建失败，请稍后重试或改用三维工作台。'),
+          503,
+          'SIDECAR_UNAVAILABLE',
+        )
+  }
+
+  return {
+    modelId: segParsed.data.modelId ?? resolvedModelId,
+    modelDisplayName: segParsed.data.displayName ?? selectedModel?.displayName ?? resolvedModelId,
+    backend: segParsed.data.backend ?? resolvedBackend,
+    deviceUsed: segParsed.data.deviceUsed ?? 'cpu',
+    segmentationRef,
+    surfaces,
   }
 }

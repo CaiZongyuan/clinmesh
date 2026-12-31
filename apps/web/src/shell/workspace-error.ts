@@ -387,6 +387,21 @@ export function getWorkspaceErrorMessage(
   if (error.code === 'CLINICAL_FACT_VERSION_CONFLICT') {
     return messages === getWorkspaceMessages('zh-CN') ? '就诊资料已更新，请重新核对所选依据。' : 'Clinical information changed. Review the evidence again.'
   }
+  if (error.code === 'GOLDEN_CASE_IMAGING_ASSET_NOT_INSTALLED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '本地尚未安装胸部 CT 影像素材，请先运行 pnpm imaging:sync 安装后再启动三维影像演示病例。'
+      : 'Local chest CT imaging assets are not installed. Run pnpm imaging:sync first to launch the 3D imaging demo.'
+  }
+  if (error.code === 'GOLDEN_CASE_IMAGING_UNAVAILABLE') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前工作区未启用完整的门诊、放射或收费模块，无法启动三维影像演示病例。'
+      : 'Outpatient, radiology, or billing modules are unavailable in this workspace; cannot launch the 3D imaging demo.'
+  }
+  if (error.code === 'GOLDEN_CASE_IMAGING_REPORT_FAILED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '胸部 CT 平扫报告生成失败，请核对本地影像素材安装状态（pnpm imaging:check）。'
+      : 'Chest CT report generation failed. Verify local imaging assets with pnpm imaging:check.'
+  }
   if (error.status === 409 || error.code === 'WORKFLOW_CONFLICT') {
     return messages.operationConflictDescription
   }

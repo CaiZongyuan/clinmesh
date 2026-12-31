@@ -49,7 +49,7 @@ import { buildClinicalSignPaperMeta, buildOutpatientPaperMeta, useResolvedPaperD
 import { hasOpenPrescriptionChangesetDraft } from './mild-observation-closure-model.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
-import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
+import { caseInvestigationRequests, type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions, type GoldenLaunchTarget } from './doctor-case-support.tsx'
 import { useExternalDocuments } from './use-external-documents.ts'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
@@ -219,6 +219,8 @@ function DoctorWorkspaceScope({
     restoredSelection?.queueTab === 'completed' ? restoredSelection.caseId : undefined
   ))
   const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
+  const [goldenLaunchTarget, setGoldenLaunchTarget] = useState<GoldenLaunchTarget>()
+  const handleGoldenLaunchTargetHandled = useCallback(() => setGoldenLaunchTarget(undefined), [])
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId ?? restoredSelection?.caseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
   const [pendingQueueCaseId, setPendingQueueCaseId] = useState<string | undefined>(() => (
@@ -295,6 +297,7 @@ function DoctorWorkspaceScope({
   const handleSelectedCaseIdChange = useCallback((nextCaseId: string | undefined) => {
     setPendingQueueCaseId(undefined)
     setReturnTarget(undefined)
+    setGoldenLaunchTarget(current => (current?.caseId === nextCaseId ? current : undefined))
     if (nextCaseId !== lastAppliedLaunchCaseIdRef.current) {
       clearConsumedLaunchCaseParams()
     }
@@ -334,7 +337,7 @@ function DoctorWorkspaceScope({
         </DialogTrigger>
         <DialogContent
           data-agent-hidden=""
-          className={compactGoldenDialog ? 'max-w-[460px] p-0' : 'max-h-[90dvh] overflow-y-auto'}
+          className={compactGoldenDialog ? 'max-w-[460px] p-0' : 'max-h-[90dvh] overflow-y-auto sm:max-w-4xl'}
         >
           {compactGoldenDialog ? null : (
             <DialogHeader><DialogTitle>{locale === 'zh-CN' ? '沙盒演练' : 'Sandbox exercise'}</DialogTitle></DialogHeader>
@@ -353,10 +356,19 @@ function DoctorWorkspaceScope({
             renderPrevisit={registrationId =>
               session.actor.practitionerRoleId && <PrevisitEntry key={registrationId} registrationId={registrationId}
                 role={session.actor.practitionerRoleId} zh={locale === 'zh-CN'} />}
-            onContinue={caseId => {
+            onContinue={(caseId, options) => {
               setChoosing(false)
               setCompactGoldenDialog(false)
               setGoldenDialogPending(false)
+              if (options?.initialSection) {
+                setGoldenLaunchTarget({
+                  caseId,
+                  section: options.initialSection,
+                  investigationCategory: options.investigationCategory,
+                })
+              } else {
+                setGoldenLaunchTarget(undefined)
+              }
               handleSelectedCaseIdChange(caseId)
               setPendingQueueCaseId(caseId)
               setActiveTab('active')
@@ -398,6 +410,8 @@ function DoctorWorkspaceScope({
           queueView={activeTab}
           onQueueViewChange={setActiveTab}
           correctionNavigation={correctionNavigation}
+          goldenLaunchTarget={goldenLaunchTarget}
+          onGoldenLaunchTargetHandled={handleGoldenLaunchTargetHandled}
           demoPresetNoiseReduction={demoPresetNoiseReduction}
           key={`${session.actor.workspaceId}:${session.actor.epoch}`}
           locale={locale}
@@ -622,6 +636,21 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     setActiveCaseSection(returnTarget.section)
     if (returnTarget.investigationKind) selectInvestigation(returnTarget.investigationKind)
   }, [activeCaseId, returnTarget, selectInvestigation, setActiveCaseSection])
+  const goldenLaunchTarget = props.goldenLaunchTarget
+  const onGoldenLaunchTargetHandled = props.onGoldenLaunchTargetHandled
+  useEffect(() => {
+    if (!goldenLaunchTarget || activeCaseId !== goldenLaunchTarget.caseId) return
+    setActiveCaseSection(goldenLaunchTarget.section)
+    if (detail.data?.caseId !== goldenLaunchTarget.caseId) return
+    if (goldenLaunchTarget.investigationCategory) {
+      const requests = caseInvestigationRequests(detail.data)[goldenLaunchTarget.investigationCategory]
+      const preferred = requests.find(item => item.status === 'reported')
+        ?? requests.find(item => item.report !== undefined)
+        ?? requests[0]
+      selectInvestigation(goldenLaunchTarget.investigationCategory, preferred?.id)
+    }
+    onGoldenLaunchTargetHandled?.()
+  }, [activeCaseId, detail.data, goldenLaunchTarget, onGoldenLaunchTargetHandled, selectInvestigation, setActiveCaseSection])
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId || !consulting
       || changesetController.changeset?.changesetId !== returnTarget.changesetId) return

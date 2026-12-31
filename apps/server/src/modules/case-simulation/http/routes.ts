@@ -33,6 +33,7 @@ import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import { InpatientError } from '../../inpatient/ports.ts'
 import { WorkflowError } from '../../outpatient/ports.ts'
 import { materializeCasePackRequestSchema } from '../application/case-pack-materializer-service.ts'
+import { isChestCt3dGoldenCase } from '../domain/coronary-golden-cases.ts'
 import {
   AuthoredCasePackError,
   ImagingPreparationError,
@@ -283,10 +284,10 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const actor = await resolveActor(context)
       const body = goldenCasePackPrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-      const result = caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey)
+      const result = await caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey)
       const caseId = result.data.cases[0]?.case?.caseId
       const effectivePrevisitMode = body.input.selection?.previsitMode ?? body.input.selection?.participation
-      if (caseId && effectivePrevisitMode === 'ai' && caseSimulation.waitForPrevisit) {
+      if (caseId && !isChestCt3dGoldenCase(body.input.selection?.draftId) && effectivePrevisitMode === 'ai' && caseSimulation.waitForPrevisit) {
         // Bound synchronous wait well below the 30s browser request timeout so multi-turn real-LLM previsit
         // never times out the HTTP response; remaining rounds continue asynchronously in the background.
         let waitTimer: ReturnType<typeof setTimeout> | undefined

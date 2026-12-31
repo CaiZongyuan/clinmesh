@@ -1,9 +1,11 @@
 import {
   isAllowedMedicalSpatialCoreProxyPath,
   isMedicalSpatialParentOrigin,
+  medicalSpatialClinicalAiAdvisoryRequestSchema,
   medicalSpatialCreateSessionRequestSchema,
   medicalSpatialCreateStudySessionRequestSchema,
   medicalSpatialSafeIdSchema,
+  medicalSpatialStudyResearchHandoffRequestSchema,
   sanitizeMedicalSpatialPublicMessage,
 } from '@clinmesh/contracts/medical-spatial'
 import { Hono, type Context } from 'hono'
@@ -34,9 +36,10 @@ export interface MedicalSpatialRouterDeps {
 }
 
 function extractRequestOrigin(headers: Headers): string | undefined {
-  const origin = headers.get('origin')?.trim()
-  if (origin && isMedicalSpatialParentOrigin(origin)) {
-    return origin
+  const originHeader = headers.get('origin')
+  if (originHeader !== null) {
+    const trimmed = originHeader.trim()
+    return trimmed && isMedicalSpatialParentOrigin(trimmed) ? trimmed : undefined
   }
   const referer = headers.get('referer')?.trim()
   if (referer) {
@@ -50,6 +53,20 @@ function extractRequestOrigin(headers: Headers): string | undefined {
     }
   }
   return undefined
+}
+
+function extractGetRequestOrigin(headers: Headers, requestUrl: string): string | undefined {
+  // If Origin or Referer is explicitly provided, validate strictly without silent fallback
+  // (e.g. `Origin: null` must be rejected instead of falling back to the server URL origin).
+  if (headers.get('origin') !== null || headers.get('referer') !== null) {
+    return extractRequestOrigin(headers)
+  }
+  try {
+    const fallback = new URL(requestUrl).origin
+    return isMedicalSpatialParentOrigin(fallback) ? fallback : undefined
+  } catch {
+    return undefined
+  }
 }
 
 async function readOptionalJsonBody(context: Context): Promise<unknown> {
@@ -181,29 +198,41 @@ export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono
     }
   })
 
+  const resolveClinicalStudyActorAndOrigin = async (
+    context: Context,
+    operationId:
+      | 'medical-spatial.study-session.create'
+      | 'medical-spatial.study-research-handoff.create'
+      | 'medical-spatial.study-ai-advisory.run',
+    nonHumanMessage: string,
+  ): Promise<{ readonly actor: ActorContext; readonly parentOrigin: string; readonly studyId: string }> => {
+    identity.assertTrustedMutation(context.req.raw.headers)
+    // Explicitly resolve via HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS catalog entry + strict human check.
+    const actor = await identity.resolveActorContext(
+      context.req.raw.headers,
+      operationId,
+      { requirePractitionerRoleHeader: true },
+    )
+    if (actor.actorKind !== undefined && actor.actorKind !== 'human') {
+      throw new MedicalSpatialError('OPERATION_IDENTITY_NOT_ALLOWED', nonHumanMessage, 403)
+    }
+    const studyId = medicalSpatialSafeIdSchema.parse(context.req.param('studyId'))
+    const parentOrigin = extractRequestOrigin(context.req.raw.headers)
+    if (parentOrigin === undefined) {
+      throw new MedicalSpatialError('UNTRUSTED_ORIGIN', '缺少有效的请求 Origin 头。', 403)
+    }
+    return { actor, parentOrigin, studyId }
+  }
+
   router.post('/api/medical-spatial/v1/studies/:studyId/sessions', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      // Explicitly resolve via HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS catalog entry + strict human check.
-      const actor = await identity.resolveActorContext(
-        context.req.raw.headers,
+      const { actor, parentOrigin, studyId } = await resolveClinicalStudyActorAndOrigin(
+        context,
         'medical-spatial.study-session.create',
-        { requirePractitionerRoleHeader: true },
+        '临床三维 MPR 阅片会话仅允许人类职工访问，禁止智能体调用。',
       )
-      if (actor.actorKind !== undefined && actor.actorKind !== 'human') {
-        throw new MedicalSpatialError(
-          'OPERATION_IDENTITY_NOT_ALLOWED',
-          '临床三维 MPR 阅片会话仅允许人类职工访问，禁止智能体调用。',
-          403,
-        )
-      }
-      const studyId = medicalSpatialSafeIdSchema.parse(context.req.param('studyId'))
       medicalSpatialCreateStudySessionRequestSchema.parse(await readOptionalJsonBody(context))
-      const parentOrigin = extractRequestOrigin(context.req.raw.headers)
-      if (parentOrigin === undefined) {
-        throw new MedicalSpatialError('UNTRUSTED_ORIGIN', '缺少有效的请求 Origin 头。', 403)
-      }
       const session = await medicalSpatial.createClinicalStudySession({
         actor,
         parentOrigin,
@@ -212,6 +241,82 @@ export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono
       return context.json(session, 201)
     } catch (error) {
       return medicalSpatialErrorResponse(context, error, 'The clinical imaging study identifier is invalid')
+    }
+  })
+
+  router.post('/api/medical-spatial/v1/studies/:studyId/research-handoff', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const { actor, parentOrigin, studyId } = await resolveClinicalStudyActorAndOrigin(
+        context,
+        'medical-spatial.study-research-handoff.create',
+        '临床影像桥接至三维科研工作台仅允许人类职工访问，禁止智能体调用。',
+      )
+      const body = medicalSpatialStudyResearchHandoffRequestSchema.parse(await readOptionalJsonBody(context))
+      const handoff = await medicalSpatial.handoffClinicalStudyToResearch({
+        actor,
+        parentOrigin,
+        studyId,
+        ...(body.title === undefined ? {} : { title: body.title }),
+      })
+      return context.json(handoff, 200)
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The clinical research handoff request is invalid')
+    }
+  })
+
+  router.get('/api/medical-spatial/v1/studies/:studyId/ai-advisory', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await identity.resolveActorContext(
+        context.req.raw.headers,
+        'medical-spatial.study-ai-advisory.run',
+        { requirePractitionerRoleHeader: true },
+      )
+      if (actor.actorKind !== undefined && actor.actorKind !== 'human') {
+        throw new MedicalSpatialError(
+          'OPERATION_IDENTITY_NOT_ALLOWED',
+          '临床 AI 3D 辅助重建建议仅允许人类职工访问，禁止智能体调用。',
+          403,
+        )
+      }
+      const studyId = medicalSpatialSafeIdSchema.parse(context.req.param('studyId'))
+      const rawModelId = context.req.query('modelId')
+      const modelId = rawModelId ? medicalSpatialSafeIdSchema.parse(rawModelId) : undefined
+      const parentOrigin = extractGetRequestOrigin(context.req.raw.headers, context.req.raw.url)
+      if (parentOrigin === undefined) {
+        throw new MedicalSpatialError('UNTRUSTED_ORIGIN', '缺少有效的请求 Origin 头。', 403)
+      }
+      const result = await medicalSpatial.getClinicalStudyAiAdvisory({
+        actor,
+        parentOrigin,
+        studyId,
+        ...(modelId === undefined ? {} : { modelId }),
+      })
+      return context.json(result, 200)
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The clinical AI advisory query is invalid')
+    }
+  })
+
+  router.post('/api/medical-spatial/v1/studies/:studyId/ai-advisory', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const { actor, parentOrigin, studyId } = await resolveClinicalStudyActorAndOrigin(
+        context,
+        'medical-spatial.study-ai-advisory.run',
+        '临床 AI 3D 辅助重建建议仅允许人类职工访问，禁止智能体调用。',
+      )
+      const body = medicalSpatialClinicalAiAdvisoryRequestSchema.parse(await readOptionalJsonBody(context))
+      const result = await medicalSpatial.runClinicalStudyAiAdvisory({
+        actor,
+        parentOrigin,
+        studyId,
+        request: body,
+      })
+      return context.json(result, 200)
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The clinical AI advisory request is invalid')
     }
   })
 

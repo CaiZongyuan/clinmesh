@@ -19,6 +19,12 @@ import {
   WrenchIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  consumePendingMedicalSpatialHandoff,
+  getMedicalSpatialSessionScopeKey,
+  usePendingMedicalSpatialHandoff,
+  type MedicalSpatialWorkbenchHandoffTarget,
+} from '../../shell/medical-spatial-handoff.ts'
 import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import {
   useHasWorkspaceHeaderSlots,
@@ -152,6 +158,8 @@ function ActiveNativeWorkbenchHost({
   practitionerRoleId,
   statusData,
   isStatusFetching,
+  pendingHandoff,
+  onConsumeHandoff,
   onRefreshStatus,
   onReconnect,
   onClose,
@@ -162,6 +170,8 @@ function ActiveNativeWorkbenchHost({
   readonly practitionerRoleId?: string | null | undefined
   readonly statusData: MedicalSpatialStatusResponse | undefined
   readonly isStatusFetching: boolean
+  readonly pendingHandoff: MedicalSpatialWorkbenchHandoffTarget | null
+  readonly onConsumeHandoff: (nonce: number) => void
   readonly onRefreshStatus: () => void
   readonly onReconnect: () => void
   readonly onClose: () => void
@@ -375,7 +385,9 @@ function ActiveNativeWorkbenchHost({
         <ResearchWorkbench
           client={client}
           locale={locale}
+          onConsumeHandoff={onConsumeHandoff}
           onDirtyChange={setDirty}
+          pendingHandoff={pendingHandoff}
           readOnly={spatialSession.readOnly}
           spatialSession={spatialSession}
         />
@@ -392,10 +404,13 @@ export function MedicalSpatialWorkbench({
   const zh = locale === 'zh-CN'
   const messages = getWorkspaceMessages(locale)
   const scopeKey = `${session.user.id}:${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}`
+  const sessionScopeKey = getMedicalSpatialSessionScopeKey(session)
+  const pendingHandoff = usePendingMedicalSpatialHandoff(sessionScopeKey)
 
   const [activeSession, setActiveSession] = useState<MedicalSpatialSessionResponse | null>(null)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const generationRef = useRef(0)
+  const autoLaunchedHandoffNonceRef = useRef<number | null>(null)
   const activeSessionRef = useRef<MedicalSpatialSessionResponse | null>(null)
   activeSessionRef.current = activeSession
 
@@ -454,6 +469,9 @@ export function MedicalSpatialWorkbench({
       void refetchStatusRef.current()
     },
     onError: (error) => {
+      if (autoLaunchedHandoffNonceRef.current !== null) {
+        consumePendingMedicalSpatialHandoff(autoLaunchedHandoffNonceRef.current)
+      }
       setSessionError(getWorkspaceErrorMessage(error, messages))
     },
   })
@@ -472,6 +490,24 @@ export function MedicalSpatialWorkbench({
 
   const statusData = statusQuery.data
   const disabledByServer = statusQuery.isError && isModuleDisabledError(statusQuery.error)
+
+  // Auto-open writable research workbench when arriving from a clinical CT report handoff.
+  useEffect(() => {
+    if (pendingHandoff === null) return
+    if (disabledByServer || statusData?.writeAllowed === false) return
+    if (activeSession !== null && !activeSession.readOnly) return
+    if (openMutation.isPending) return
+    if (autoLaunchedHandoffNonceRef.current === pendingHandoff.nonce) return
+    autoLaunchedHandoffNonceRef.current = pendingHandoff.nonce
+    launchWorkbench(false)
+  }, [
+    activeSession,
+    disabledByServer,
+    launchWorkbench,
+    openMutation.isPending,
+    pendingHandoff,
+    statusData?.writeAllowed,
+  ])
 
   return (
     <div
@@ -612,8 +648,10 @@ export function MedicalSpatialWorkbench({
             key={`${scopeKey}:${activeSession.leaseId}`}
             locale={locale}
             onClose={stopWorkbench}
+            onConsumeHandoff={consumePendingMedicalSpatialHandoff}
             onReconnect={() => launchWorkbench(activeSession.readOnly, true)}
             onRefreshStatus={() => void statusQuery.refetch()}
+            pendingHandoff={activeSession.readOnly ? null : pendingHandoff}
             practitionerRoleId={session.actor.practitionerRoleId}
             spatialSession={activeSession}
             statusData={statusData}

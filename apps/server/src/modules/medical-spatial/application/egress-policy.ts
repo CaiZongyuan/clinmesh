@@ -6,7 +6,11 @@ import type { DeploymentPolicyGuard } from '../../../kernel/index.ts'
  */
 
 export interface MedicalSpatialWriteOutContext {
-  readonly operation: 'research.session.create' | 'core.proxy.write'
+  readonly operation:
+    | 'research.session.create'
+    | 'research.clinical-handoff'
+    | 'clinical.ai-advisory'
+    | 'core.proxy.write'
   readonly roleCode?: string | undefined
 }
 

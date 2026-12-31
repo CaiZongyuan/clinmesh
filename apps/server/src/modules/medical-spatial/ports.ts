@@ -1,10 +1,14 @@
 import type {
+  MedicalSpatialClinicalAiAdvisoryRequest,
+  MedicalSpatialClinicalAiAdvisoryResponse,
+  MedicalSpatialClinicalAiAdvisorySurface,
   MedicalSpatialCreateSessionRequest,
   MedicalSpatialDegradationCode,
   MedicalSpatialReleaseLeaseResponse,
   MedicalSpatialRenewLeaseResponse,
   MedicalSpatialSessionResponse,
   MedicalSpatialStatusResponse,
+  MedicalSpatialStudyResearchHandoffResponse,
 } from '@clinmesh/contracts/medical-spatial'
 import {
   createPortToken,
@@ -88,6 +92,8 @@ export interface MedicalSpatialStudyImportInput {
   readonly origin: string
   readonly workspaceId: string
   readonly projectId: string
+  readonly projectName?: string | undefined
+  readonly volumeName?: string | undefined
   readonly sessionToken: string
   readonly studyCacheKey: string
   readonly dicomFiles: readonly VerifiedCtDicomFile[]
@@ -102,6 +108,32 @@ export type MedicalSpatialStudyImporter = (
   input: MedicalSpatialStudyImportInput,
 ) => Promise<MedicalSpatialStudyImportResult>
 
+export interface MedicalSpatialClinicalAiAdvisoryRunInput {
+  readonly origin: string
+  readonly workspaceId: string
+  readonly projectId: string
+  readonly volumeRef: string
+  readonly sessionToken: string
+  readonly modelId: string
+  readonly backend?: string | undefined
+  readonly device?: 'auto' | 'gpu' | 'cpu' | undefined
+  readonly advisoryCacheKey: string
+  readonly runNonce?: string | undefined
+}
+
+export interface MedicalSpatialClinicalAiAdvisoryRunResult {
+  readonly modelId: string
+  readonly modelDisplayName: string
+  readonly backend: string
+  readonly deviceUsed: string
+  readonly segmentationRef: string
+  readonly surfaces: readonly MedicalSpatialClinicalAiAdvisorySurface[]
+}
+
+export type MedicalSpatialClinicalAiAdvisoryRunner = (
+  input: MedicalSpatialClinicalAiAdvisoryRunInput,
+) => Promise<MedicalSpatialClinicalAiAdvisoryRunResult>
+
 export interface MedicalSpatialPort {
   getStatus(actor: ActorContext): Promise<MedicalSpatialStatusResponse>
   createResearchSession(input: {
@@ -114,6 +146,24 @@ export interface MedicalSpatialPort {
     readonly parentOrigin: string
     readonly studyId: string
   }): Promise<MedicalSpatialSessionResponse>
+  handoffClinicalStudyToResearch(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+    readonly title?: string | undefined
+  }): Promise<MedicalSpatialStudyResearchHandoffResponse>
+  getClinicalStudyAiAdvisory(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+    readonly modelId?: string | undefined
+  }): Promise<MedicalSpatialClinicalAiAdvisoryResponse>
+  runClinicalStudyAiAdvisory(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+    readonly request?: MedicalSpatialClinicalAiAdvisoryRequest | undefined
+  }): Promise<MedicalSpatialClinicalAiAdvisoryResponse>
   renewLease(input: {
     readonly actor: ActorContext
     readonly leaseId: string

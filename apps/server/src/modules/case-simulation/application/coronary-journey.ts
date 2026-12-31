@@ -3,7 +3,7 @@ import type { HospitalCatalogRepository } from '../../hospital-catalog/index.ts'
 import { coronarySelectionSchema, coronaryVersion, type CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import { compileAuthoredCasePack } from '../domain/authored-case-pack-compiler.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
-import { coronaryGoldenCases } from '../domain/coronary-golden-cases.ts'
+import { coronaryGoldenCases, isChestCt3dGoldenCase } from '../domain/coronary-golden-cases.ts'
 import { AuthoredCasePackError } from '../domain/errors.ts'
 
 const clinic = 'CLINIC-CARD-CAD'
@@ -18,6 +18,7 @@ const packagesByMode = {
 
 export const humanPatientPackage = packagesByMode['human:human']
 export const simulatedPatientPackage = packagesByMode['ai:ai']
+export const chestCt3dPackage = 'chest-ct-3d-instant'
 const allCoronaryPackageIds: readonly string[] = Object.values(packagesByMode)
 
 export function isFaceToFaceCoronaryPackage(packageId: string | undefined): boolean {
@@ -31,9 +32,10 @@ export function isSimulatedPrevisitCoronaryPackage(packageId: string | undefined
 export function coronaryMaterial(source?: { visitDate: string; packageId: string; packageVersion: string; draftId: string }) {
   if (!source || !allCoronaryPackageIds.includes(source.packageId) || source.packageVersion !== coronaryVersion) return undefined
   const draft = coronarySelectionSchema.shape.draftId.parse(source.draftId)
-  const { authoredCase, outsideMaterial } = coronaryGoldenCases(source.visitDate)[draft]
-  const { name, gender, birthDate } = authoredCase.patient
-  return { ...outsideMaterial, identity: { name, gender, birthDate } }
+  const golden = coronaryGoldenCases(source.visitDate)[draft]
+  if (!golden.outsideMaterial) return undefined
+  const { name, gender, birthDate } = golden.authoredCase.patient
+  return { ...golden.outsideMaterial, identity: { name, gender, birthDate } }
 }
 
 export function coronaryScope(actor: ActorContext, selection?: CoronarySelection) {
@@ -44,13 +46,14 @@ export function coronaryPack(scope: string, date: string, selection?: CoronarySe
   const draftId = selection?.draftId ?? coronarySelectionSchema.shape.draftId.options[0]!
   const participation = selection?.participation ?? 'human'
   const previsitMode = selection?.previsitMode ?? participation
-  const packageId = packagesByMode[`${previsitMode}:${participation}`]
+  const instantCt = isChestCt3dGoldenCase(draftId)
+  const packageId = instantCt ? chestCt3dPackage : packagesByMode[`${previsitMode}:${participation}`]
   const definition = coronaryGoldenCases(date)[draftId].authoredCase
   return compileAuthoredCasePack({
     id: packageId,
     version: coronaryVersion,
-    name: '心血管内科门诊评估',
-    nameEn: 'Cardiology outpatient assessment',
+    name: instantCt ? '胸部影像门诊演示' : '心血管内科门诊评估',
+    nameEn: instantCt ? 'Chest CT 3D outpatient demo' : 'Cardiology outpatient assessment',
     cases: [{
       ...definition,
       id: draftId,

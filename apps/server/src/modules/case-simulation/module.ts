@@ -691,7 +691,10 @@ export function createCaseSimulationModule(
       const outpatientSimulation: OutpatientSimulationPort = {
         ownsHumanRegistration: (actor, registrationId) =>
           scenarioData.handoff?.repository.ownsHumanRegistration(actor, registrationId) ?? false,
-        listArchivedDoctorQueueCaseIds: actor => scenarioData.handoff?.repository.archivedOutpatientCaseIds(actor) ?? [],
+        listArchivedDoctorQueueCaseIds: actor => scenarioData.handoff?.repository.archivedOutpatientCaseIds(actor, {
+          isResponsibleDoctor: caseId => actor.practitionerRoleId !== undefined
+            && attachableOutpatient.port.resolveResponsibleDoctorRoleId?.(actor, caseId) === actor.practitionerRoleId,
+        }) ?? [],
         readCasePersonaBinding: (actor, sourceCaseId) => syntheticCases.readCasePersonaBinding(actor, sourceCaseId),
         resolveMaterializedCaseSource: (actor, input) => syntheticCases.resolveMaterializedCaseSource(actor, input),
         readUniquePatientCaseSource: (scope, patientId) => syntheticCases.readUniquePatientCaseSource(scope, patientId),
@@ -764,7 +767,9 @@ export function createCaseSimulationModule(
               scope => workspaceRepo.getWorkspaceState(scope.workspaceId)?.worldMode === 'sandbox'
                 && workspaceRepo.getActiveScenarioRunId(scope.workspaceId, scope.epoch) === scope.scenarioRunId,
               linkContext.ports.tryResolve(PATIENT_CHANNEL_PORT),
-              linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT))
+              linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT),
+              imagingPreparation,
+              options.dispatchPending)
           }
           outpatientEnabled = linkContext.isModuleEnabled('outpatient')
           inpatientEnabled = linkContext.isModuleEnabled('inpatient')

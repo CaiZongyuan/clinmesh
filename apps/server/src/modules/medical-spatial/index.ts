@@ -1,6 +1,9 @@
 export {
   MEDICAL_SPATIAL_PORT,
   MedicalSpatialError,
+  type MedicalSpatialClinicalAiAdvisoryRunInput,
+  type MedicalSpatialClinicalAiAdvisoryRunResult,
+  type MedicalSpatialClinicalAiAdvisoryRunner,
   type MedicalSpatialErrorStatus,
   type MedicalSpatialPort,
   type MedicalSpatialRuntimeFactory,
@@ -22,10 +25,12 @@ export {
 export {
   SanitizedDiagnosticRingBuffer,
   buildMedicalSpatialWorkerEnv,
+  computeMsbgMaxDiameterMm,
   createDefaultMedicalSpatialRuntimeFactory,
   diagnoseMedicalSpatialRuntime,
   importCtDicomFilesToCore,
   resolveMedicalSpatialRuntimeConfig,
+  runClinicalAiAdvisoryInCore,
   type MedicalSpatialRuntimeDiagnosis,
   type ResolvedMedicalSpatialConfig,
 } from './application/runtime-adapter.ts'

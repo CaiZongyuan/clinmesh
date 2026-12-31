@@ -25,6 +25,7 @@ import {
   UploadIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MedicalSpatialWorkbenchHandoffTarget } from '../../../shell/medical-spatial-handoff.ts'
 import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
 import {
   NativeMprViewer,
@@ -62,6 +63,7 @@ import {
   clampVoxel,
   corePlaneForSliceAxis,
   describePlaneGeometry,
+  parseArtifactRefString,
   planePixelToWorldLPS,
   voxelToWorldLPS,
   worldLPSToVoxel,
@@ -105,6 +107,8 @@ export interface ResearchWorkbenchProps {
   readonly spatialSession: MedicalSpatialSessionResponse
   readonly client: MedicalSpatialCoreClient
   readonly readOnly: boolean
+  readonly pendingHandoff?: MedicalSpatialWorkbenchHandoffTarget | null | undefined
+  readonly onConsumeHandoff?: ((nonce: number) => void) | undefined
   readonly onDirtyChange?: ((dirty: boolean) => void) | undefined
 }
 
@@ -113,6 +117,8 @@ export function ResearchWorkbench({
   spatialSession,
   client,
   readOnly,
+  pendingHandoff = null,
+  onConsumeHandoff,
   onDirtyChange,
 }: ResearchWorkbenchProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -459,6 +465,39 @@ export function ResearchWorkbench({
     })
     setActionBanner(null)
   }, [openStudy, resetStudyTransientState])
+
+  useEffect(() => {
+    if (pendingHandoff === null || readOnly) return
+    const parsedRef = parseArtifactRefString(pendingHandoff.volumeRef)
+    onConsumeHandoff?.(pendingHandoff.nonce)
+    if (parsedRef === null) return
+    const sameOpenStudy = openStudy !== null
+      && openStudy.projectId === pendingHandoff.projectId
+      && openStudy.volumeRef.id === parsedRef.id
+      && openStudy.volumeRef.revision === parsedRef.revision
+    setSelectedProjectId(pendingHandoff.projectId)
+    if (!sameOpenStudy) {
+      resetStudyTransientState()
+      setOpenStudy({
+        projectId: pendingHandoff.projectId,
+        volumeRef: parsedRef,
+        title: pendingHandoff.title,
+      })
+    }
+    setInspectorOpen(true)
+    setInspectorTab('segmentation')
+    setActionBanner({
+      kind: 'info',
+      message: zh
+        ? (pendingHandoff.alreadyImported
+            ? '已打开该临床胸部 CT 的三维科研副本：可继续在右侧点击「AI 自动分割」或切至「3D/几何」进行 3D 表面重建。'
+            : '已从临床报告桥接胸部 CT 副本：可在右侧点击「AI 自动分割」或切至「3D/几何」进行 3D 表面重建。')
+        : (pendingHandoff.alreadyImported
+            ? 'Opened existing research copy of this clinical chest CT. Continue AI auto-segmentation or 3D surface reconstruction on the right.'
+            : 'Bridged clinical chest CT into the research workbench. Run AI Auto-Seg or 3D/Geometry reconstruction on the right.'),
+    })
+    void refreshWorkspace(pendingHandoff.projectId)
+  }, [onConsumeHandoff, openStudy, pendingHandoff, readOnly, refreshWorkspace, resetStudyTransientState, zh])
 
   const handleExportProject = useCallback(async (projectId: string) => {
     if (!spatialSession.exportAllowed) {
@@ -2490,7 +2529,30 @@ export function ResearchWorkbench({
                         onRunRegionGrow={handleRunRegionGrow}
                         onCancelP1Op={handleCancelP1Op}
                         onSelectSegment={setActiveSegmentId}
-                        onToggleSegmentVisible={segId => setSegmentVisibility(prev => ({ ...prev, [segId]: !(prev[segId] ?? true) }))}
+                        onToggleSegmentVisible={(segId) => {
+                          const nextVisible = !(segmentVisibility[segId] ?? true)
+                          const nextVisibility = { ...segmentVisibility, [segId]: nextVisible }
+                          setSegmentVisibility(nextVisibility)
+                          if (volumeStore && activeSegmentationRef) {
+                            const visibleIds = segmentSummaries
+                              .filter(seg => nextVisibility[seg.segmentId] ?? true)
+                              .map(seg => seg.segmentId)
+                            const prioritized = nextVisible
+                              ? [segId, ...visibleIds.filter(id => id !== segId)]
+                              : visibleIds
+                            const targets = prioritized.slice(0, volumeStore.getMaxResidentMaskCount())
+                            for (const id of targets) {
+                              if (volumeStore.hasSegmentMask3D(activeSegmentationRef, id)) {
+                                volumeStore.getSegmentMask3D(activeSegmentationRef, id)
+                              }
+                            }
+                            for (const id of targets) {
+                              if (!volumeStore.hasSegmentMask3D(activeSegmentationRef, id)) {
+                                void volumeStore.hydrateSegmentMask(activeSegmentationRef, id)
+                              }
+                            }
+                          }
+                        }}
                         onUndo={handleUndo}
                         overlays={segments}
                         p1ProgressPct={p1ProgressPct}
@@ -2945,6 +3007,7 @@ export function ResearchWorkbench({
         locale={locale}
         onImported={(importedProjectId) => {
           setSelectedProjectId(importedProjectId)
+          resetStudyTransientState()
           setOpenStudy(null)
           setNavSection('projects')
           setActionBanner({

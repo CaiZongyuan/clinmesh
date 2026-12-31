@@ -179,17 +179,22 @@ export class HandoffRepository {
       readonly actorId?: string | undefined
       readonly roleCode?: string | undefined
     },
+    options?: {
+      readonly isResponsibleDoctor?: ((caseId: string) => boolean) | undefined
+    },
   ) {
     if (actor.roleCode === 'outpatient-doctor' && actor.actorId) {
-      return z.array(z.object({ caseId: z.string() })).parse(this.db.driver.prepare(`
-        SELECT m.outpatient_case_id AS caseId
+      return z.array(z.object({ caseId: z.string(), stage: z.string() })).parse(this.db.driver.prepare(`
+        SELECT m.outpatient_case_id AS caseId, h.stage
         FROM coronary_handoff h
         JOIN synthetic_case_materialization m
           ON m.workspace_id = h.workspace_id AND m.epoch = h.epoch AND m.case_id = h.case_id
         WHERE h.workspace_id = ? AND h.epoch = ? AND h.scenario_run_id = ?
           AND m.outpatient_case_id IS NOT NULL
           AND (h.stage = 'ended' OR (h.mode = 'automatic' AND h.actor_id <> ?))
-      `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId)).map(row => row.caseId)
+      `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId))
+        .filter(row => row.stage === 'ended' || options?.isResponsibleDoctor?.(row.caseId) !== true)
+        .map(row => row.caseId)
     }
     return z.array(z.object({ caseId: z.string() })).parse(this.db.driver.prepare(`
       SELECT outpatient_case_id AS caseId FROM coronary_handoff

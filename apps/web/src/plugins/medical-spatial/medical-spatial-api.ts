@@ -1,13 +1,18 @@
 import {
+  medicalSpatialClinicalAiAdvisoryResponseSchema,
   medicalSpatialReleaseLeaseResponseSchema,
   medicalSpatialRenewLeaseResponseSchema,
   medicalSpatialSessionResponseSchema,
   medicalSpatialStatusResponseSchema,
+  medicalSpatialStudyResearchHandoffResponseSchema,
+  type MedicalSpatialClinicalAiAdvisoryRequest,
+  type MedicalSpatialClinicalAiAdvisoryResponse,
   type MedicalSpatialCreateSessionRequest,
   type MedicalSpatialReleaseLeaseResponse,
   type MedicalSpatialRenewLeaseResponse,
   type MedicalSpatialSessionResponse,
   type MedicalSpatialStatusResponse,
+  type MedicalSpatialStudyResearchHandoffResponse,
 } from '@clinmesh/contracts/medical-spatial'
 import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
@@ -103,16 +108,30 @@ export async function getMedicalSpatialStatus(
   return medicalSpatialStatusResponseSchema.parse(await response.json())
 }
 
+export async function probeMedicalSpatialClinicalStatus(
+  signal?: AbortSignal,
+  practitionerRoleId?: string | null,
+): Promise<{ readonly clinicalBridgeAvailable: boolean; readonly writeAllowed: boolean }> {
+  try {
+    const status = await getMedicalSpatialStatus(signal, practitionerRoleId)
+    return {
+      clinicalBridgeAvailable: status.enabled && status.available && status.clinicalBridgeAvailable && status.pythonWorkerAvailable,
+      writeAllowed: status.writeAllowed,
+    }
+  } catch {
+    return {
+      clinicalBridgeAvailable: false,
+      writeAllowed: false,
+    }
+  }
+}
+
 export async function probeMedicalSpatialClinicalAvailable(
   signal?: AbortSignal,
   practitionerRoleId?: string | null,
 ): Promise<boolean> {
-  try {
-    const status = await getMedicalSpatialStatus(signal, practitionerRoleId)
-    return status.enabled && status.available && status.clinicalBridgeAvailable && status.pythonWorkerAvailable
-  } catch {
-    return false
-  }
+  const probed = await probeMedicalSpatialClinicalStatus(signal, practitionerRoleId)
+  return probed.clinicalBridgeAvailable
 }
 
 export async function createMedicalSpatialResearchSession(
@@ -163,6 +182,83 @@ export async function createMedicalSpatialStudySession(
     throw await parseErrorResponse(response, path)
   }
   return medicalSpatialSessionResponseSchema.parse(await response.json())
+}
+
+export async function handoffMedicalSpatialStudyToResearch(
+  studyId: string,
+  options: {
+    readonly title?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly practitionerRoleId?: string | null | undefined
+  } = {},
+): Promise<MedicalSpatialStudyResearchHandoffResponse> {
+  const path = `/api/medical-spatial/v1/studies/${encodeURIComponent(studyId)}/research-handoff`
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      ...buildPractitionerRoleHeader(options.practitionerRoleId),
+    },
+    body: JSON.stringify(options.title === undefined ? {} : { title: options.title }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  })
+  if (!response.ok) {
+    throw await parseErrorResponse(response, path)
+  }
+  return medicalSpatialStudyResearchHandoffResponseSchema.parse(await response.json())
+}
+
+export async function getMedicalSpatialStudyAiAdvisory(
+  studyId: string,
+  options: {
+    readonly modelId?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly practitionerRoleId?: string | null | undefined
+  } = {},
+): Promise<MedicalSpatialClinicalAiAdvisoryResponse> {
+  const query = options.modelId ? `?modelId=${encodeURIComponent(options.modelId)}` : ''
+  const path = `/api/medical-spatial/v1/studies/${encodeURIComponent(studyId)}/ai-advisory${query}`
+  const response = await fetch(path, {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      accept: 'application/json',
+      ...buildPractitionerRoleHeader(options.practitionerRoleId),
+    },
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  })
+  if (!response.ok) {
+    throw await parseErrorResponse(response, path)
+  }
+  return medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await response.json())
+}
+
+export async function runMedicalSpatialStudyAiAdvisory(
+  studyId: string,
+  request: MedicalSpatialClinicalAiAdvisoryRequest = {},
+  options: {
+    readonly signal?: AbortSignal | undefined
+    readonly practitionerRoleId?: string | null | undefined
+  } = {},
+): Promise<MedicalSpatialClinicalAiAdvisoryResponse> {
+  const path = `/api/medical-spatial/v1/studies/${encodeURIComponent(studyId)}/ai-advisory`
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      ...buildPractitionerRoleHeader(options.practitionerRoleId),
+    },
+    body: JSON.stringify(request),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  })
+  if (!response.ok) {
+    throw await parseErrorResponse(response, path)
+  }
+  return medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await response.json())
 }
 
 export async function renewMedicalSpatialLease(

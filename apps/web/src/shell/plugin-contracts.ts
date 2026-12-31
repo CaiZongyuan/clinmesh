@@ -1,6 +1,7 @@
 import type { AgentContentBlock, AgentSessionDetail } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import type { ImagingStudyView } from '@clinmesh/contracts/imaging'
+import type { MedicalSpatialStudyResearchHandoffResponse } from '@clinmesh/contracts/medical-spatial'
 import type {
   OpenArtifactOpenResponse,
   OpenArtifactSseEvent,
@@ -148,13 +149,20 @@ export interface MedicalSpatialClinicalViewerProps {
   readonly locale: WorkspaceLocale
   readonly studyId: string
   readonly scopeKey: string
+  readonly writeAllowed?: boolean | undefined
   readonly onFrameShown?: () => void
   readonly onFallbackTo2d?: () => void
+  readonly onOpenWorkbench?: (() => void) | undefined
   readonly onStatusChange?: (status: 'loading' | 'ready' | 'degraded' | 'failed') => void
 }
 
 export interface MedicalSpatialSettingsProps {
   readonly locale: WorkspaceLocale
+}
+
+export interface MedicalSpatialClinicalBridgeProbeResult {
+  readonly clinicalBridgeAvailable: boolean
+  readonly writeAllowed: boolean
 }
 
 export interface MedicalSpatialPluginModule {
@@ -163,6 +171,11 @@ export interface MedicalSpatialPluginModule {
   readonly MedicalSpatialEngineSettings?: ComponentType<MedicalSpatialSettingsProps> | undefined
   readonly MedicalSpatialViewerPreferencesSettings?: ComponentType<MedicalSpatialSettingsProps> | undefined
   readonly probeClinicalBridgeAvailable: (signal?: AbortSignal) => Promise<boolean>
+  readonly probeClinicalBridgeStatus?: (signal?: AbortSignal) => Promise<MedicalSpatialClinicalBridgeProbeResult>
+  readonly handoffClinicalStudyToWorkbench?: (
+    studyId: string,
+    options?: { readonly title?: string | undefined; readonly signal?: AbortSignal | undefined },
+  ) => Promise<MedicalSpatialStudyResearchHandoffResponse>
 }
 
 export interface WebPluginModuleMap {

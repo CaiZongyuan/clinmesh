@@ -54,6 +54,11 @@ import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { resetFloatingConsultationSession } from '../features/outpatient/index.ts'
 import { loadDevComponentCatalog, loadSettingsWorkspace } from '../features/settings/index.ts'
+import {
+  clearPendingMedicalSpatialHandoff,
+  getMedicalSpatialSessionScopeKey,
+  syncMedicalSpatialHandoffHost,
+} from './medical-spatial-handoff.ts'
 import { isAppSectionEnabled, useModuleAvailabilityStore } from './module-availability.ts'
 import {
   clearPagePractitionerRole,
@@ -95,14 +100,7 @@ const PersonalAgentSpace = lazyWorkspace(loadPersonalAgentSpace)
 const SettingsWorkspace = lazyWorkspace(loadSettingsWorkspace)
 
 function getSessionScopeKey(data: SessionContext | undefined): string | null {
-  if (data === undefined) return null
-  return [
-    data.user.id,
-    data.actor.workspaceId,
-    data.actor.epoch,
-    data.actor.actorId,
-    data.actor.practitionerRoleId ?? data.actor.roleCode,
-  ].join('::')
+  return getMedicalSpatialSessionScopeKey(data)
 }
 
 // 壳层只随身份重挂；开启新 Epoch 由 resetWorkspaceSessionScope 清理会话级状态，不卸载设置页以保留操作回执。
@@ -118,6 +116,7 @@ function getWorkspaceShellKey(data: SessionContext): string {
 function resetWorkspaceSessionScope(): void {
   useActiveEncounterStore.getState().clearActiveEncounter()
   resetFloatingConsultationSession()
+  clearPendingMedicalSpatialHandoff()
   clinmeshUiAgentBridge.resetScope()
 }
 
@@ -190,6 +189,20 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const imagingSectionVisible = session.data !== undefined
     && activeSection === 'imagingSpace'
     && isAppSectionEnabled('imagingSpace', session.data.enabledModules, runtimeDisabled, session.data.demoProfile)
+
+  useEffect(() => {
+    syncMedicalSpatialHandoffHost(
+      sessionScopeKey,
+      medicalSpatialPluginEnabled
+        ? () => {
+            void navigate({ to: '/imaging' })
+          }
+        : null,
+    )
+    return () => {
+      syncMedicalSpatialHandoffHost(null, null)
+    }
+  }, [medicalSpatialPluginEnabled, navigate, sessionScopeKey])
 
   useEffect(() => {
     if (sessionScopeKey === null || !medicalSpatialPluginEnabled) {

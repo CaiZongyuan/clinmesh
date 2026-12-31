@@ -5,6 +5,7 @@ export const MEDICAL_SPATIAL_CORE_PROXY_PREFIX = '/api/medical-spatial/v1/leases
 export const MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS = 5 * 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_RENEW_INTERVAL_MS = 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_IDLE_GRACE_MS = 3_000
+export const MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS = 60_000
 export const MEDICAL_SPATIAL_DEFAULT_MAX_LIFETIME_MS = 60 * 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_MAX_SESSIONS = 4
 export const MEDICAL_SPATIAL_DEFAULT_PROXY_MAX_BODY_BYTES = 512 * 1024 * 1024
@@ -484,3 +485,84 @@ export const medicalSpatialStudySessionOperationInputSchema = z.object({
 }).strict()
 
 export type MedicalSpatialStudySessionOperationInput = z.infer<typeof medicalSpatialStudySessionOperationInputSchema>
+
+export const medicalSpatialStudyResearchHandoffRequestSchema = z.object({
+  title: z.string().trim().min(1).max(80).optional(),
+}).strict()
+
+export type MedicalSpatialStudyResearchHandoffRequest = z.infer<typeof medicalSpatialStudyResearchHandoffRequestSchema>
+
+export const medicalSpatialStudyResearchHandoffOperationInputSchema = z.object({
+  studyId: medicalSpatialSafeIdSchema,
+  title: z.string().trim().min(1).max(80).optional(),
+}).strict()
+
+export type MedicalSpatialStudyResearchHandoffOperationInput = z.infer<typeof medicalSpatialStudyResearchHandoffOperationInputSchema>
+
+export const medicalSpatialStudyResearchHandoffResponseSchema = z.object({
+  projectId: medicalSpatialProjectIdSchema,
+  projectName: z.string().min(1).max(120),
+  volumeRef: medicalSpatialPinnedRefSchema,
+  title: z.string().min(1).max(120),
+  alreadyImported: z.boolean(),
+}).strict()
+
+export type MedicalSpatialStudyResearchHandoffResponse = z.infer<typeof medicalSpatialStudyResearchHandoffResponseSchema>
+
+export const medicalSpatialClinicalAiAdvisorySurfaceSchema = z.object({
+  segmentId: medicalSpatialSafeIdSchema,
+  label: z.string().min(1).max(120),
+  meshRef: medicalSpatialPinnedRefSchema,
+  binaryGeometryAssetId: medicalSpatialSafeIdSchema,
+  triangleCount: z.number().int().nonnegative(),
+  surfaceAreaMm2: z.number().finite().nonnegative(),
+  volumeMl: z.number().finite().nonnegative(),
+  maxDiameterMm: z.number().finite().nonnegative().nullable(),
+  boundsLPS: z.tuple([
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+  ]).nullable(),
+}).strict()
+
+export type MedicalSpatialClinicalAiAdvisorySurface = z.infer<typeof medicalSpatialClinicalAiAdvisorySurfaceSchema>
+
+export const medicalSpatialAiBackendSchema = z.enum([
+  'totalsegmentator',
+  'heuristic-smoke',
+])
+
+export const medicalSpatialClinicalAiAdvisoryRequestSchema = z.object({
+  modelId: medicalSpatialSafeIdSchema.optional(),
+  backend: medicalSpatialAiBackendSchema.optional(),
+  device: z.enum(['auto', 'gpu', 'cpu']).optional(),
+  force: z.boolean().optional(),
+}).strict()
+
+export type MedicalSpatialClinicalAiAdvisoryRequest = z.infer<typeof medicalSpatialClinicalAiAdvisoryRequestSchema>
+
+export const medicalSpatialClinicalAiAdvisoryOperationInputSchema =
+  medicalSpatialClinicalAiAdvisoryRequestSchema.extend({
+    studyId: medicalSpatialSafeIdSchema,
+  }).strict()
+
+export type MedicalSpatialClinicalAiAdvisoryOperationInput = z.infer<typeof medicalSpatialClinicalAiAdvisoryOperationInputSchema>
+
+export const medicalSpatialClinicalAiAdvisoryResponseSchema = z.object({
+  ready: z.boolean(),
+  cached: z.boolean(),
+  advisoryNotice: z.string().min(1).max(200),
+  modelId: medicalSpatialSafeIdSchema.optional(),
+  modelDisplayName: z.string().min(1).max(160).optional(),
+  backend: z.string().min(1).max(64).optional(),
+  deviceUsed: z.string().min(1).max(64).optional(),
+  generatedAt: z.iso.datetime({ offset: true }).optional(),
+  session: medicalSpatialSessionResponseSchema.optional(),
+  segmentationRef: medicalSpatialPinnedRefSchema.optional(),
+  surfaces: z.array(medicalSpatialClinicalAiAdvisorySurfaceSchema),
+}).strict()
+
+export type MedicalSpatialClinicalAiAdvisoryResponse = z.infer<typeof medicalSpatialClinicalAiAdvisoryResponseSchema>

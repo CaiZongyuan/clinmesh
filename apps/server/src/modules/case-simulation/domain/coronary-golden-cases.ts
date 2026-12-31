@@ -8,6 +8,11 @@ import type { CaseTruthStage } from './truth-stage.ts'
 const wst886 = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026'
 const loinc = 'http://loinc.org'
 const icd10 = 'http://hl7.org/fhir/sid/icd-10'
+const snomed = 'http://snomed.info/sct'
+
+export function isChestCt3dGoldenCase(draftId: CoronarySelection['draftId'] | undefined): boolean {
+  return draftId === 'chest-ct-3d'
+}
 
 function yearsBefore(visit: string, years: number) {
   const day = new Date(visit)
@@ -351,13 +356,26 @@ export interface CoronaryGoldenCaseDefinition {
   readonly outsideMaterial: CoronaryOutsideMaterialDefinition
 }
 
+export interface ChestCt3dGoldenCaseDefinition {
+  readonly authoredCase: AuthoredCasePackDefinitionInput['cases'][number]
+  readonly outsideMaterial?: undefined
+}
+
+export interface CoronaryGoldenCaseMap {
+  readonly 'chest-a': CoronaryGoldenCaseDefinition
+  readonly 'chest-b': CoronaryGoldenCaseDefinition
+  readonly 'chest-ct-3d': ChestCt3dGoldenCaseDefinition
+}
+
 /**
- * 两例彼此独立、临床自洽的冠心病评估合成黄金病例：
+ * 三例彼此独立、临床自洽的门诊黄金病例：
  * - `chest-a`：56 岁男性，劳力性胸闷三周，合并高血压、吸烟史与血脂升高，随身携带外院冠脉 CTA（前降支近中段重度狭窄）。
  * - `chest-b`：46 岁女性，间断活动后胸闷两周，无传统心血管高危慢病史，随身携带外院冠脉 CTA（各主要冠脉未见明显狭窄）。
+ * - `chest-ct-3d`：58 岁男性（周明远），持续刺激性干咳三周伴偶发痰中带血丝，合并原发性高血压，隐藏真值匹配胸部 CT 平扫
+ *   （`solitary-lung-mass-male` → `lidc-idri-0094-chest-ct`），一键自动出具本院胸部 CT 平扫报告供直接演示三维 MPR 阅片。
  * 入口标题、主诉与角色卡文案保持完全中性，绝不向模型或界面泄露最终诊断或隐藏真值。
  */
-export function coronaryGoldenCases(visit: string): Record<CoronarySelection['draftId'], CoronaryGoldenCaseDefinition> {
+export function coronaryGoldenCases(visit: string): CoronaryGoldenCaseMap {
   const indexDateTime = visit + 'T08:00:00+08:00'
   const date = new Date(Date.parse(visit) - 3 * 86400000).toISOString().slice(0, 10)
   return {
@@ -605,6 +623,81 @@ export function coronaryGoldenCases(visit: string): Record<CoronarySelection['dr
       page: 2,
       finding: '左主干、左前降支、回旋支及右冠状动脉起源及走行正常，管腔通畅，未见明显狭窄，前降支近段仅见微小点状钙化斑块，无明显管腔受累。',
       stenosis: 'none-significant',
+    },
+  },
+  'chest-ct-3d': {
+    authoredCase: {
+      id: 'chest-ct-3d',
+      title: '持续刺激性干咳三周伴胸部影像评估',
+      titleEn: 'Three weeks of persistent dry cough with chest CT evaluation',
+      recommendedEntry: 'outpatient',
+      plannedStentCount: 0,
+      patient: {
+        id: 'golden-chest-ct-3d',
+        name: '周明远',
+        birthDate: yearsBefore(visit, 58),
+        gender: 'male',
+      },
+      indexDateTime,
+      chiefComplaint: '持续刺激性干咳三周伴偶发痰中带血丝。',
+      indexConditions: [
+        {
+          id: 'chest-ct-3d-condition',
+          system: snomed,
+          code: '254637007',
+          display: '非小细胞肺癌',
+        },
+      ],
+      visibleHistory: [
+        {
+          id: 'chest-ct-3d-htn-checkup',
+          encounterDateTime: yearsBefore(visit, 1) + 'T09:00:00+08:00',
+          reasonText: '高血压常规门诊复查',
+          conditions: [
+            { id: 'chest-ct-3d-htn', system: icd10, code: 'I10', display: '原发性高血压', note: '规律口服氨氯地平，近期诊室血压约 142/86 mmHg。' },
+          ],
+          observations: [
+            lab('creatinine', 78, { idSuffix: 'chest-ct-3d-prior', interpretation: 'N' }),
+            lab('hemoglobin', 142, { idSuffix: 'chest-ct-3d-prior', interpretation: 'N' }),
+            lab('wbc', 6.8, { idSuffix: 'chest-ct-3d-prior', interpretation: 'N' }),
+            lab('platelets', 224, { idSuffix: 'chest-ct-3d-prior', interpretation: 'N' }),
+          ],
+          medications: [
+            { id: 'chest-ct-3d-amlodipine', code: 'CM-DRUG-AMLODIPINE-5MG-ORAL-TABLET', display: '苯磺酸氨氯地平片', dosageText: '5 mg 每日一次 口服' },
+          ],
+        },
+      ],
+      laboratories: panelLabs({
+        female: false,
+        creatinine: 80,
+        dDimer: 0.28,
+        glucose: 5.5,
+        hba1c: 5.6,
+        hdl: 1.18,
+        hemoglobin: 138,
+        hsCtni: 0.005,
+        ldl: 2.9,
+        platelets: 230,
+        tc: 4.9,
+        tg: 1.35,
+        wbc: 7.1,
+      }),
+      persona: {
+        version: 'chest-ct-3d-persona-v1',
+        content: {
+          chiefComplaint: '最近三个星期一直干咳，偶尔咳出的痰里带一点血丝，想来查查清楚。',
+          openingStatement: '医生您好，我今年五十八岁，最近三周一直刺激性干咳，偶尔痰里带点血丝，想请您帮我系统查一下。',
+          knownHistorySummary: '既往有原发性高血压，一直在规律吃降压药，去年门诊复查血压基本稳定；平时没有糖尿病或心脏病史，也没做过胸部手术。',
+          symptomExperience: '近三周持续干咳，夜间和清晨稍微明显一些，偶有少量痰中带血丝，没有明显高热、剧烈胸痛或喘憋，近几周活动耐量稍有下降。',
+          medicationMemory: '每天按时吃苯磺酸氨氯地平片 5 mg 降压，否认已知药物过敏史。',
+          persona: {
+            character: '沉稳务实，希望尽早明确咳嗽原因',
+            speechStyle: '表达简洁清楚，能准确复述症状时长和既往高血压用药',
+            healthLiteracy: '中等',
+            attitude: '积极配合医生安排胸部影像等必要检查并按医嘱随访',
+          },
+        },
+      },
     },
   },
 }
