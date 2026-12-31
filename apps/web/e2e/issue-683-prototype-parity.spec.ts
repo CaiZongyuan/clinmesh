@@ -76,7 +76,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
     await adminGuards.installCspListener()
 
     try {
-      // ── Step A: 管理员首页降噪 + 2 病例视觉黄金案例中心（1440×900） ──
+      // ── Step A: 管理员首页降噪 + 3 病例视觉黄金案例中心（两例冠心病 + 周明远三维 CT，1440×900） ──
       await adminPage.goto(`${server.origin}/scenario-data`)
       await login(adminPage, server.password, 'admin')
       // 清空未登录时首次探测 /api/auth/context 产生的正常 401 控制台记录
@@ -85,7 +85,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       const entry = adminPage.getByRole('region', { name: '黄金案例', exact: true })
       await expect(entry).toBeVisible()
       const caseGroup = entry.getByRole('group', { name: '病例', exact: true })
-      await expect(caseGroup.locator('button')).toHaveCount(2)
+      await expect(caseGroup.locator('button')).toHaveCount(3)
       await expect(entry).not.toContainText(/病例三|病例\s*3|支付故障|阳性|阴性|显著狭窄|未见明显狭窄/)
 
       // 首页降噪：虚拟时钟/PCI/影像/病理与底层重置下沉至二级「数据与环境管理」页
