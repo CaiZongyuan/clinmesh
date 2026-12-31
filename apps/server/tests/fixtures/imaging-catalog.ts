@@ -170,6 +170,7 @@ export async function installSyntheticImagingAssets(input: {
     reportRevisions?: number
   }>
   catalogDirectory: string
+  ctAttributes?: Record<string, unknown> | undefined
   matching?: unknown
 }): Promise<void> {
   const seriesUid = (index: number) => `2.25.41${index}0`
@@ -193,6 +194,7 @@ export async function installSyntheticImagingAssets(input: {
   const instances = new Map(input.assets.map((asset, index) => [seriesUid(index), asset.examCode === 'chest-ct-plain'
     ? [0, -80, -160].map((z, slice) => ({
         bytes: syntheticCtSlice({
+          ...(input.ctAttributes === undefined ? {} : { attributes: input.ctAttributes }),
           pixels: [1024, 1034, 1044, 1054, 1064, 1074].map(value => value + index + slice),
           seriesInstanceUid: seriesUid(index),
           sopInstanceUid: `${seriesUid(index)}.${slice + 1}`,

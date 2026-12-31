@@ -13,6 +13,7 @@ import {
   DownloadIcon,
   FolderIcon,
   FolderPlusIcon,
+  GitCompareArrowsIcon,
   HomeIcon,
   LayersIcon,
   LoaderCircleIcon,
@@ -25,7 +26,11 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
-import { NativeMprViewer } from '../components/native-mpr-viewer.tsx'
+import {
+  NativeMprViewer,
+  type NativeMprViewState,
+  type NativeMprViewStateOverride,
+} from '../components/native-mpr-viewer.tsx'
 import type {
   MprPolygonEvent,
   MprReviewDiffOverlay,
@@ -33,24 +38,32 @@ import type {
   MprSpatialCommentPin,
   MprStrokeEvent,
 } from '../components/mpr-viewport.tsx'
-import type {
-  CoreArtifactSummary,
-  CoreDraftSummary,
-  CoreProjectSummary,
-  CoreResearchRunItem,
-  CoreReviewRequestItem,
-  CoreRunReplaySnapshot,
-  CoreSegmentSummary,
-  CoreSpatialCommentItem,
-  CoreSpatialVolumeResult,
-  MedicalSpatialCoreClient,
+import {
+  MedicalSpatialCoreClientError,
+  type CoreArtifactSummary,
+  type CoreComponentsResult,
+  type CoreDraftSummary,
+  type CoreJobSnapshot,
+  type CoreProjectSummary,
+  type CoreResearchRunItem,
+  type CoreReviewRequestItem,
+  type CoreRunReplaySnapshot,
+  type CoreSavedSceneItem,
+  type CoreSegmentSummary,
+  type CoreSpatialCommentItem,
+  type CoreSpatialVolumeResult,
+  type CoreSurfaceDistanceResult,
+  type CoreVascularTerritoryResult,
+  type MedicalSpatialCoreClient,
 } from '../core/core-client.ts'
-import { createBlankNiftiMaskBytes } from '../core/blank-mask.ts'
+import { createBlankNiftiMaskAsset } from '../core/blank-mask.ts'
 import {
   SEGMENT_PALETTE_RGB,
   clampVoxel,
+  corePlaneForSliceAxis,
   describePlaneGeometry,
   planePixelToWorldLPS,
+  voxelToWorldLPS,
   worldLPSToVoxel,
   type ArtifactRef,
   type DistanceMeasurementRecord,
@@ -59,20 +72,33 @@ import {
 } from '../core/mpr-geometry.ts'
 import {
   parseMsbgBinarySurface,
+  serializeMsbgToBinaryStl,
+  serializeMsbgToObj,
   type ParsedMsbgSurface,
   type SurfaceMeshLayer,
 } from '../core/msbg-surface.ts'
 import { SequentialMutationQueue } from '../core/stroke-queue.ts'
 import { NativeVolumeStore, type SegmentIntensityStats } from '../core/volume-store.ts'
+import { getMedicalSpatialStatus } from '../medical-spatial-api.ts'
 import { AiSegmentationDialog } from './ai-segmentation-dialog.tsx'
 import { CommentsReviewPanel } from './comments-review-panel.tsx'
 import { GeometryPanel, type SurfaceQueueEntry } from './geometry-panel.tsx'
 import { ImportImagingDialog } from './import-dialog.tsx'
 import { CreateProjectDialog, ImportProjectArchiveDialog } from './project-dialogs.tsx'
+import { RegistrationDialog } from './registration-dialog.tsx'
 import { ResearchHistoryPanel } from './research-history-panel.tsx'
 import { SegmentationPanel } from './segmentation-panel.tsx'
 
 type NavSection = 'directory' | 'projects' | 'library'
+
+function triggerBrowserDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.click()
+  URL.revokeObjectURL(url)
+}
 
 export interface ResearchWorkbenchProps {
   readonly locale: WorkspaceLocale
@@ -107,6 +133,7 @@ export function ResearchWorkbench({
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [importArchiveOpen, setImportArchiveOpen] = useState(false)
   const [aiDialogOpen, setAiDialogOpen] = useState(false)
+  const [registrationDialogOpen, setRegistrationDialogOpen] = useState(false)
   const [exportingProjectId, setExportingProjectId] = useState<string | null>(null)
   const [actionBanner, setActionBanner] = useState<{ readonly kind: 'info' | 'error'; readonly message: string } | null>(null)
 
@@ -124,31 +151,52 @@ export function ResearchWorkbench({
   const mutationQueueRef = useRef<SequentialMutationQueue | null>(null)
   const draftHeadRef = useRef<ArtifactRef | null>(null)
   const activeDraftRef = useRef<CoreDraftSummary | null>(null)
+  const reconstructGenRef = useRef(0)
+  const reconstructAbortRef = useRef<AbortController | null>(null)
+  const p1AbortRef = useRef<AbortController | null>(null)
+  const p1JobIdRef = useRef<string | null>(null)
   draftHeadRef.current = activeDraft?.head ?? activeSegmentationRef
   activeDraftRef.current = activeDraft
+
+  const [p1ProgressPct, setP1ProgressPct] = useState<number | null>(null)
+  const [p1StageText, setP1StageText] = useState<string | null>(null)
 
   // M4 3D surface reconstruction & quantitative geometry state
   const [surfaceQueue, setSurfaceQueue] = useState<Record<string, SurfaceQueueEntry>>({})
   const [parsedSurfaces, setParsedSurfaces] = useState<Record<string, ParsedMsbgSurface>>({})
   const [volumeReport, setVolumeReport] = useState<CoreSpatialVolumeResult | null>(null)
   const [volumeBusy, setVolumeBusy] = useState(false)
+  const [componentsReport, setComponentsReport] = useState<CoreComponentsResult | null>(null)
+  const [surfaceDistanceReport, setSurfaceDistanceReport] = useState<CoreSurfaceDistanceResult | null>(null)
+  const [surfaceDistanceBusy, setSurfaceDistanceBusy] = useState(false)
+  const [territoryReport, setTerritoryReport] = useState<CoreVascularTerritoryResult | null>(null)
+  const [territoryBusy, setTerritoryBusy] = useState(false)
   const [geomErrorMessage, setGeomErrorMessage] = useState<string | null>(null)
   const [measurements, setMeasurements] = useState<DistanceMeasurementRecord[]>([])
+  const [currentCrosshairVoxel, setCurrentCrosshairVoxel] = useState<readonly [number, number, number] | null>(null)
 
   // M6 spatial comments, review queue diff & read-only run replay state
   const [comments, setComments] = useState<CoreSpatialCommentItem[]>([])
   const [pendingAnchorLps, setPendingAnchorLps] = useState<Vec3 | null>(null)
   const [reviews, setReviews] = useState<CoreReviewRequestItem[]>([])
   const [activeDiffReviewId, setActiveDiffReviewId] = useState<string | null>(null)
+  const [soloPolicyConfirmReviewId, setSoloPolicyConfirmReviewId] = useState<string | null>(null)
   const [reviewDiff, setReviewDiff] = useState<MprReviewDiffOverlay | null>(null)
   const [reviewBusyAction, setReviewBusyAction] = useState<string | null>(null)
   const [reviewErrorMessage, setReviewErrorMessage] = useState<string | null>(null)
   const [runs, setRuns] = useState<CoreResearchRunItem[]>([])
+  const [scenes, setScenes] = useState<CoreSavedSceneItem[]>([])
+  const [sceneBusy, setSceneBusy] = useState(false)
+  const [restoreBusy, setRestoreBusy] = useState(false)
   const [runsLoading, setRunsLoading] = useState(false)
   const [replayingRunId, setReplayingRunId] = useState<string | null>(null)
   const [activeReplay, setActiveReplay] = useState<CoreRunReplaySnapshot | null>(null)
   const [historyErrorMessage, setHistoryErrorMessage] = useState<string | null>(null)
   const [crosshairOverride, setCrosshairOverride] = useState<readonly [number, number, number] | null>(null)
+  const [viewStateOverride, setViewStateOverride] = useState<NativeMprViewStateOverride | null>(null)
+  const [sseState, setSseState] = useState<'connecting' | 'connected' | 'reconnecting' | 'fallback'>('connecting')
+  const latestViewStateRef = useRef<NativeMprViewState | null>(null)
+  const viewOverrideNonceRef = useRef(0)
 
   const commentPins = useMemo<MprSpatialCommentPin[]>(() => (
     comments.map(c => ({
@@ -162,10 +210,12 @@ export function ResearchWorkbench({
 
   const surfaceLayers = useMemo<SurfaceMeshLayer[]>(() => {
     const out: SurfaceMeshLayer[] = []
+    const added = new Set<string>()
     segmentSummaries.forEach((seg, idx) => {
       const surface = parsedSurfaces[seg.segmentId]
       const entry = surfaceQueue[seg.segmentId]
       if (!surface) return
+      added.add(seg.segmentId)
       out.push({
         id: seg.segmentId,
         surface,
@@ -174,6 +224,19 @@ export function ResearchWorkbench({
         visible: entry?.visible ?? true,
       })
     })
+    let extraIdx = segmentSummaries.length
+    for (const [segId, surface] of Object.entries(parsedSurfaces)) {
+      if (added.has(segId)) continue
+      const entry = surfaceQueue[segId]
+      out.push({
+        id: segId,
+        surface,
+        colorRgb: SEGMENT_PALETTE_RGB[extraIdx % SEGMENT_PALETTE_RGB.length]!,
+        opacity: segmentOpacity[segId] ?? 0.9,
+        visible: entry?.visible ?? true,
+      })
+      extraIdx += 1
+    }
     return out
   }, [parsedSurfaces, segmentOpacity, segmentSummaries, surfaceQueue])
 
@@ -257,6 +320,7 @@ export function ResearchWorkbench({
   const activeVolumes = useMemo(() => activeArtifacts.filter(a => a.kind === 'volume'), [activeArtifacts])
   const activeSegmentations = useMemo(() => activeArtifacts.filter(a => a.kind === 'segmentation'), [activeArtifacts])
   const activeMeshes = useMemo(() => activeArtifacts.filter(a => a.kind === 'mesh'), [activeArtifacts])
+  const activeRegistrations = useMemo(() => activeArtifacts.filter(a => a.kind === 'registration'), [activeArtifacts])
 
   const allLibraryVolumes = useMemo(() => {
     const out: Array<{ readonly project: CoreProjectSummary; readonly artifact: CoreArtifactSummary }> = []
@@ -334,16 +398,67 @@ export function ResearchWorkbench({
     }
   }, [queryClient, spatialSession.leaseId])
 
+  const resetStudyTransientState = useCallback(() => {
+    reconstructGenRef.current += 1
+    reconstructAbortRef.current?.abort()
+    reconstructAbortRef.current = null
+    p1AbortRef.current?.abort()
+    p1AbortRef.current = null
+    p1JobIdRef.current = null
+    setP1ProgressPct(null)
+    setP1StageText(null)
+    activeDraftRef.current = null
+    draftHeadRef.current = null
+    setActiveSegmentationRef(null)
+    setSegmentSummaries([])
+    setSegmentVisibility({})
+    setSegmentOpacity({})
+    setActiveSegmentId(null)
+    setActiveDraft(null)
+    setDraftEditCount(0)
+    setSegErrorMessage(null)
+    setSurfaceQueue({})
+    setParsedSurfaces({})
+    setVolumeReport(null)
+    setComponentsReport(null)
+    setSurfaceDistanceReport(null)
+    setTerritoryReport(null)
+    setGeomErrorMessage(null)
+    setMeasurements([])
+    setCurrentCrosshairVoxel(null)
+    setActiveDiffReviewId(null)
+    setSoloPolicyConfirmReviewId(null)
+    setReviewDiff(null)
+    setReviewErrorMessage(null)
+    setPendingAnchorLps(null)
+    setActiveReplay(null)
+    setScenes([])
+    setHistoryErrorMessage(null)
+    setCrosshairOverride(null)
+    setViewStateOverride(null)
+  }, [])
+
+  useEffect(() => () => {
+    reconstructGenRef.current += 1
+    reconstructAbortRef.current?.abort()
+    p1AbortRef.current?.abort()
+  }, [])
+
   const handleOpenVolume = useCallback((projectId: string, artifact: CoreArtifactSummary) => {
+    const isSameStudy = openStudy?.projectId === projectId
+      && openStudy.volumeRef.id === artifact.pinnedRef.id
+      && openStudy.volumeRef.revision === artifact.pinnedRef.revision
     setSelectedProjectId(projectId)
+    if (!isSameStudy) {
+      resetStudyTransientState()
+    }
     setOpenStudy({
       projectId,
       volumeRef: artifact.pinnedRef,
       title: artifact.name ?? artifact.id,
     })
-    setMeasurements([])
     setActionBanner(null)
-  }, [])
+  }, [openStudy, resetStudyTransientState])
 
   const handleExportProject = useCallback(async (projectId: string) => {
     if (!spatialSession.exportAllowed) {
@@ -357,12 +472,7 @@ export function ResearchWorkbench({
     setActionBanner(null)
     try {
       const { blob, fileName } = await client.exportProjectArchive(projectId)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = fileName
-      link.click()
-      URL.revokeObjectURL(url)
+      triggerBrowserDownload(blob, fileName)
       setActionBanner({
         kind: 'info',
         message: zh ? `已导出研究项目包：${fileName}` : `Exported project package: ${fileName}`,
@@ -469,8 +579,14 @@ export function ResearchWorkbench({
     projectId: string,
     draftId: string,
     nextHead: ArtifactRef,
-    segmentIdToRefresh?: string,
+    options?: {
+      readonly prevHead?: ArtifactRef | null | undefined
+      readonly segmentIdToRefresh?: string | undefined
+      readonly plane?: MprPlane | undefined
+      readonly sliceIndex?: number | undefined
+    },
   ) => {
+    const prevHead = options?.prevHead ?? draftHeadRef.current
     draftHeadRef.current = nextHead
     setActiveSegmentationRef(nextHead)
     const inspected = await client.inspectDraft(projectId, draftId)
@@ -479,11 +595,20 @@ export function ResearchWorkbench({
     setSegmentSummaries(inspected.segments)
     setDraftEditCount(inspected.editCount)
     if (volumeStore) {
-      if (segmentIdToRefresh) {
-        await volumeStore.hydrateSegmentMask(nextHead, segmentIdToRefresh, true)
+      if (options?.segmentIdToRefresh) {
+        await volumeStore.refreshSegmentAfterEdit({
+          prevSegRef: prevHead,
+          nextSegRef: nextHead,
+          segmentId: options.segmentIdToRefresh,
+          plane: options.plane,
+          sliceIndex: options.sliceIndex,
+        })
       } else {
         for (const seg of inspected.segments) {
           await volumeStore.hydrateSegmentMask(nextHead, seg.segmentId, true)
+        }
+        if (prevHead && prevHead.id === nextHead.id && prevHead.revision !== nextHead.revision) {
+          volumeStore.evictArtifactRevisions(nextHead.id, nextHead.revision)
         }
       }
     }
@@ -495,13 +620,13 @@ export function ResearchWorkbench({
     setSegBusyAction('create-blank')
     setSegErrorMessage(null)
     try {
-      const maskBytes = await createBlankNiftiMaskBytes(volumeStore.grid)
+      const maskAsset = await createBlankNiftiMaskAsset(volumeStore.grid)
       const segId = `seg-${Date.now().toString(36)}`
       const imported = await client.importNiftiMask({
         projectId: openStudy.projectId,
         referenceVolume: openStudy.volumeRef,
-        fileName: 'blank.nii.gz',
-        bytes: maskBytes,
+        fileName: maskAsset.fileName,
+        bytes: maskAsset.bytes,
         segmentId: segId,
         segmentLabel: label,
         segmentationName: label,
@@ -515,7 +640,10 @@ export function ResearchWorkbench({
       setActiveDraft(draft)
       setActiveSegmentationRef(draft.head)
       setActiveSegmentId(segId)
-      await syncAfterDraftMutation(openStudy.projectId, draft.draftId, draft.head, segId)
+      await syncAfterDraftMutation(openStudy.projectId, draft.draftId, draft.head, {
+        prevHead: null,
+        segmentIdToRefresh: segId,
+      })
     } catch (error) {
       setSegErrorMessage(error instanceof Error ? error.message : String(error))
     } finally {
@@ -547,6 +675,8 @@ export function ResearchWorkbench({
     const queue = mutationQueueRef.current
     if (!queue) return
     const grid = volumeStore.grid
+    const planeDesc = describePlaneGeometry(grid, event.plane)
+    const corePlane = corePlaneForSliceAxis(planeDesc.sliceAxis)
     const projectId = openStudy.projectId
     const segId = activeSegmentId
     const pointsLPS = event.pointsPixel.map(([u, v]) =>
@@ -565,12 +695,17 @@ export function ResearchWorkbench({
           expectedHead,
           segmentId: segId,
           operation: event.operation,
-          plane: event.plane,
+          plane: corePlane,
           sliceIndex: event.sliceIndex,
           pointsLPS,
           radiusMm: event.radiusMm,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head, segId)
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, {
+          prevHead: expectedHead,
+          segmentIdToRefresh: segId,
+          plane: event.plane,
+          sliceIndex: event.sliceIndex,
+        })
       } catch (error) {
         setSegErrorMessage(error instanceof Error ? error.message : String(error))
       }
@@ -588,6 +723,7 @@ export function ResearchWorkbench({
     if (!queue) return
     const grid = volumeStore.grid
     const desc = describePlaneGeometry(grid, event.plane)
+    const corePlane = corePlaneForSliceAxis(desc.sliceAxis)
     const projectId = openStudy.projectId
     const segId = activeSegmentId
     const polygonLPS = event.pointsPixel.map(([u, v]) =>
@@ -611,12 +747,17 @@ export function ResearchWorkbench({
           expectedHead,
           segmentId: segId,
           action,
-          plane: event.plane,
+          plane: corePlane,
           sliceIndex: event.sliceIndex,
           polygonLPS,
           normalLPS: desc.normalLPS,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, res.head, segId)
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, {
+          prevHead: expectedHead,
+          segmentIdToRefresh: segId,
+          plane: event.plane,
+          sliceIndex: event.sliceIndex,
+        })
       } catch (error) {
         setSegErrorMessage(error instanceof Error ? error.message : String(error))
       }
@@ -712,7 +853,10 @@ export function ResearchWorkbench({
           segmentId,
           label: nextLabel,
         })
-        await syncAfterDraftMutation(projectId, draft.draftId, nextHead, segmentId)
+        await syncAfterDraftMutation(projectId, draft.draftId, nextHead, {
+          prevHead: head,
+          segmentIdToRefresh: segmentId,
+        })
       } catch (error) {
         setSegErrorMessage(error instanceof Error ? error.message : String(error))
       } finally {
@@ -721,10 +865,82 @@ export function ResearchWorkbench({
     })
   }, [client, openStudy, readOnly, syncAfterDraftMutation])
 
-  const handleReconstructSegment = useCallback(async (segmentId: string, smoothingIterations: number) => {
+  const loadExistingMeshArtifact = useCallback(async (
+    projectId: string,
+    meshRef: ArtifactRef,
+    signal?: AbortSignal,
+    expectedGen?: number,
+  ) => {
+    try {
+      const inspected = await client.inspectMesh(projectId, meshRef, signal)
+      if (!inspected || signal?.aborted) return
+      if (expectedGen !== undefined && reconstructGenRef.current !== expectedGen) return
+      if (inspected.binaryGeometryAssetId && !inspected.isEmpty) {
+        const bin = await client.readAsset(inspected.binaryGeometryAssetId, { projectId, signal })
+        if (signal?.aborted) return
+        if (expectedGen !== undefined && reconstructGenRef.current !== expectedGen) return
+        const parsed = parseMsbgBinarySurface(bin.bytes)
+        setParsedSurfaces(prev => ({ ...prev, [inspected.segmentId]: parsed }))
+      }
+      setSurfaceQueue(prev => ({
+        ...prev,
+        [inspected.segmentId]: {
+          segmentId: inspected.segmentId,
+          status: 'ready',
+          progressPct: 100,
+          visible: prev[inspected.segmentId]?.visible ?? true,
+          result: inspected,
+        },
+      }))
+    } catch {
+      // Non-fatal: user can still manually trigger VTK reconstruction.
+    }
+  }, [client])
+
+  // Auto-hydrate persisted 3D meshes in the active project (including meshes created before reopen
+  // or auto-reconstructed by AI segmentation) so the 3D viewport is populated immediately.
+  const activeMeshesKey = useMemo(
+    () => activeMeshes.map(m => `${m.id}@${m.latestRevision}`).join(','),
+    [activeMeshes],
+  )
+  useEffect(() => {
+    if (!openStudy || activeMeshes.length === 0) return
+    const controller = new AbortController()
+    const gen = reconstructGenRef.current
+    const projectId = openStudy.projectId
+    const targetSegId = activeSegmentationRef?.id ?? null
+    const matchingMeshes = activeMeshes.filter((mesh) => {
+      if (!targetSegId) return true
+      const rawSrc = mesh.payload?.sourceSegmentation
+      if (rawSrc && typeof rawSrc === 'object' && 'id' in rawSrc && typeof (rawSrc as { id?: unknown }).id === 'string') {
+        return (rawSrc as { id: string }).id === targetSegId
+      }
+      return true
+    })
+    void Promise.all(
+      matchingMeshes.map(mesh => loadExistingMeshArtifact(projectId, mesh.pinnedRef, controller.signal, gen)),
+    )
+    return () => {
+      controller.abort()
+    }
+  }, [activeMeshesKey, activeSegmentationRef?.id, loadExistingMeshArtifact, openStudy?.projectId, openStudy?.volumeRef.id])
+
+  const handleReconstructSegment = useCallback(async (
+    segmentId: string,
+    smoothingIterations: number,
+    batchSignal?: AbortSignal,
+    batchGen?: number,
+  ) => {
     if (!openStudy || !activeSegmentationRef || readOnly) return
     const projectId = openStudy.projectId
     const segRef = draftHeadRef.current ?? activeSegmentationRef
+    const gen = batchGen ?? reconstructGenRef.current
+    const controller = batchSignal ? null : new AbortController()
+    const signal = batchSignal ?? controller!.signal
+    if (controller) {
+      reconstructAbortRef.current?.abort()
+      reconstructAbortRef.current = controller
+    }
     setGeomErrorMessage(null)
     setSurfaceQueue(prev => ({
       ...prev,
@@ -742,7 +958,9 @@ export function ResearchWorkbench({
         segmentation: segRef,
         segmentId,
         smoothingIterations,
+        signal,
         onJobProgress: (snap) => {
+          if (signal.aborted || reconstructGenRef.current !== gen) return
           const pct = typeof snap.progress === 'number' ? Math.min(95, Math.round(snap.progress * 100)) : 50
           setSurfaceQueue(prev => {
             const cur = prev[segmentId]
@@ -751,8 +969,10 @@ export function ResearchWorkbench({
           })
         },
       })
+      if (signal.aborted || reconstructGenRef.current !== gen) return
       if (result.binaryGeometryAssetId && !result.isEmpty) {
-        const bin = await client.readAsset(result.binaryGeometryAssetId, { projectId })
+        const bin = await client.readAsset(result.binaryGeometryAssetId, { projectId, signal })
+        if (signal.aborted || reconstructGenRef.current !== gen) return
         const parsed = parseMsbgBinarySurface(bin.bytes)
         setParsedSurfaces(prev => ({ ...prev, [segmentId]: parsed }))
       }
@@ -768,6 +988,7 @@ export function ResearchWorkbench({
       }))
       void refreshWorkspace(projectId)
     } catch (error) {
+      if (signal.aborted || reconstructGenRef.current !== gen) return
       const msg = error instanceof Error ? error.message : String(error)
       setSurfaceQueue(prev => ({
         ...prev,
@@ -783,12 +1004,340 @@ export function ResearchWorkbench({
   }, [activeSegmentationRef, client, openStudy, readOnly, refreshWorkspace])
 
   const handleReconstructAll = useCallback((smoothingIterations: number) => {
+    reconstructGenRef.current += 1
+    reconstructAbortRef.current?.abort()
+    const gen = reconstructGenRef.current
+    const controller = new AbortController()
+    reconstructAbortRef.current = controller
+    const targets = [...segmentSummaries]
     void (async () => {
-      for (const seg of segmentSummaries) {
-        await handleReconstructSegment(seg.segmentId, smoothingIterations)
+      for (const seg of targets) {
+        if (controller.signal.aborted || reconstructGenRef.current !== gen) break
+        await handleReconstructSegment(seg.segmentId, smoothingIterations, controller.signal, gen)
       }
     })()
   }, [handleReconstructSegment, segmentSummaries])
+
+  const currentCrosshairLps = useMemo<Vec3 | null>(() => (
+    volumeStore?.grid && currentCrosshairVoxel ? voxelToWorldLPS(volumeStore.grid, currentCrosshairVoxel) : null
+  ), [currentCrosshairVoxel, volumeHasGrid, volumeStore])
+
+  const handleCancelP1Op = useCallback(() => {
+    p1AbortRef.current?.abort()
+    p1AbortRef.current = null
+    if (p1JobIdRef.current) {
+      void client.cancelJob(p1JobIdRef.current).catch(() => undefined)
+      p1JobIdRef.current = null
+    }
+    setP1ProgressPct(null)
+    setP1StageText(null)
+    setSegBusyAction(null)
+  }, [client])
+
+  const runDraftP1Operator = useCallback((options: {
+    readonly busyKey: string
+    readonly initialStage: string
+    readonly execute: (ctx: {
+      readonly projectId: string
+      readonly draftId: string
+      readonly expectedHead: ArtifactRef
+      readonly segmentId: string
+      readonly signal: AbortSignal
+      readonly onJobId: (jobId: string) => void
+      readonly onJobProgress: (snap: CoreJobSnapshot) => void
+    }) => Promise<{ readonly nextHead: ArtifactRef; readonly summary: string }>
+  }) => {
+    if (readOnly || !openStudy || !activeSegmentationRef || !activeSegmentId) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    const segId = activeSegmentId
+    void queue.enqueue(async () => {
+      const controller = new AbortController()
+      p1AbortRef.current?.abort()
+      p1AbortRef.current = controller
+      p1JobIdRef.current = null
+      setSegBusyAction(options.busyKey)
+      setSegErrorMessage(null)
+      setP1ProgressPct(10)
+      setP1StageText(options.initialStage)
+      try {
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const { nextHead, summary } = await options.execute({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          segmentId: segId,
+          signal: controller.signal,
+          onJobId: (jobId) => { p1JobIdRef.current = jobId },
+          onJobProgress: (snap) => {
+            if (controller.signal.aborted) return
+            if (typeof snap.progress === 'number') setP1ProgressPct(Math.min(95, Math.round(snap.progress * 100)))
+            if (snap.stage) setP1StageText(snap.stage)
+          },
+        })
+        if (controller.signal.aborted) return
+        setVolumeReport(null)
+        await syncAfterDraftMutation(projectId, draft.draftId, nextHead, { prevHead: expectedHead })
+        setActionBanner({ kind: 'info', message: summary })
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setSegErrorMessage(error instanceof Error ? error.message : String(error))
+        }
+      } finally {
+        if (p1AbortRef.current === controller) {
+          p1AbortRef.current = null
+          p1JobIdRef.current = null
+        }
+        setP1ProgressPct(null)
+        setP1StageText(null)
+        setSegBusyAction(null)
+      }
+    })
+  }, [activeSegmentId, activeSegmentationRef, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation])
+
+  const handleRunMorphology = useCallback((
+    operation: 'dilate' | 'erode' | 'open' | 'close' | 'fillHoles',
+    radiusMm: number,
+  ) => {
+    runDraftP1Operator({
+      busyKey: 'morphology',
+      initialStage: zh ? `正在执行形态学运算（${operation}）…` : `Running morphology (${operation})…`,
+      execute: async (ctx) => {
+        const res = await client.runSegmentationMorphology({
+          projectId: ctx.projectId,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
+          operation,
+          radiusMm,
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
+        })
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
+            ? `形态学处理（${operation}）完成，当前体素 ${res.voxelCountAfter.toLocaleString()}。`
+            : `Morphology (${operation}) complete.`,
+        }
+      },
+    })
+  }, [client, runDraftP1Operator, zh])
+
+  const handleRunFilterIslands = useCallback((
+    mode: 'keep-largest' | 'keep-top-k' | 'min-volume-mm3',
+    value: number,
+  ) => {
+    runDraftP1Operator({
+      busyKey: 'filter-islands',
+      initialStage: zh ? '正在执行连通岛屿过滤…' : 'Filtering islands…',
+      execute: async (ctx) => {
+        const res = await client.runSegmentationFilterIslands({
+          projectId: ctx.projectId,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
+          mode,
+          ...(mode === 'keep-top-k' ? { topK: value } : {}),
+          ...(mode === 'min-volume-mm3' ? { minVolumeMm3: value } : {}),
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
+        })
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
+            ? `岛屿过滤完成：保留 ${res.keptComponentCount} 个连通块，清除 ${res.removedComponentCount} 个噪点。`
+            : `Filtered islands: kept ${res.keptComponentCount}, removed ${res.removedComponentCount}.`,
+        }
+      },
+    })
+  }, [client, runDraftP1Operator, zh])
+
+  const handleRunInterpolate = useCallback(() => {
+    runDraftP1Operator({
+      busyKey: 'interpolate',
+      initialStage: zh ? '正在执行层间形态插值…' : 'Interpolating slices…',
+      execute: async (ctx) => {
+        const res = await client.runSegmentationInterpolate({
+          projectId: ctx.projectId,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
+        })
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
+            ? `层间插值完成：补全 ${res.interpolatedSliceCount} 层（新增 ${res.addedVoxelCount.toLocaleString()} 体素）。`
+            : `Interpolated ${res.interpolatedSliceCount} slices.`,
+        }
+      },
+    })
+  }, [client, runDraftP1Operator, zh])
+
+  const handleRunRegionGrow = useCallback((params: {
+    readonly lower: number
+    readonly upper: number
+    readonly maxRadiusMm: number
+    readonly maxGrowthVoxels: number
+  }) => {
+    if (!openStudy || !currentCrosshairLps) return
+    const volume = openStudy.volumeRef
+    const seed = currentCrosshairLps
+    runDraftP1Operator({
+      busyKey: 'region-grow',
+      initialStage: zh ? '正在执行有界 3D 区域生长…' : 'Running bounded region grow…',
+      execute: async (ctx) => {
+        const res = await client.runSegmentationRegionGrow({
+          projectId: ctx.projectId,
+          volume,
+          draftId: ctx.draftId,
+          expectedHead: ctx.expectedHead,
+          segmentId: ctx.segmentId,
+          seedsLPS: [seed],
+          method: 'connected-threshold',
+          lowerIntensity: params.lower,
+          upperIntensity: params.upper,
+          combineMode: 'union',
+          maxRadiusMm: params.maxRadiusMm,
+          maxGrowthVoxels: params.maxGrowthVoxels,
+          signal: ctx.signal,
+          onJobId: ctx.onJobId,
+          onJobProgress: ctx.onJobProgress,
+        })
+        return {
+          nextHead: res.head ?? res.segmentation,
+          summary: zh
+            ? `区域生长完成：新增 ${res.grownVoxelCount.toLocaleString()} 体素（${res.grownVolumeMl.toFixed(2)} mL）。`
+            : `Region grow complete (${res.grownVolumeMl.toFixed(2)} mL).`,
+        }
+      },
+    })
+  }, [client, currentCrosshairLps, openStudy, runDraftP1Operator, zh])
+
+  const handleRunComponents = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef || !activeSegmentId) return
+    const controller = new AbortController()
+    p1AbortRef.current?.abort()
+    p1AbortRef.current = controller
+    p1JobIdRef.current = null
+    setSegBusyAction('components')
+    setSegErrorMessage(null)
+    setP1ProgressPct(20)
+    setP1StageText(zh ? '正在统计三维连通分量…' : 'Analyzing connected components…')
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const report = await client.computeSegmentationComponents({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+        segmentId: activeSegmentId,
+        signal: controller.signal,
+        onJobId: (jobId) => { p1JobIdRef.current = jobId },
+        onJobProgress: (snap) => {
+          if (typeof snap.progress === 'number') setP1ProgressPct(Math.min(95, Math.round(snap.progress * 100)))
+        },
+      })
+      if (!controller.signal.aborted) {
+        setComponentsReport(report)
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setSegErrorMessage(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      if (p1AbortRef.current === controller) {
+        p1AbortRef.current = null
+        p1JobIdRef.current = null
+      }
+      setP1ProgressPct(null)
+      setP1StageText(null)
+      setSegBusyAction(null)
+    }
+  }, [activeSegmentId, activeSegmentationRef, client, openStudy, zh])
+
+  const handleComputeSurfaceDistance = useCallback(async (segIdA: string, segIdB: string) => {
+    if (readOnly || !openStudy) return
+    const meshA = surfaceQueue[segIdA]?.result?.mesh
+    const meshB = surfaceQueue[segIdB]?.result?.mesh
+    if (!meshA || !meshB) return
+    setSurfaceDistanceBusy(true)
+    setGeomErrorMessage(null)
+    try {
+      const computed = await client.computeSurfaceDistance({
+        projectId: openStudy.projectId,
+        meshA,
+        meshB,
+      })
+      const inspected = computed.measurement
+        ? await client.inspectSurfaceDistance(openStudy.projectId, computed.measurement).catch(() => computed)
+        : computed
+      setSurfaceDistanceReport(inspected)
+      if (volumeStore?.grid) {
+        const mid: Vec3 = [
+          (inspected.pointA[0] + inspected.pointB[0]) / 2,
+          (inspected.pointA[1] + inspected.pointB[1]) / 2,
+          (inspected.pointA[2] + inspected.pointB[2]) / 2,
+        ]
+        const midVox = clampVoxel(volumeStore.grid, worldLPSToVoxel(volumeStore.grid, mid))
+        setCrosshairOverride(midVox)
+        const axDesc = describePlaneGeometry(volumeStore.grid, 'axial')
+        setMeasurements(prev => [
+          ...prev.filter(m => !m.id.startsWith('sdist-')),
+          {
+            id: `sdist-${Date.now()}`,
+            label: `${surfaceQueue[segIdA]?.result?.label ?? segIdA}↔${surfaceQueue[segIdB]?.result?.label ?? segIdB}`,
+            pointALps: inspected.pointA,
+            pointBLps: inspected.pointB,
+            distanceMm: inspected.distanceMm,
+            plane: 'axial',
+            sliceIndex: midVox[axDesc.sliceAxis],
+          },
+        ])
+      }
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSurfaceDistanceBusy(false)
+    }
+  }, [client, openStudy, readOnly, surfaceQueue, volumeStore])
+
+  const handleComputeVascularTerritory = useCallback(async (organSegmentId: string, vesselSegmentIds: readonly string[]) => {
+    if (readOnly || !openStudy || !activeSegmentationRef) return
+    setTerritoryBusy(true)
+    setGeomErrorMessage(null)
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const report = await client.computeVascularTerritory({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+        organSegmentId,
+        vesselSegmentIds,
+      })
+      setTerritoryReport(report)
+      setActionBanner({
+        kind: 'info',
+        message: zh
+          ? `流域分区完成：派生工件 ${report.territorySegmentation.id}@${report.territorySegmentation.revision}（${report.territories.length} 个分区）。`
+          : `Vascular territory computed (${report.territories.length} partitions).`,
+      })
+      void refreshWorkspace(openStudy.projectId)
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setTerritoryBusy(false)
+    }
+  }, [activeSegmentationRef, client, openStudy, readOnly, refreshWorkspace, zh])
+
+  const handleJumpToLps = useCallback((pointLps: Vec3) => {
+    if (!volumeStore?.grid) return
+    setCrosshairOverride(clampVoxel(volumeStore.grid, worldLPSToVoxel(volumeStore.grid, pointLps)))
+  }, [volumeStore])
 
   const handleComputeVolume = useCallback(async () => {
     if (!openStudy || !activeSegmentationRef) return
@@ -805,25 +1354,165 @@ export function ResearchWorkbench({
     }
   }, [activeSegmentationRef, client, openStudy])
 
-  const handleExportVtp = useCallback(async (entry: SurfaceQueueEntry) => {
-    if (!openStudy || !entry.result?.vtpAssetId) return
+  const handleExportVolumeNifti = useCallback(async () => {
+    if (!openStudy) return
     if (!spatialSession.exportAllowed) {
+      setActionBanner({
+        kind: 'error',
+        message: zh ? '当前部署策略未开放本机导出，已拦截体数据 NIfTI 导出。' : 'Local file export is disabled by deployment policy.',
+      })
+      return
+    }
+    setActionBanner(null)
+    try {
+      const { blob, fileName } = await client.exportVolumeNifti({
+        projectId: openStudy.projectId,
+        volume: openStudy.volumeRef,
+      })
+      triggerBrowserDownload(blob, fileName)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已导出体数据 NIfTI：${fileName}` : `Exported volume NIfTI: ${fileName}`,
+      })
+    } catch (error) {
+      setActionBanner({
+        kind: 'error',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }, [client, openStudy, spatialSession.exportAllowed, zh])
+
+  const handleExportSegNifti = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef) return
+    if (!spatialSession.exportAllowed) {
+      setSegErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return
+    }
+    setSegBusyAction('export-nifti')
+    setSegErrorMessage(null)
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const exported = await client.exportSegmentationNifti({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+      })
+      for (const file of exported) {
+        triggerBrowserDownload(file.blob, file.fileName)
+      }
+      setActionBanner({
+        kind: 'info',
+        message: zh
+          ? `已导出 ${exported.length} 个 NIfTI 分割掩膜文件。`
+          : `Exported ${exported.length} NIfTI segmentation file(s).`,
+      })
+    } catch (error) {
+      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSegBusyAction(null)
+    }
+  }, [activeSegmentationRef, client, openStudy, spatialSession.exportAllowed, zh])
+
+  const handleExportSegDicom = useCallback(async () => {
+    if (!openStudy || !activeSegmentationRef) return
+    if (!spatialSession.exportAllowed) {
+      setSegErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return
+    }
+    setSegBusyAction('export-seg')
+    setSegErrorMessage(null)
+    try {
+      const segRef = draftHeadRef.current ?? activeSegmentationRef
+      const { blob, fileName } = await client.exportSegmentationDicomSeg({
+        projectId: openStudy.projectId,
+        segmentation: segRef,
+      })
+      triggerBrowserDownload(blob, fileName)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已导出标准 DICOM SEG：${fileName}` : `Exported DICOM SEG: ${fileName}`,
+      })
+    } catch (error) {
+      setSegErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSegBusyAction(null)
+    }
+  }, [activeSegmentationRef, client, openStudy, spatialSession.exportAllowed, zh])
+
+  const assertLiveExportAllowed = useCallback(async (): Promise<boolean> => {
+    if (!spatialSession.exportAllowed || readOnly) {
+      setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
+      return false
+    }
+    try {
+      const liveStatus = await getMedicalSpatialStatus()
+      if (!liveStatus.exportAllowed) {
+        setGeomErrorMessage(zh ? '当前部署策略已关闭本机文件导出权限，已拦截下载。' : 'Local file export has been disabled by deployment policy.')
+        return false
+      }
+      return true
+    } catch (error) {
+      setGeomErrorMessage(error instanceof Error ? error.message : (zh ? '无法核验本机导出策略，已拒绝导出。' : 'Unable to verify export policy.'))
+      return false
+    }
+  }, [readOnly, spatialSession.exportAllowed, zh])
+
+  const handleExportVtp = useCallback(async (entry: SurfaceQueueEntry) => {
+    if (!openStudy || !entry.result) return
+    if (!spatialSession.exportAllowed || readOnly) {
       setGeomErrorMessage(zh ? '当前策略限制导出到本机文件。' : 'Local file export is restricted by policy.')
       return
     }
+    setGeomErrorMessage(null)
     try {
+      try {
+        const exported = await client.exportFormalMesh({
+          projectId: openStudy.projectId,
+          mesh: entry.result.mesh,
+          fallbackName: entry.result.label || entry.segmentId,
+        })
+        triggerBrowserDownload(exported.blob, exported.fileName)
+        return
+      } catch (formalErr) {
+        // Never bypass server 403 policy or read-only rejection via unguarded readAsset fallback
+        if (formalErr instanceof MedicalSpatialCoreClientError && formalErr.status === 403) {
+          throw formalErr
+        }
+        if (!entry.result.vtpAssetId) throw formalErr
+        if (!(await assertLiveExportAllowed())) return
+      }
       const asset = await client.readAsset(entry.result.vtpAssetId, { projectId: openStudy.projectId })
-      const blob = new Blob([new Uint8Array(asset.bytes)], { type: 'application/xml' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${entry.result.label || entry.segmentId}.vtp`
-      link.click()
-      URL.revokeObjectURL(url)
+      triggerBrowserDownload(
+        new Blob([new Uint8Array(asset.bytes)], { type: 'application/xml' }),
+        `${entry.result.label || entry.segmentId}.vtp`,
+      )
     } catch (error) {
       setGeomErrorMessage(error instanceof Error ? error.message : String(error))
     }
-  }, [client, openStudy, spatialSession.exportAllowed, zh])
+  }, [assertLiveExportAllowed, client, openStudy, readOnly, spatialSession.exportAllowed, zh])
+
+  const handleExportStl = useCallback(async (entry: SurfaceQueueEntry) => {
+    if (!(await assertLiveExportAllowed())) return
+    const surface = parsedSurfaces[entry.segmentId]
+    if (!surface || surface.triangleCount === 0) {
+      setGeomErrorMessage(zh ? '当前三维表面尚未加载或为空，无法导出 STL。' : 'Surface mesh is not loaded or empty.')
+      return
+    }
+    const label = entry.result?.label || entry.segmentId
+    const stlBytes = serializeMsbgToBinaryStl(surface, `ClinMesh ${label} LPS mm`)
+    triggerBrowserDownload(new Blob([new Uint8Array(stlBytes)], { type: 'model/stl' }), `${label}.stl`)
+  }, [assertLiveExportAllowed, parsedSurfaces, zh])
+
+  const handleExportObj = useCallback(async (entry: SurfaceQueueEntry) => {
+    if (!(await assertLiveExportAllowed())) return
+    const surface = parsedSurfaces[entry.segmentId]
+    if (!surface || surface.triangleCount === 0) {
+      setGeomErrorMessage(zh ? '当前三维表面尚未加载或为空，无法导出 OBJ。' : 'Surface mesh is not loaded or empty.')
+      return
+    }
+    const label = entry.result?.label || entry.segmentId
+    const objText = serializeMsbgToObj(surface, label)
+    triggerBrowserDownload(new Blob([objText], { type: 'text/plain;charset=utf-8' }), `${label}.obj`)
+  }, [assertLiveExportAllowed, parsedSurfaces, zh])
 
   const handleJumpToMeasurement = useCallback((record: DistanceMeasurementRecord) => {
     if (!volumeStore?.grid) return
@@ -838,15 +1527,23 @@ export function ResearchWorkbench({
   const refreshCollaborationState = useCallback(async (projectId: string, volumeId?: string, signal?: AbortSignal) => {
     setRunsLoading(true)
     try {
-      const [commentList, reviewList, runList] = await Promise.all([
+      const [commentList, reviewList, runList, sceneList] = await Promise.all([
         client.listComments(projectId, volumeId, signal).catch(() => []),
         client.listReviews(projectId, signal).catch(() => []),
         client.listRuns(projectId, signal).catch(() => []),
+        client.listScenes(projectId, volumeId, signal).catch(() => []),
       ])
       if (signal?.aborted) return
-      setComments(commentList)
+      setComments(prev => {
+        const prevReplies = new Map(prev.map(c => [c.commentId, c.replies]))
+        return commentList.map(c => ({
+          ...c,
+          replies: c.replies ?? prevReplies.get(c.commentId),
+        }))
+      })
       setReviews(reviewList)
       setRuns(runList)
+      setScenes(sceneList)
     } finally {
       setRunsLoading(false)
     }
@@ -857,6 +1554,7 @@ export function ResearchWorkbench({
       setComments([])
       setReviews([])
       setRuns([])
+      setScenes([])
       setActiveDiffReviewId(null)
       setReviewDiff(null)
       setActiveReplay(null)
@@ -869,6 +1567,74 @@ export function ResearchWorkbench({
       controller.abort()
     }
   }, [openStudy?.projectId, openStudy?.volumeRef.id, refreshCollaborationState])
+
+  // Real-time SSE event subscription via same-origin proxy with Last-Event-ID & graceful polling fallback
+  useEffect(() => {
+    const controller = new AbortController()
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
+    let pendingWorkspaceRefresh = false
+    let pendingCollabRefresh = false
+    const targetProjectId = openStudy?.projectId ?? selectedProjectId ?? undefined
+
+    const scheduleRefresh = (workspaceChanged: boolean, collabChanged: boolean) => {
+      pendingWorkspaceRefresh = pendingWorkspaceRefresh || workspaceChanged
+      pendingCollabRefresh = pendingCollabRefresh || collabChanged
+      if (debounceTimer !== null) return
+      debounceTimer = globalThis.setTimeout(() => {
+        debounceTimer = null
+        const doWorkspace = pendingWorkspaceRefresh
+        const doCollab = pendingCollabRefresh
+        pendingWorkspaceRefresh = false
+        pendingCollabRefresh = false
+        if (doWorkspace) void refreshWorkspace(targetProjectId)
+        if (doCollab && openStudy) {
+          void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+        }
+      }, 250)
+    }
+
+    setSseState('connecting')
+    void client.subscribeWorkspaceEvents({
+      projectId: targetProjectId,
+      signal: controller.signal,
+      onConnectionChange: (nextState) => {
+        if (!controller.signal.aborted) setSseState(nextState)
+      },
+      onEvent: (evt) => {
+        const t = evt.eventType
+        const workspaceChanged = t.startsWith('project.')
+          || t.startsWith('artifact.')
+          || t.startsWith('draft.')
+          || t.startsWith('scene.')
+          || t === 'job.succeeded'
+        const collabChanged = t.startsWith('comment.')
+          || t.startsWith('review.')
+          || t.startsWith('run.')
+          || t.startsWith('scene.')
+        if (workspaceChanged || collabChanged) {
+          scheduleRefresh(workspaceChanged, collabChanged)
+        }
+      },
+    })
+
+    return () => {
+      controller.abort()
+      if (debounceTimer !== null) globalThis.clearTimeout(debounceTimer)
+    }
+  }, [client, openStudy?.projectId, openStudy?.volumeRef.id, refreshCollaborationState, refreshWorkspace, selectedProjectId])
+
+  // Gentle fallback polling only when SSE stream is unavailable
+  useEffect(() => {
+    if (sseState !== 'fallback') return
+    const timer = globalThis.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void refreshWorkspace(openStudy?.projectId ?? selectedProjectId ?? undefined)
+      if (openStudy) {
+        void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      }
+    }, 15_000)
+    return () => globalThis.clearInterval(timer)
+  }, [openStudy, refreshCollaborationState, refreshWorkspace, selectedProjectId, sseState])
 
   const handleCommentPointPick = useCallback((pointLps: Vec3, _plane: MprPlane, _sliceIndex: number) => {
     if (readOnly) return
@@ -920,6 +1686,37 @@ export function ResearchWorkbench({
     }
   }, [client, openStudy, readOnly, refreshCollaborationState])
 
+  const handleLoadCommentReplies = useCallback(async (commentId: string) => {
+    if (!openStudy) return
+    try {
+      const { replies } = await client.inspectComment(openStudy.projectId, commentId)
+      setComments(prev => prev.map(item => (
+        item.commentId === commentId ? { ...item, replies } : item
+      )))
+    } catch {
+      // Non-fatal: replies stay empty if inspect fails.
+    }
+  }, [client, openStudy])
+
+  const handleReplyComment = useCallback(async (commentId: string, message: string) => {
+    if (readOnly || !openStudy) return
+    setReviewBusyAction('reply-comment')
+    setReviewErrorMessage(null)
+    try {
+      const reply = await client.replyToComment(openStudy.projectId, commentId, message)
+      setComments(prev => prev.map(item => (
+        item.commentId === commentId
+          ? { ...item, replies: [...(item.replies ?? []), reply] }
+          : item
+      )))
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+    } catch (error) {
+      setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState])
+
   const handleSubmitReview = useCallback(async (note: string) => {
     if (readOnly || !openStudy || !activeDraftRef.current) return
     setReviewBusyAction('submit-review')
@@ -960,24 +1757,35 @@ export function ResearchWorkbench({
     try {
       const [nx, ny, nz] = volumeStore.grid.dimensionsXYZ
       const totalVoxels = nx * ny * nz
-      const segId = activeSegmentId ?? segmentSummaries[0]?.segmentId
-      if (!segId) {
+      const diffReport = await client
+        .diffSegmentationRevisions(openStudy.projectId, review.comparisonBaseline, review.candidate)
+        .catch(() => null)
+      const changedSegIds = diffReport
+        ? diffReport.segments.filter(s => !s.unchanged).map(s => s.segmentId)
+        : []
+      const fallbackSegIds = segmentSummaries.length > 0
+        ? segmentSummaries.map(s => s.segmentId)
+        : (activeSegmentId ? [activeSegmentId] : [])
+      const targetSegIds = changedSegIds.length > 0 ? changedSegIds : fallbackSegIds
+
+      if (targetSegIds.length === 0) {
         setActiveDiffReviewId(review.reviewId)
         setReviewDiff(null)
         return
       }
-      await Promise.all([
+      await Promise.all(targetSegIds.flatMap(segId => [
         volumeStore.hydrateSegmentMask(review.comparisonBaseline, segId),
         volumeStore.hydrateSegmentMask(review.candidate, segId),
-      ])
-      const baseMask = volumeStore.getSegmentMask3D(review.comparisonBaseline, segId)
-      const candMask = volumeStore.getSegmentMask3D(review.candidate, segId)
+      ]))
       const added = new Uint8Array(totalVoxels)
       const removed = new Uint8Array(totalVoxels)
-      if (baseMask && candMask) {
+      for (const segId of targetSegIds) {
+        const baseMask = volumeStore.getSegmentMask3D(review.comparisonBaseline, segId)
+        const candMask = volumeStore.getSegmentMask3D(review.candidate, segId)
+        if (!baseMask && !candMask) continue
         for (let i = 0; i < totalVoxels; i += 1) {
-          const b = baseMask[i]! > 0
-          const c = candMask[i]! > 0
+          const b = (baseMask?.[i] ?? 0) > 0
+          const c = (candMask?.[i] ?? 0) > 0
           if (c && !b) added[i] = 1
           else if (b && !c) removed[i] = 1
         }
@@ -989,12 +1797,13 @@ export function ResearchWorkbench({
     } finally {
       setReviewBusyAction(null)
     }
-  }, [activeDiffReviewId, activeSegmentId, openStudy, segmentSummaries, volumeStore])
+  }, [activeDiffReviewId, activeSegmentId, client, openStudy, segmentSummaries, volumeStore])
 
   const handleApproveReview = useCallback(async (review: CoreReviewRequestItem) => {
     if (readOnly || !openStudy) return
     setReviewBusyAction('approve')
     setReviewErrorMessage(null)
+    setSoloPolicyConfirmReviewId(null)
     try {
       const approvedHead = await client.approveReview({
         projectId: openStudy.projectId,
@@ -1009,6 +1818,44 @@ export function ResearchWorkbench({
       setActionBanner({
         kind: 'info',
         message: zh ? `已批准修订 ${approvedHead.id}@${approvedHead.revision}` : `Approved revision ${approvedHead.id}@${approvedHead.revision}`,
+      })
+    } catch (error) {
+      if (error instanceof MedicalSpatialCoreClientError && (error.status === 403 || error.status === 409)) {
+        setSoloPolicyConfirmReviewId(review.reviewId)
+        setReviewErrorMessage(
+          zh
+            ? '当前审核策略禁止直接自审：请由另一位协作者审核，或在下方显式确认切换为单人科研自审模式。'
+            : 'Self-approval blocked by review policy. Ask another reviewer or confirm switching to solo-research mode below.',
+        )
+      } else {
+        setReviewErrorMessage(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      setReviewBusyAction(null)
+    }
+  }, [client, openStudy, readOnly, refreshCollaborationState, refreshWorkspace, zh])
+
+  const handleConfirmSoloPolicyAndApprove = useCallback(async (review: CoreReviewRequestItem) => {
+    if (readOnly || !openStudy) return
+    setReviewBusyAction('approve')
+    setReviewErrorMessage(null)
+    try {
+      await client.setReviewPolicy(openStudy.projectId, 'solo-research')
+      const approvedHead = await client.approveReview({
+        projectId: openStudy.projectId,
+        review,
+        explicitSelfReview: true,
+        reason: zh ? '显式确认单人科研自审通过' : 'Explicitly confirmed solo-research self-review approval',
+      })
+      setActiveSegmentationRef(approvedHead)
+      setSoloPolicyConfirmReviewId(null)
+      setActiveDiffReviewId(null)
+      setReviewDiff(null)
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      void refreshWorkspace(openStudy.projectId)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已切换为单人自审并批准修订 ${approvedHead.id}@${approvedHead.revision}` : `Switched to solo policy and approved ${approvedHead.id}@${approvedHead.revision}`,
       })
     } catch (error) {
       setReviewErrorMessage(error instanceof Error ? error.message : String(error))
@@ -1046,6 +1893,145 @@ export function ResearchWorkbench({
       setReplayingRunId(null)
     }
   }, [client, openStudy])
+
+  const handleSaveScene = useCallback(async (name: string) => {
+    if (readOnly || !openStudy) return
+    setSceneBusy(true)
+    setHistoryErrorMessage(null)
+    try {
+      const view = latestViewStateRef.current
+      const grid = volumeStore?.grid
+      const fallbackCrosshair: readonly [number, number, number] = grid
+        ? [
+            Math.floor((grid.dimensionsXYZ[0] - 1) / 2),
+            Math.floor((grid.dimensionsXYZ[1] - 1) / 2),
+            Math.floor((grid.dimensionsXYZ[2] - 1) / 2),
+          ]
+        : [0, 0, 0]
+      await client.saveScene({
+        projectId: openStudy.projectId,
+        name,
+        volumeRef: openStudy.volumeRef,
+        segmentationRef: draftHeadRef.current ?? activeSegmentationRef,
+        draftId: activeDraftRef.current?.draftId ?? null,
+        viewport: {
+          layout: view?.layout === 'single' ? 'refine' : 'mpr',
+          show3DPanel: view?.layout === '2x2' || view?.layout === '3d',
+          activePlane: view?.singlePlane ?? 'axial',
+          crosshairVoxel: view?.crosshairVoxel ?? fallbackCrosshair,
+          zoom: 1,
+          pan: [0, 0],
+          windowWidth: view?.windowWidth ?? 1500,
+          windowLevel: view?.windowLevel ?? -600,
+          showOverlay: true,
+          selectedSegmentId: activeSegmentId,
+          segmentAppearance: segmentSummaries.map(seg => ({
+            segmentId: seg.segmentId,
+            visible: segmentVisibility[seg.segmentId] ?? true,
+            opacity: segmentOpacity[seg.segmentId] ?? 1,
+          })),
+        },
+      })
+      await refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已保存场景「${name}」` : `Saved scene "${name}"`,
+      })
+    } catch (error) {
+      setHistoryErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSceneBusy(false)
+    }
+  }, [
+    activeSegmentId,
+    activeSegmentationRef,
+    client,
+    openStudy,
+    readOnly,
+    refreshCollaborationState,
+    segmentOpacity,
+    segmentSummaries,
+    segmentVisibility,
+    volumeStore,
+    zh,
+  ])
+
+  const handleRestoreScene = useCallback(async (sceneItem: CoreSavedSceneItem) => {
+    if (!openStudy) return
+    setSceneBusy(true)
+    setHistoryErrorMessage(null)
+    try {
+      const inspected = await client.inspectScene(openStudy.projectId, sceneItem.scene).catch(() => null)
+      const target = inspected ?? sceneItem
+      if (target.segmentationRef) {
+        setActiveSegmentationRef(target.segmentationRef)
+      }
+      if (target.viewport.selectedSegmentId) {
+        setActiveSegmentId(target.viewport.selectedSegmentId)
+      }
+      if (target.viewport.segmentAppearance.length > 0) {
+        const nextVis: Record<string, boolean> = {}
+        const nextOp: Record<string, number> = {}
+        for (const item of target.viewport.segmentAppearance) {
+          nextVis[item.segmentId] = item.visible
+          nextOp[item.segmentId] = item.opacity
+        }
+        setSegmentVisibility(prev => ({ ...prev, ...nextVis }))
+        setSegmentOpacity(prev => ({ ...prev, ...nextOp }))
+      }
+      viewOverrideNonceRef.current += 1
+      setViewStateOverride({
+        nonce: viewOverrideNonceRef.current,
+        layout: target.viewport.layout === 'refine' ? 'single' : (target.viewport.show3DPanel ? '2x2' : '1+2'),
+        singlePlane: target.viewport.activePlane,
+        windowWidth: target.viewport.windowWidth,
+        windowLevel: target.viewport.windowLevel,
+        crosshairVoxel: target.viewport.crosshairVoxel,
+      })
+      setActionBanner({
+        kind: 'info',
+        message: zh ? `已恢复场景「${target.name}」视图状态` : `Restored scene "${target.name}"`,
+      })
+    } catch (error) {
+      setHistoryErrorMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSceneBusy(false)
+    }
+  }, [client, openStudy, zh])
+
+  const handleRestoreRevision = useCallback(async (targetRevision: number) => {
+    if (readOnly || !openStudy || !activeSegmentationRef) return
+    const queue = mutationQueueRef.current
+    if (!queue) return
+    const projectId = openStudy.projectId
+    const segId = activeSegmentationRef.id
+    void queue.enqueue(async () => {
+      setRestoreBusy(true)
+      setHistoryErrorMessage(null)
+      try {
+        const baseRef = draftHeadRef.current ?? activeSegmentationRef
+        const draft = await ensureOpenDraft(projectId, baseRef)
+        const expectedHead = draftHeadRef.current ?? draft.head
+        const res = await client.restoreSegmentationRevision({
+          projectId,
+          draftId: draft.draftId,
+          expectedHead,
+          restoreFrom: { id: segId, revision: targetRevision },
+        })
+        await syncAfterDraftMutation(projectId, draft.draftId, res.head, { prevHead: expectedHead })
+        setActionBanner({
+          kind: 'info',
+          message: zh
+            ? `已将分割历史版本 v${targetRevision} 恢复至草稿（${res.head.id}@${res.head.revision}）`
+            : `Restored revision v${targetRevision} into draft (${res.head.id}@${res.head.revision})`,
+        })
+      } catch (error) {
+        setHistoryErrorMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setRestoreBusy(false)
+      }
+    })
+  }, [activeSegmentationRef, client, ensureOpenDraft, openStudy, readOnly, syncAfterDraftMutation, zh])
 
   const queryLower = searchText.trim().toLowerCase()
   const filteredProjects = useMemo(
@@ -1086,7 +2072,7 @@ export function ResearchWorkbench({
             <Button
               className="h-7 justify-start gap-2 px-2 text-xs"
               data-testid="ms-nav-directory"
-              onClick={() => { setOpenStudy(null); setNavSection('directory') }}
+              onClick={() => { resetStudyTransientState(); setOpenStudy(null); setNavSection('directory') }}
               size="xs"
               type="button"
               variant={openStudy === null && navSection === 'directory' ? 'secondary' : 'ghost'}
@@ -1097,7 +2083,7 @@ export function ResearchWorkbench({
             <Button
               className="h-7 justify-start gap-2 px-2 text-xs"
               data-testid="ms-nav-projects"
-              onClick={() => { setOpenStudy(null); setNavSection('projects') }}
+              onClick={() => { resetStudyTransientState(); setOpenStudy(null); setNavSection('projects') }}
               size="xs"
               type="button"
               variant={openStudy === null && navSection === 'projects' ? 'secondary' : 'ghost'}
@@ -1111,7 +2097,7 @@ export function ResearchWorkbench({
             <Button
               className="h-7 justify-start gap-2 px-2 text-xs"
               data-testid="ms-nav-library"
-              onClick={() => { setOpenStudy(null); setNavSection('library') }}
+              onClick={() => { resetStudyTransientState(); setOpenStudy(null); setNavSection('library') }}
               size="xs"
               type="button"
               variant={openStudy === null && navSection === 'library' ? 'secondary' : 'ghost'}
@@ -1223,7 +2209,18 @@ export function ResearchWorkbench({
                       <Button
                         className="h-auto justify-start gap-1.5 px-2 py-1 text-left text-xs"
                         key={`${seg.id}@${seg.latestRevision}`}
-                        onClick={() => setActiveSegmentationRef(seg.pinnedRef)}
+                        onClick={() => {
+                          if (activeSegmentationRef?.id !== seg.pinnedRef.id) {
+                            reconstructGenRef.current += 1
+                            reconstructAbortRef.current?.abort()
+                            setSurfaceQueue({})
+                            setParsedSurfaces({})
+                            setVolumeReport(null)
+                            setActiveDiffReviewId(null)
+                            setReviewDiff(null)
+                          }
+                          setActiveSegmentationRef(seg.pinnedRef)
+                        }}
                         size="xs"
                         type="button"
                         variant={selected ? 'secondary' : 'ghost'}
@@ -1243,11 +2240,54 @@ export function ResearchWorkbench({
                 <div className="mb-1 text-[11px] font-medium text-muted-foreground">
                   {zh ? `3D 网格 (${activeMeshes.length})` : `3D Meshes (${activeMeshes.length})`}
                 </div>
-                <div className="space-y-1 text-[11px] text-muted-foreground">
+                <div className="flex flex-col gap-1">
                   {activeMeshes.map(mesh => (
-                    <div className="truncate rounded px-2 py-1" key={`${mesh.id}@${mesh.latestRevision}`}>
-                      {mesh.name ?? mesh.id} (v{mesh.latestRevision})
-                    </div>
+                    <Button
+                      className="h-auto justify-start gap-1.5 px-2 py-1 text-left text-xs"
+                      data-testid={`ms-mesh-item-${mesh.id}`}
+                      key={`${mesh.id}@${mesh.latestRevision}`}
+                      onClick={() => {
+                        const targetProjectId = openStudy?.projectId ?? selectedProjectId
+                        if (!targetProjectId) return
+                        if (!openStudy && activeVolumes[0]) {
+                          handleOpenVolume(targetProjectId, activeVolumes[0])
+                        }
+                        setInspectorOpen(true)
+                        setInspectorTab('geometry')
+                        void loadExistingMeshArtifact(targetProjectId, mesh.pinnedRef)
+                      }}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <BoxIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
+                      <span className="min-w-0 flex-1 truncate">{mesh.name ?? mesh.id}</span>
+                      <span className="font-mono text-[10px] text-muted-foreground">v{mesh.latestRevision}</span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {activeRegistrations.length > 0 ? (
+              <div>
+                <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+                  {zh ? `配准变换 (${activeRegistrations.length})` : `Registrations (${activeRegistrations.length})`}
+                </div>
+                <div className="flex flex-col gap-1">
+                  {activeRegistrations.map(reg => (
+                    <Button
+                      className="h-auto justify-start gap-1.5 px-2 py-1 text-left text-xs"
+                      data-testid={`ms-registration-item-${reg.id}`}
+                      key={`${reg.id}@${reg.latestRevision}`}
+                      onClick={() => { if (!readOnly) setRegistrationDialogOpen(true) }}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <GitCompareArrowsIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
+                      <span className="min-w-0 flex-1 truncate">{reg.name ?? reg.id}</span>
+                      <span className="font-mono text-[10px] text-muted-foreground">v{reg.latestRevision}</span>
+                    </Button>
                   ))}
                 </div>
               </div>
@@ -1307,7 +2347,7 @@ export function ResearchWorkbench({
               <div className="flex min-w-0 items-center gap-2">
                 <Button
                   data-testid="ms-back-to-hub-btn"
-                  onClick={() => setOpenStudy(null)}
+                  onClick={() => { resetStudyTransientState(); setOpenStudy(null) }}
                   size="xs"
                   type="button"
                   variant="ghost"
@@ -1322,15 +2362,42 @@ export function ResearchWorkbench({
               </div>
               <div className="flex items-center gap-1.5">
                 {!readOnly ? (
-                  <Button
-                    onClick={() => setImportDialogOpen(true)}
-                    size="xs"
-                    type="button"
-                    variant="outline"
-                  >
-                    <UploadIcon aria-hidden="true" className="size-3" />
-                    <span>{zh ? '导入掩膜/影像' : 'Import'}</span>
-                  </Button>
+                  <>
+                    <Button
+                      agentResponsibility
+                      data-testid="ms-export-volume-nifti-btn"
+                      disabled={!spatialSession.exportAllowed}
+                      onClick={() => void handleExportVolumeNifti()}
+                      size="xs"
+                      title={spatialSession.exportAllowed
+                        ? (zh ? '导出当前三维体数据为无损 NIfTI (.nii.gz)' : 'Export volume as lossless NIfTI')
+                        : (zh ? '当前部署策略限制本机导出' : 'Local export restricted')}
+                      type="button"
+                      variant="ghost"
+                    >
+                      <DownloadIcon aria-hidden="true" className="size-3" />
+                      <span>{zh ? '导出 NIfTI' : 'Export NIfTI'}</span>
+                    </Button>
+                    <Button
+                      data-testid="ms-open-registration-btn"
+                      onClick={() => setRegistrationDialogOpen(true)}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      <GitCompareArrowsIcon aria-hidden="true" className="size-3" />
+                      <span>{zh ? '配准/重采样' : 'Register'}</span>
+                    </Button>
+                    <Button
+                      onClick={() => setImportDialogOpen(true)}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      <UploadIcon aria-hidden="true" className="size-3" />
+                      <span>{zh ? '导入掩膜/影像' : 'Import'}</span>
+                    </Button>
+                  </>
                 ) : null}
                 <Button
                   onClick={() => setInspectorOpen(v => !v)}
@@ -1352,6 +2419,7 @@ export function ResearchWorkbench({
                 locale={locale}
                 measurements={measurements}
                 onCommentPointPick={readOnly ? undefined : handleCommentPointPick}
+                onCrosshairChange={setCurrentCrosshairVoxel}
                 onDistanceMeasured={handleDistanceMeasured}
                 onPolygonComplete={handlePolygonComplete}
                 onSelectCommentPin={(commentId) => {
@@ -1363,6 +2431,7 @@ export function ResearchWorkbench({
                   }
                 }}
                 onStrokeComplete={handleStrokeComplete}
+                onViewStateChange={(state) => { latestViewStateRef.current = state }}
                 readOnly={readOnly}
                 reviewDiff={reviewDiff}
                 segmentationRef={activeSegmentationRef}
@@ -1370,6 +2439,7 @@ export function ResearchWorkbench({
                 showSurface3d
                 store={volumeStore}
                 surfaceLayers={surfaceLayers}
+                viewStateOverride={viewStateOverride}
               />
 
               {inspectorOpen ? (
@@ -1396,21 +2466,35 @@ export function ResearchWorkbench({
                         activeSegmentationRef={activeSegmentationRef}
                         busyAction={segBusyAction}
                         canCreateBlank={volumeHasGrid}
+                        componentsReport={componentsReport}
+                        crosshairLps={currentCrosshairLps}
                         editCount={draftEditCount}
                         errorMessage={segErrorMessage}
+                        exportAllowed={spatialSession.exportAllowed}
                         locale={locale}
                         onChangeSegmentOpacity={(segId, op) => setSegmentOpacity(prev => ({ ...prev, [segId]: op }))}
                         onCompactCheckpoint={handleCompactCheckpoint}
                         onCreateBlankSegmentation={label => void handleCreateBlankSegmentation(label)}
+                        onExportSegDicom={() => void handleExportSegDicom()}
+                        onExportSegNifti={() => void handleExportSegNifti()}
+                        onJumpToLps={handleJumpToLps}
                         onOpenAiSheet={readOnly ? undefined : () => setAiDialogOpen(true)}
                         onOpenDraft={() => void handleOpenDraft()}
                         onRedo={handleRedo}
                         onRenameSegment={handleRenameSegment}
                         onRequestSubmitReview={() => setInspectorTab('review')}
+                        onRunComponents={() => void handleRunComponents()}
+                        onRunFilterIslands={handleRunFilterIslands}
+                        onRunInterpolate={handleRunInterpolate}
+                        onRunMorphology={handleRunMorphology}
+                        onRunRegionGrow={handleRunRegionGrow}
+                        onCancelP1Op={handleCancelP1Op}
                         onSelectSegment={setActiveSegmentId}
                         onToggleSegmentVisible={segId => setSegmentVisibility(prev => ({ ...prev, [segId]: !(prev[segId] ?? true) }))}
                         onUndo={handleUndo}
                         overlays={segments}
+                        p1ProgressPct={p1ProgressPct}
+                        p1StageText={p1StageText}
                         pendingEdits={pendingEdits}
                         readOnly={readOnly}
                         segments={segmentSummaries}
@@ -1421,11 +2505,18 @@ export function ResearchWorkbench({
                         activeSegmentationRef={activeSegmentationRef}
                         errorMessage={geomErrorMessage}
                         exportAllowed={spatialSession.exportAllowed}
+                        intensityUnit={volumeStore.descriptor?.intensityUnit}
                         locale={locale}
                         measurements={measurements}
+                        modality={volumeStore.descriptor?.modality}
+                        onComputeSurfaceDistance={(a, b) => void handleComputeSurfaceDistance(a, b)}
+                        onComputeVascularTerritory={(org, vessels) => void handleComputeVascularTerritory(org, vessels)}
                         onComputeVolume={() => void handleComputeVolume()}
                         onDeleteMeasurement={id => setMeasurements(prev => prev.filter(m => m.id !== id))}
+                        onExportObj={entry => void handleExportObj(entry)}
+                        onExportStl={entry => void handleExportStl(entry)}
                         onExportVtp={entry => void handleExportVtp(entry)}
+                        onJumpToLps={handleJumpToLps}
                         onJumpToMeasurement={handleJumpToMeasurement}
                         onReconstructAll={handleReconstructAll}
                         onReconstructSegment={(segId, iter) => void handleReconstructSegment(segId, iter)}
@@ -1439,7 +2530,11 @@ export function ResearchWorkbench({
                         readOnly={readOnly}
                         segmentStats={segmentStats}
                         segments={segmentSummaries}
+                        surfaceDistanceBusy={surfaceDistanceBusy}
+                        surfaceDistanceReport={surfaceDistanceReport}
                         surfaceQueue={surfaceQueue}
+                        territoryBusy={territoryBusy}
+                        territoryReport={territoryReport}
                         volumeBusy={volumeBusy}
                         volumeReport={volumeReport}
                       />
@@ -1453,21 +2548,32 @@ export function ResearchWorkbench({
                         errorMessage={reviewErrorMessage}
                         locale={locale}
                         onApproveReview={r => void handleApproveReview(r)}
+                        onCancelSoloPolicyConfirm={() => setSoloPolicyConfirmReviewId(null)}
                         onClearPendingAnchor={() => setPendingAnchorLps(null)}
+                        onConfirmSoloPolicyAndApprove={r => void handleConfirmSoloPolicyAndApprove(r)}
                         onCreateComment={msg => void handleCreateComment(msg)}
                         onJumpToComment={handleJumpToComment}
+                        onLoadCommentReplies={id => void handleLoadCommentReplies(id)}
                         onRejectReview={(r, reason) => void handleRejectReview(r, reason)}
+                        onReplyComment={(id, msg) => void handleReplyComment(id, msg)}
                         onResolveComment={(id, status) => void handleResolveComment(id, status)}
                         onSubmitReview={note => void handleSubmitReview(note)}
                         onToggleReviewDiff={r => void handleToggleReviewDiff(r)}
                         pendingAnchorLps={pendingAnchorLps}
                         readOnly={readOnly}
                         reviews={reviews}
+                        soloPolicyConfirmReviewId={soloPolicyConfirmReviewId}
                       />
                     </TabsContent>
                     <TabsContent className="min-h-0 flex-1 overflow-y-auto p-3" value="history">
                       <ResearchHistoryPanel
                         activeReplay={activeReplay}
+                        activeSegmentationLatestRevision={
+                          activeSegmentations.find(a => a.id === activeSegmentationRef?.id)?.latestRevision
+                            ?? activeSegmentationRef?.revision
+                            ?? 0
+                        }
+                        activeSegmentationRef={activeSegmentationRef}
                         artifacts={activeArtifacts}
                         errorMessage={historyErrorMessage}
                         loading={runsLoading}
@@ -1475,8 +2581,15 @@ export function ResearchWorkbench({
                         onCloseReplay={() => setActiveReplay(null)}
                         onRefresh={() => openStudy && void refreshCollaborationState(openStudy.projectId, openStudy.volumeRef.id)}
                         onReplayRun={runId => void handleReplayRun(runId)}
+                        onRestoreRevision={rev => void handleRestoreRevision(rev)}
+                        onRestoreScene={scene => void handleRestoreScene(scene)}
+                        onSaveScene={name => void handleSaveScene(name)}
+                        readOnly={readOnly}
                         replayingRunId={replayingRunId}
+                        restoreBusy={restoreBusy}
                         runs={runs}
+                        sceneBusy={sceneBusy}
+                        scenes={scenes}
                       />
                     </TabsContent>
                   </Tabs>
@@ -1761,15 +2874,22 @@ export function ResearchWorkbench({
           locale={locale}
           onImported={({ volumeRef, segmentationRef }) => {
             void refreshWorkspace(activeProject.projectId)
-            if (segmentationRef) {
-              setActiveSegmentationRef(segmentationRef)
-            }
             if (volumeRef) {
+              const isDifferentVolume = !openStudy
+                || openStudy.projectId !== activeProject.projectId
+                || openStudy.volumeRef.id !== volumeRef.id
+                || openStudy.volumeRef.revision !== volumeRef.revision
+              if (isDifferentVolume) {
+                resetStudyTransientState()
+              }
               setOpenStudy({
                 projectId: activeProject.projectId,
                 volumeRef,
                 title: volumeRef.id,
               })
+            }
+            if (segmentationRef) {
+              setActiveSegmentationRef(segmentationRef)
             }
             setActionBanner({
               kind: 'info',
@@ -1796,6 +2916,27 @@ export function ResearchWorkbench({
           open={aiDialogOpen}
           projectId={openStudy.projectId}
           volumeRef={openStudy.volumeRef}
+        />
+      ) : null}
+
+      {openStudy && !readOnly ? (
+        <RegistrationDialog
+          client={client}
+          defaultFixedVolume={openStudy.volumeRef}
+          locale={locale}
+          onCompleted={(summary, derived) => {
+            setActionBanner({ kind: 'info', message: summary })
+            if (derived?.kind === 'segmentation') {
+              setActiveSegmentationRef(derived.ref)
+            }
+            void refreshWorkspace(openStudy.projectId)
+          }}
+          onOpenChange={setRegistrationDialogOpen}
+          open={registrationDialogOpen}
+          projectId={openStudy.projectId}
+          registrations={activeRegistrations}
+          segmentations={activeSegmentations}
+          volumes={activeVolumes}
         />
       ) : null}
 

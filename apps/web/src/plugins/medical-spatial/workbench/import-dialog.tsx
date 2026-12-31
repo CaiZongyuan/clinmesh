@@ -50,7 +50,7 @@ export function ImportImagingDialog({
   const [files, setFiles] = useState<File[]>([])
   const [displayName, setDisplayName] = useState('')
   const [modality, setModality] = useState('CT')
-  const [segmentLabel, setSegmentLabel] = useState(zh ? '目标病灶' : 'Target Lesion')
+  const [segmentLabel, setSegmentLabel] = useState('Target_Lesion')
   const [refVolumeKey, setRefVolumeKey] = useState<string>(() => {
     if (defaultReferenceVolume) return `${defaultReferenceVolume.id}@${defaultReferenceVolume.revision}`
     const first = volumeArtifacts[0]
@@ -190,7 +190,7 @@ export function ImportImagingDialog({
           fileName: file.name,
           bytes,
           segmentId: segId,
-          segmentLabel: segmentLabel.trim() || (zh ? '导入分割' : 'Imported Segment'),
+          segmentLabel: segmentLabel.trim() || 'Imported_Segment',
           segmentationName: displayName || file.name.replace(/\.nii(\.gz)?$/i, ''),
           signal: controller.signal,
           onJobId: (jobId) => {
@@ -366,8 +366,12 @@ export function ImportImagingDialog({
                       <Input
                         id="ms-import-seg-label"
                         onChange={e => setSegmentLabel(e.target.value)}
+                        placeholder="Target_Lesion"
                         value={segmentLabel}
                       />
+                      <p className="text-[11px] text-muted-foreground">
+                        {zh ? '建议使用英文/数字标签以兼容审核摘要校验。' : 'Use ASCII alphanumeric labels for review validation compatibility.'}
+                      </p>
                     </div>
                     <div className="space-y-1">
                       <Label htmlFor="ms-import-seg-name">{zh ? '标注集名称（可选）' : 'Segmentation name'}</Label>

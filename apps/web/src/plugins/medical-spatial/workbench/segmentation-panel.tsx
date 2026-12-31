@@ -2,10 +2,14 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Input } from '@clinmesh/ui/components/input'
+import { Progress } from '@clinmesh/ui/components/progress'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
 import { Slider } from '@clinmesh/ui/components/slider'
 import {
   AlertTriangleIcon,
   CheckIcon,
+  CrosshairIcon,
+  DownloadIcon,
   EyeIcon,
   EyeOffIcon,
   LoaderCircleIcon,
@@ -16,11 +20,12 @@ import {
   SendIcon,
   SparklesIcon,
   Undo2Icon,
+  WandSparklesIcon,
 } from 'lucide-react'
 import { useState } from 'react'
 import type { MprSegmentOverlay } from '../components/mpr-viewport.tsx'
-import type { CoreDraftSummary, CoreSegmentSummary } from '../core/core-client.ts'
-import type { ArtifactRef } from '../core/mpr-geometry.ts'
+import type { CoreComponentsResult, CoreDraftSummary, CoreSegmentSummary } from '../core/core-client.ts'
+import type { ArtifactRef, Vec3 } from '../core/mpr-geometry.ts'
 
 export interface SegmentationPanelProps {
   readonly locale: 'zh-CN' | 'en-US'
@@ -46,6 +51,27 @@ export interface SegmentationPanelProps {
   readonly onCompactCheckpoint: () => void
   readonly onRequestSubmitReview?: (() => void) | undefined
   readonly onOpenAiSheet?: (() => void) | undefined
+  readonly exportAllowed?: boolean | undefined
+  readonly onExportSegNifti?: (() => void) | undefined
+  readonly onExportSegDicom?: (() => void) | undefined
+  readonly crosshairLps?: Vec3 | null | undefined
+  readonly componentsReport?: CoreComponentsResult | null | undefined
+  readonly onRunMorphology?: ((operation: 'dilate' | 'erode' | 'open' | 'close' | 'fillHoles', radiusMm: number) => void) | undefined
+  readonly onRunFilterIslands?: ((mode: 'keep-largest' | 'keep-top-k' | 'min-volume-mm3', value: number) => void) | undefined
+  readonly onRunInterpolate?: (() => void) | undefined
+  readonly onRunRegionGrow?: ((params: { readonly lower: number; readonly upper: number; readonly maxRadiusMm: number; readonly maxGrowthVoxels: number }) => void) | undefined
+  readonly onRunComponents?: (() => void) | undefined
+  readonly onJumpToLps?: ((pointLps: Vec3) => void) | undefined
+  readonly p1ProgressPct?: number | null | undefined
+  readonly p1StageText?: string | null | undefined
+  readonly onCancelP1Op?: (() => void) | undefined
+}
+
+function parseFiniteNumber(raw: string, fallback: number): number {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return fallback
+  const num = Number(trimmed)
+  return Number.isFinite(num) ? num : fallback
 }
 
 export function SegmentationPanel({
@@ -72,11 +98,33 @@ export function SegmentationPanel({
   onCompactCheckpoint,
   onRequestSubmitReview,
   onOpenAiSheet,
+  exportAllowed = false,
+  onExportSegNifti,
+  onExportSegDicom,
+  crosshairLps = null,
+  componentsReport = null,
+  onRunMorphology,
+  onRunFilterIslands,
+  onRunInterpolate,
+  onRunRegionGrow,
+  onRunComponents,
+  onJumpToLps,
+  p1ProgressPct = null,
+  p1StageText = null,
+  onCancelP1Op,
 }: SegmentationPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [newLabel, setNewLabel] = useState('Target_Lesion')
   const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [morphOp, setMorphOp] = useState<'dilate' | 'erode' | 'open' | 'close' | 'fillHoles'>('close')
+  const [morphRadiusMm, setMorphRadiusMm] = useState('2')
+  const [islandMode, setIslandMode] = useState<'keep-largest' | 'keep-top-k' | 'min-volume-mm3'>('keep-largest')
+  const [islandValue, setIslandValue] = useState('2')
+  const [growLower, setGrowLower] = useState('-200')
+  const [growUpper, setGrowUpper] = useState('200')
+  const [growMaxRadius, setGrowMaxRadius] = useState('25')
+  const [growMaxVoxels, setGrowMaxVoxels] = useState('50000')
 
   const overlayById = new Map(overlays.map(item => [item.id, item]))
 
@@ -198,6 +246,41 @@ export function SegmentationPanel({
               >
                 <SparklesIcon aria-hidden="true" className="size-3 text-info" />
                 <span>{zh ? 'AI 自动分割' : 'AI Auto-Seg'}</span>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!readOnly && activeSegmentationRef && (onExportSegNifti || onExportSegDicom) ? (
+          <div className="flex flex-wrap items-center gap-1.5 border-t pt-2">
+            {onExportSegNifti ? (
+              <Button
+                agentResponsibility
+                data-testid="ms-export-seg-nifti-btn"
+                disabled={!exportAllowed || busyAction !== null || segments.length === 0}
+                onClick={onExportSegNifti}
+                size="xs"
+                title={exportAllowed ? (zh ? '导出 NIfTI (.nii.gz) 掩膜' : 'Export NIfTI mask') : (zh ? '本机导出策略受限' : 'Export restricted')}
+                type="button"
+                variant="ghost"
+              >
+                <DownloadIcon aria-hidden="true" className="size-3" />
+                <span>{zh ? '导出 NIfTI' : 'NIfTI'}</span>
+              </Button>
+            ) : null}
+            {onExportSegDicom ? (
+              <Button
+                agentResponsibility
+                data-testid="ms-export-seg-dicom-btn"
+                disabled={!exportAllowed || busyAction !== null || segments.length === 0}
+                onClick={onExportSegDicom}
+                size="xs"
+                title={exportAllowed ? (zh ? '导出标准 DICOM BINARY SEG (.seg.dcm)' : 'Export DICOM SEG') : (zh ? '本机导出策略受限' : 'Export restricted')}
+                type="button"
+                variant="ghost"
+              >
+                <DownloadIcon aria-hidden="true" className="size-3" />
+                <span>{zh ? '导出 DICOM SEG' : 'DICOM SEG'}</span>
               </Button>
             ) : null}
           </div>
@@ -375,6 +458,232 @@ export function SegmentationPanel({
           </div>
         )}
       </div>
+
+      {/* Deterministic 3D Segmentation Post-Processing Operators */}
+      {!readOnly && activeSegmentationRef && activeSegmentId && (
+        onRunMorphology || onRunFilterIslands || onRunInterpolate || onRunRegionGrow || onRunComponents
+      ) ? (
+        <div className="space-y-2.5 border-t pt-3" data-testid="ms-p1-seg-ops-section">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+              <WandSparklesIcon aria-hidden="true" className="size-3.5 text-info" />
+              <span>{zh ? '三维分割后处理' : '3D Post-Processing'}</span>
+            </span>
+          </div>
+
+          {p1ProgressPct !== null ? (
+            <div className="space-y-1 rounded-md border bg-muted/30 p-2" data-testid="ms-p1-progress-bar">
+              <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                <span className="inline-flex min-w-0 items-center gap-1 truncate text-foreground">
+                  <LoaderCircleIcon aria-hidden="true" className="size-3 shrink-0 animate-spin text-info" />
+                  <span className="truncate">{p1StageText ?? (zh ? '正在执行三维分割算子…' : 'Running 3D operator…')}</span>
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{p1ProgressPct}%</span>
+                  {onCancelP1Op ? (
+                    <Button data-testid="ms-p1-cancel-btn" onClick={onCancelP1Op} size="xs" type="button" variant="ghost">
+                      {zh ? '取消' : 'Cancel'}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+              <Progress value={p1ProgressPct} />
+            </div>
+          ) : null}
+
+          {onRunMorphology ? (
+            <div className="space-y-1.5 rounded-md border bg-muted/15 p-2">
+              <div className="text-[11px] font-medium text-foreground">{zh ? '形态学（物理 mm）' : 'Morphology (mm)'}</div>
+              <div className="flex items-center gap-1">
+                <Select onValueChange={v => { if (v === 'dilate' || v === 'erode' || v === 'open' || v === 'close' || v === 'fillHoles') setMorphOp(v) }} value={morphOp}>
+                  <SelectTrigger aria-label={zh ? '形态学操作' : 'Morphology operation'} className="h-7 flex-1 text-xs" size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="close">{zh ? '闭运算 (Close)' : 'Close'}</SelectItem>
+                    <SelectItem value="open">{zh ? '开运算 (Open)' : 'Open'}</SelectItem>
+                    <SelectItem value="dilate">{zh ? '膨胀 (Dilate)' : 'Dilate'}</SelectItem>
+                    <SelectItem value="erode">{zh ? '腐蚀 (Erode)' : 'Erode'}</SelectItem>
+                    <SelectItem value="fillHoles">{zh ? '空洞填充 (Fill Holes)' : 'Fill Holes'}</SelectItem>
+                  </SelectContent>
+                </Select>
+                {morphOp !== 'fillHoles' ? (
+                  <Input
+                    aria-label={zh ? '半径 (mm)' : 'Radius (mm)'}
+                    className="h-7 w-14 font-mono text-xs"
+                    data-testid="ms-morph-radius-input"
+                    onChange={e => setMorphRadiusMm(e.target.value)}
+                    value={morphRadiusMm}
+                  />
+                ) : null}
+                <Button
+                  agentResponsibility
+                  data-testid="ms-morph-run-btn"
+                  disabled={busyAction !== null || pendingEdits > 0}
+                  onClick={() => onRunMorphology(morphOp, Math.max(0.2, parseFiniteNumber(morphRadiusMm, 2)))}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <span>{zh ? '应用' : 'Run'}</span>
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {onRunFilterIslands ? (
+            <div className="space-y-1.5 rounded-md border bg-muted/15 p-2">
+              <div className="text-[11px] font-medium text-foreground">{zh ? '连通岛屿过滤' : 'Filter Islands'}</div>
+              <div className="flex items-center gap-1">
+                <Select onValueChange={v => { if (v === 'keep-largest' || v === 'keep-top-k' || v === 'min-volume-mm3') setIslandMode(v) }} value={islandMode}>
+                  <SelectTrigger aria-label={zh ? '岛屿过滤模式' : 'Island mode'} className="h-7 flex-1 text-xs" size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="keep-largest">{zh ? '仅留最大连通块' : 'Keep Largest'}</SelectItem>
+                    <SelectItem value="keep-top-k">{zh ? '保留前 K 块' : 'Keep Top-K'}</SelectItem>
+                    <SelectItem value="min-volume-mm3">{zh ? '最小体积 (mm³)' : 'Min Volume (mm³)'}</SelectItem>
+                  </SelectContent>
+                </Select>
+                {islandMode !== 'keep-largest' ? (
+                  <Input
+                    aria-label={zh ? '岛屿阈值' : 'Island value'}
+                    className="h-7 w-14 font-mono text-xs"
+                    onChange={e => setIslandValue(e.target.value)}
+                    value={islandValue}
+                  />
+                ) : null}
+                <Button
+                  agentResponsibility
+                  data-testid="ms-islands-run-btn"
+                  disabled={busyAction !== null || pendingEdits > 0}
+                  onClick={() => onRunFilterIslands(islandMode, Math.max(0.1, parseFiniteNumber(islandValue, 2)))}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <span>{zh ? '过滤' : 'Filter'}</span>
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onRunInterpolate ? (
+              <Button
+                agentResponsibility
+                data-testid="ms-interpolate-run-btn"
+                disabled={busyAction !== null || pendingEdits > 0}
+                onClick={onRunInterpolate}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <span>{zh ? '层间形态插值' : 'Interpolate Slices'}</span>
+              </Button>
+            ) : null}
+            {onRunComponents ? (
+              <Button
+                agentResponsibility
+                data-testid="ms-components-run-btn"
+                disabled={busyAction !== null || pendingEdits > 0}
+                onClick={onRunComponents}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <span>{zh ? '连通域分析' : 'Components'}</span>
+              </Button>
+            ) : null}
+          </div>
+
+          {onRunRegionGrow ? (
+            <div className="space-y-1.5 rounded-md border bg-muted/15 p-2">
+              <div className="flex items-center justify-between gap-1 text-[11px]">
+                <span className="font-medium text-foreground">{zh ? '有界区域生长（十字种子）' : 'Bounded Region Grow'}</span>
+                <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                  {crosshairLps ? `${crosshairLps[0].toFixed(0)},${crosshairLps[1].toFixed(0)},${crosshairLps[2].toFixed(0)}` : '—'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                <Input
+                  aria-label={zh ? '灰度下限' : 'Lower threshold'}
+                  className="h-7 font-mono text-[11px]"
+                  onChange={e => setGrowLower(e.target.value)}
+                  placeholder="Min"
+                  value={growLower}
+                />
+                <Input
+                  aria-label={zh ? '灰度上限' : 'Upper threshold'}
+                  className="h-7 font-mono text-[11px]"
+                  onChange={e => setGrowUpper(e.target.value)}
+                  placeholder="Max"
+                  value={growUpper}
+                />
+                <Input
+                  aria-label={zh ? '最大半径 (mm)' : 'Max radius (mm)'}
+                  className="h-7 font-mono text-[11px]"
+                  onChange={e => setGrowMaxRadius(e.target.value)}
+                  placeholder="R mm"
+                  value={growMaxRadius}
+                />
+                <Input
+                  aria-label={zh ? '熔断体素上限' : 'Max voxels fuse'}
+                  className="h-7 font-mono text-[11px]"
+                  onChange={e => setGrowMaxVoxels(e.target.value)}
+                  placeholder="Max vox"
+                  value={growMaxVoxels}
+                />
+              </div>
+              <Button
+                agentResponsibility
+                className="w-full"
+                data-testid="ms-region-grow-run-btn"
+                disabled={busyAction !== null || pendingEdits > 0 || !crosshairLps}
+                onClick={() => {
+                  const lowerVal = parseFiniteNumber(growLower, -200)
+                  const upperVal = parseFiniteNumber(growUpper, 200)
+                  onRunRegionGrow({
+                    lower: Math.min(lowerVal, upperVal),
+                    upper: Math.max(lowerVal, upperVal),
+                    maxRadiusMm: Math.max(1, parseFiniteNumber(growMaxRadius, 25)),
+                    maxGrowthVoxels: Math.max(10, Math.round(parseFiniteNumber(growMaxVoxels, 50000))),
+                  })
+                }}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <span>{zh ? '从十字定位点生长' : 'Grow from Crosshair'}</span>
+              </Button>
+            </div>
+          ) : null}
+
+          {componentsReport && componentsReport.components.length > 0 ? (
+            <div className="space-y-1 rounded-md border p-2" data-testid="ms-components-report">
+              <div className="text-[11px] font-medium text-foreground">
+                {zh ? `连通分量 (${componentsReport.filteredComponentCount} / ${componentsReport.totalComponentCount})` : `Components (${componentsReport.filteredComponentCount})`}
+              </div>
+              {componentsReport.components.slice(0, 6).map(comp => (
+                <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-muted-foreground tabular-nums" key={comp.componentId}>
+                  <span>#{comp.rank} · {comp.volumeMl.toFixed(2)} mL ({comp.voxelCount})</span>
+                  {onJumpToLps ? (
+                    <Button
+                      aria-label={zh ? `定位至连通块 ${comp.rank}` : `Locate component ${comp.rank}`}
+                      onClick={() => onJumpToLps(comp.centroidLPS)}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <CrosshairIcon aria-hidden="true" className="size-3" />
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }

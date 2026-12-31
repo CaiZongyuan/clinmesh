@@ -366,6 +366,7 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
       assetDirectory: imagingAssetDirectory,
       assets: [{ assetId: 'synthetic-e2e-ct', examCode: 'chest-ct-plain' }],
       catalogDirectory: imagingCatalogDirectory,
+      ctAttributes: { FrameOfReferenceUID: '2.25.9.100' },
       matching: {
         codeSystem: snomed,
         profiles: [{
@@ -539,6 +540,20 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
       await expect(page.getByTestId('ms-segmentation-panel')).toContainText('1 次编辑', { timeout: 45_000 })
       await expect(page.getByTestId('ms-segmentation-panel')).toContainText(/[1-9]\d*\s+vox/, { timeout: 10_000 })
 
+      // P1 deterministic operator E2E (#1168): run real Python Worker physical-mm SDF dilate on the painted mask
+      await page.getByLabel('形态学操作').click()
+      await page.getByRole('option', { name: /膨胀|Dilate/i }).click()
+      await page.getByTestId('ms-morph-run-btn').click()
+      await expect(page.getByText(/形态学处理（dilate）完成/)).toBeVisible({ timeout: 45_000 })
+
+      // Single-artifact lossless NIfTI volume export E2E (#1167)
+      const exportVolPromise = page.waitForResponse(
+        resp => resp.url().includes('/v1/operations/export.volumeNifti') && resp.request().method() === 'POST',
+        { timeout: 45_000 },
+      )
+      await page.getByTestId('ms-export-volume-nifti-btn').click()
+      expect((await exportVolPromise).status()).toBeLessThan(300)
+
       // M4: Real Python 3.12 VTK 3D surface reconstruction + authoritative spatial.volume
       await page.getByRole('tab', { name: '3D/几何' }).click()
       await page.getByTestId('ms-reconstruct-all-btn').click()
@@ -546,7 +561,7 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
       await page.getByTestId('ms-compute-volume-btn').click()
       await expect(page.getByTestId('ms-volume-report')).toBeVisible({ timeout: 30_000 })
 
-      // M6: Spatial comment pin + review submit & approve
+      // M6: Spatial comment pin + review submit & explicit solo-policy confirmation (#1166)
       await page.getByTestId('mpr-tool-comment').click()
       await page.mouse.click(cx, cy)
       await expect(page.getByTestId('ms-comment-composer')).toBeVisible()
@@ -559,6 +574,11 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
       await expect(page.getByTestId('ms-comments-review-panel')).toContainText('待审核', { timeout: 30_000 })
       const approveBtn = page.locator('[data-testid^="ms-review-approve-btn-"]').first()
       await approveBtn.click()
+      // Under default dual-reviewer policy, self-approval requires explicit solo-research confirmation
+      const soloConfirmBtn = page.locator('[data-testid^="ms-review-solo-confirm-btn-"]').first()
+      if (await soloConfirmBtn.isVisible({ timeout: 8_000 }).catch(() => false)) {
+        await soloConfirmBtn.click()
+      }
       await expect(page.getByTestId('ms-comments-review-panel')).toContainText('已批准', { timeout: 30_000 })
 
       // M5: Real heuristic-smoke AI auto-segmentation end-to-end (Core -> Python adapter -> candidate masks -> auto 3D -> MPR)

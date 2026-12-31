@@ -16,6 +16,7 @@ import {
   RefreshCwIcon,
   ShieldAlertIcon,
   SquareIcon,
+  WrenchIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isModuleDisabledError } from '../../shell/module-availability.ts'
@@ -168,6 +169,8 @@ function ActiveNativeWorkbenchHost({
   const zh = locale === 'zh-CN'
   const hasShellHeader = useHasWorkspaceHeaderSlots()
   const [dirty, setDirty] = useState(false)
+  const [recoveringWorker, setRecoveringWorker] = useState(false)
+  const [recoverFeedback, setRecoverFeedback] = useState<{ readonly tone: 'info' | 'error'; readonly text: string } | null>(null)
   const { invalidated, renewError } = useMedicalSpatialLeaseLifecycle({
     session: spatialSession,
     practitionerRoleId,
@@ -186,6 +189,27 @@ function ActiveNativeWorkbenchHost({
     retry: false,
     enabled: !invalidated,
   })
+
+  const handleRecoverWorker = useCallback(async () => {
+    setRecoveringWorker(true)
+    setRecoverFeedback(null)
+    try {
+      await client.recoverWorker()
+      await healthQuery.refetch()
+      onRefreshStatus()
+      setRecoverFeedback({
+        tone: 'info',
+        text: zh ? '已触发 Python 三维计算引擎恢复并刷新状态。' : 'Triggered Python Spatial Worker recovery and refreshed status.',
+      })
+    } catch (error) {
+      setRecoverFeedback({
+        tone: 'error',
+        text: error instanceof Error ? error.message : (zh ? '恢复计算引擎失败，请尝试重新连接。' : 'Failed to recover worker; try reconnecting.'),
+      })
+    } finally {
+      setRecoveringWorker(false)
+    }
+  }, [client, healthQuery, onRefreshStatus, zh])
 
   const statusMeta = (
     <>
@@ -225,7 +249,31 @@ function ActiveNativeWorkbenchHost({
 
   const actionControls = (
     <>
-      <Button onClick={onReconnect} size="xs" type="button" variant="outline">
+      <Button
+        agentResponsibility
+        data-testid="medical-spatial-recover-worker-btn"
+        disabled={recoveringWorker || invalidated}
+        onClick={() => void handleRecoverWorker()}
+        size="xs"
+        title={zh ? '恢复或拉起本地 Python 三维计算引擎' : 'Recover local Python Spatial Worker'}
+        type="button"
+        variant="ghost"
+      >
+        {recoveringWorker ? (
+          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+        ) : (
+          <WrenchIcon aria-hidden="true" className="size-3" />
+        )}
+        <span>{zh ? '恢复引擎' : 'Recover'}</span>
+      </Button>
+      <Button
+        agentResponsibility
+        data-testid="medical-spatial-reconnect-btn"
+        onClick={onReconnect}
+        size="xs"
+        type="button"
+        variant="outline"
+      >
         <RefreshCwIcon aria-hidden="true" className="size-3" />
         <span>{zh ? '重新连接' : 'Reconnect'}</span>
       </Button>
@@ -305,6 +353,20 @@ function ActiveNativeWorkbenchHost({
         </div>
       ) : null}
 
+      {recoverFeedback !== null ? (
+        <div className="shrink-0 border-b px-3 py-2">
+          <Alert data-testid="medical-spatial-recover-feedback" variant={recoverFeedback.tone === 'error' ? 'destructive' : 'default'}>
+            {recoverFeedback.tone === 'error' ? <AlertTriangleIcon aria-hidden="true" /> : <InfoIcon aria-hidden="true" />}
+            <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+              <span>{recoverFeedback.text}</span>
+              <Button onClick={() => setRecoverFeedback(null)} size="xs" type="button" variant="ghost">
+                {zh ? '关闭' : 'Dismiss'}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
+      ) : null}
+
       {invalidated ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
           {zh ? '会话已结束，三维影像租约已安全释放。' : 'Session ended and lease released.'}
@@ -367,9 +429,12 @@ export function MedicalSpatialWorkbench({
   }, [releaseActiveSession, scopeKey])
 
   const openMutation = useMutation({
-    mutationFn: async (input: { readonly readOnly: boolean; readonly generation: number }) => {
+    mutationFn: async (input: { readonly readOnly: boolean; readonly forceReconnect?: boolean | undefined; readonly generation: number }) => {
       const created = await createMedicalSpatialResearchSession(
-        { readOnly: input.readOnly },
+        {
+          readOnly: input.readOnly,
+          ...(input.forceReconnect === true ? { forceReconnect: true } : {}),
+        },
         { practitionerRoleId: session.actor.practitionerRoleId },
       )
       return { created, generation: input.generation }
@@ -393,11 +458,11 @@ export function MedicalSpatialWorkbench({
     },
   })
 
-  const launchWorkbench = useCallback((readOnly: boolean) => {
+  const launchWorkbench = useCallback((readOnly: boolean, forceReconnect = false) => {
     releaseActiveSession()
     const nextGeneration = generationRef.current + 1
     generationRef.current = nextGeneration
-    openMutation.mutate({ readOnly, generation: nextGeneration })
+    openMutation.mutate({ readOnly, forceReconnect, generation: nextGeneration })
   }, [openMutation, releaseActiveSession])
 
   const stopWorkbench = useCallback(() => {
@@ -547,7 +612,7 @@ export function MedicalSpatialWorkbench({
             key={`${scopeKey}:${activeSession.leaseId}`}
             locale={locale}
             onClose={stopWorkbench}
-            onReconnect={() => launchWorkbench(activeSession.readOnly)}
+            onReconnect={() => launchWorkbench(activeSession.readOnly, true)}
             onRefreshStatus={() => void statusQuery.refetch()}
             practitionerRoleId={session.actor.practitionerRoleId}
             spatialSession={activeSession}

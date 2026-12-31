@@ -7,6 +7,7 @@ import {
   computePhysicalScaleBar,
   computeViewportDrawRect,
   describePlaneGeometry,
+  extractAxisMappedPlaneUint8,
   formatIntensityReadout,
   getSliceIndexForPlane,
   mapImagePixelToLocalPoint,
@@ -15,6 +16,7 @@ import {
   planePixelToWorldLPS,
   rasterizeStrokeSegmentPreviewMm,
   voxelToPlanePixel,
+  withSliceIndexForPlane,
   worldLPSToVoxel,
   type ArtifactRef,
   type DistanceMeasurementRecord,
@@ -104,6 +106,10 @@ type PointerGesture =
   | { readonly kind: 'wl'; readonly startX: number; readonly startY: number; readonly origW: number; readonly origL: number }
   | { readonly kind: 'stroke'; readonly operation: 'paint' | 'erase'; readonly points: Vec2[]; readonly sliceIndex: number }
 
+const EMPTY_SEGMENTS: readonly MprSegmentOverlay[] = []
+const EMPTY_MEASUREMENTS: readonly DistanceMeasurementRecord[] = []
+const EMPTY_COMMENT_PINS: readonly MprSpatialCommentPin[] = []
+
 export function MprViewport({
   locale,
   plane,
@@ -117,12 +123,12 @@ export function MprViewport({
   resetNonce,
   brushRadiusMm = 6,
   segmentationRef = null,
-  segments = [],
+  segments = EMPTY_SEGMENTS,
   activeSegmentId = null,
   contourOnly = false,
   globalMaskOpacity = 0.45,
-  measurements = [],
-  commentPins = [],
+  measurements = EMPTY_MEASUREMENTS,
+  commentPins = EMPTY_COMMENT_PINS,
   reviewDiff = null,
   onCrosshairChange,
   onWindowLevelChange,
@@ -137,6 +143,8 @@ export function MprViewport({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const offscreenRef = useRef<HTMLCanvasElement | null>(null)
+  const previewOffscreenRef = useRef<HTMLCanvasElement | null>(null)
+  const baseFrameReadyRef = useRef(false)
   const firstFrameFiredRef = useRef(false)
   const onFirstFrameRef = useRef(onFirstFrame)
   onFirstFrameRef.current = onFirstFrame
@@ -150,14 +158,15 @@ export function MprViewport({
   const [renderedSlice, setRenderedSlice] = useState<number | null>(null)
   const previewMaskRef = useRef<Uint8Array | null>(null)
   const [previewTick, setPreviewTick] = useState(0)
+  const [baseFrameTick, setBaseFrameTick] = useState(0)
   const gestureRef = useRef<PointerGesture | null>(null)
 
   const grid = snapshot.descriptor?.grid ?? null
   const desc = useMemo(() => (grid ? describePlaneGeometry(grid, plane) : null), [grid, plane])
   const sliceIndex = useMemo(() => {
     if (!desc) return 0
-    return Math.max(0, Math.min(desc.sliceCount - 1, getSliceIndexForPlane(crosshairVoxel, plane)))
-  }, [crosshairVoxel, desc, plane])
+    return Math.max(0, Math.min(desc.sliceCount - 1, getSliceIndexForPlane(crosshairVoxel, plane, grid)))
+  }, [crosshairVoxel, desc, grid, plane])
 
   // Reset pan/zoom/drafts on explicit reset or store change
   useEffect(() => {
@@ -202,30 +211,20 @@ export function MprViewport({
     [desc, size.height, size.width, transform.panX, transform.panY, transform.zoom],
   )
 
-  // Paint slice + masks + crosshair + measurements + comments onto 2D canvas
+  // Layer 1: Rasterize static slice intensities + segmentation masks + review diff into offscreen cache.
+  // Interactive pointer gestures (crosshair, ruler hover, brush preview, zoom/pan) reuse this cached bitmap
+  // without re-running extractPlaneHu or per-pixel CPU mask compositing.
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-
-    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1
-    const pixelW = Math.max(1, Math.round(size.width * dpr))
-    const pixelH = Math.max(1, Math.round(size.height * dpr))
-    if (canvas.width !== pixelW || canvas.height !== pixelH) {
-      canvas.width = pixelW
-      canvas.height = pixelH
+    if (!grid || !desc) {
+      baseFrameReadyRef.current = false
+      return
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.fillStyle = 'rgb(8, 12, 20)'
-    ctx.fillRect(0, 0, size.width, size.height)
-
-    if (!grid || !desc || !drawRect) return
-
     const huSlice = store.extractPlaneHu(plane, sliceIndex)
-    if (!huSlice) return
+    if (!huSlice) {
+      baseFrameReadyRef.current = false
+      return
+    }
 
-    // Prepare offscreen ImageData for voxel + mask composition
     let off = offscreenRef.current
     if (!off && typeof document !== 'undefined') {
       off = document.createElement('canvas')
@@ -279,54 +278,22 @@ export function MprViewport({
       }
     }
 
-    // Blend review diff mask overlay (M6)
+    // Blend review diff mask overlay (M6) using shared axis-mapped plane extractor
     if (reviewDiff && grid) {
-      const [nx, ny, nz] = grid.dimensionsXYZ
-      const flipZ = grid.voxelToWorld[10] >= 0
-      const slicePixels = nx * ny
       const blendDiff = (mask3D: Uint8Array | undefined, rgb: readonly [number, number, number]) => {
-        if (!mask3D || mask3D.length < slicePixels * nz) return
-        for (let y = 0; y < imgH; y += 1) {
-          for (let x = 0; x < imgW; x += 1) {
-            let vIdx = 0
-            if (plane === 'axial') vIdx = sliceIndex * slicePixels + y * nx + x
-            else {
-              const z = flipZ ? nz - 1 - y : y
-              vIdx = plane === 'coronal'
-                ? z * slicePixels + sliceIndex * nx + x
-                : z * slicePixels + x * nx + sliceIndex
-            }
-            if (mask3D[vIdx] === 0) continue
-            const p = (y * imgW + x) * 4
-            rgba[p] = Math.round(rgba[p]! * 0.45 + rgb[0] * 0.55)
-            rgba[p + 1] = Math.round(rgba[p + 1]! * 0.45 + rgb[1] * 0.55)
-            rgba[p + 2] = Math.round(rgba[p + 2]! * 0.45 + rgb[2] * 0.55)
-          }
+        if (!mask3D) return
+        const sliceMask = extractAxisMappedPlaneUint8(mask3D, grid, desc, sliceIndex)
+        if (!sliceMask) return
+        for (let i = 0; i < totalPixels; i += 1) {
+          if (sliceMask[i] === 0) continue
+          const p = i * 4
+          rgba[p] = Math.round(rgba[p]! * 0.45 + rgb[0] * 0.55)
+          rgba[p + 1] = Math.round(rgba[p + 1]! * 0.45 + rgb[1] * 0.55)
+          rgba[p + 2] = Math.round(rgba[p + 2]! * 0.45 + rgb[2] * 0.55)
         }
       }
       blendDiff(reviewDiff.addedMask3D, [34, 197, 94])
       blendDiff(reviewDiff.removedMask3D, [239, 68, 68])
-    }
-
-    // Blend live brush/eraser stroke preview (M3)
-    const preview = previewMaskRef.current
-    if (preview && preview.length === totalPixels) {
-      const activeSeg = segments.find(s => s.id === activeSegmentId)
-      const paintRgb = activeSeg?.colorRgb ?? ([56, 189, 248] as const)
-      for (let i = 0; i < totalPixels; i += 1) {
-        const flag = preview[i]
-        if (flag === 0) continue
-        const p = i * 4
-        if (flag === 1) {
-          rgba[p] = Math.round(rgba[p]! * 0.35 + paintRgb[0] * 0.65)
-          rgba[p + 1] = Math.round(rgba[p + 1]! * 0.35 + paintRgb[1] * 0.65)
-          rgba[p + 2] = Math.round(rgba[p + 2]! * 0.35 + paintRgb[2] * 0.65)
-        } else {
-          rgba[p] = Math.round(rgba[p]! * 0.35 + 239 * 0.65)
-          rgba[p + 1] = Math.round(rgba[p + 1]! * 0.35 + 68 * 0.65)
-          rgba[p + 2] = Math.round(rgba[p + 2]! * 0.35 + 68 * 0.65)
-        }
-      }
     }
 
     if (off && typeof ImageData !== 'undefined') {
@@ -337,8 +304,92 @@ export function MprViewport({
       const offCtx = off.getContext('2d')
       if (offCtx) {
         offCtx.putImageData(new ImageData(rgba, imgW, imgH), 0, 0)
-        ctx.imageSmoothingEnabled = true
-        ctx.drawImage(off, drawRect.drawX, drawRect.drawY, drawRect.drawW, drawRect.drawH)
+      }
+    }
+    baseFrameReadyRef.current = true
+    setBaseFrameTick(t => t + 1)
+  }, [
+    contourOnly,
+    desc,
+    globalMaskOpacity,
+    grid,
+    plane,
+    reviewDiff,
+    segmentationRef,
+    segments,
+    sliceIndex,
+    snapshot.hydratedSlices,
+    snapshot.maskVersion,
+    store,
+    windowLevel,
+    windowWidth,
+  ])
+
+  // Layer 2: Composite cached base bitmap + live stroke preview + crosshair + rulers + comments onto display canvas
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1
+    const pixelW = Math.max(1, Math.round(size.width * dpr))
+    const pixelH = Math.max(1, Math.round(size.height * dpr))
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW
+      canvas.height = pixelH
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.fillStyle = 'rgb(8, 12, 20)'
+    ctx.fillRect(0, 0, size.width, size.height)
+
+    if (!grid || !desc || !drawRect || !baseFrameReadyRef.current) return
+
+    const off = offscreenRef.current
+    if (off && off.width > 0 && off.height > 0) {
+      ctx.imageSmoothingEnabled = true
+      ctx.drawImage(off, drawRect.drawX, drawRect.drawY, drawRect.drawW, drawRect.drawH)
+    }
+
+    // Draw live brush/eraser stroke preview onto dedicated lightweight overlay without touching base bitmap
+    const preview = previewMaskRef.current
+    const imgW = desc.width
+    const imgH = desc.height
+    const totalPixels = imgW * imgH
+    if (preview && preview.length === totalPixels && typeof document !== 'undefined' && typeof ImageData !== 'undefined') {
+      let prevOff = previewOffscreenRef.current
+      if (!prevOff) {
+        prevOff = document.createElement('canvas')
+        previewOffscreenRef.current = prevOff
+      }
+      if (prevOff.width !== imgW || prevOff.height !== imgH) {
+        prevOff.width = imgW
+        prevOff.height = imgH
+      }
+      const prevCtx = prevOff.getContext('2d')
+      if (prevCtx) {
+        const activeSeg = segments.find(s => s.id === activeSegmentId)
+        const paintRgb = activeSeg?.colorRgb ?? ([56, 189, 248] as const)
+        const overlayRgba = new Uint8ClampedArray(totalPixels * 4)
+        for (let i = 0; i < totalPixels; i += 1) {
+          const flag = preview[i]
+          if (flag === 0) continue
+          const p = i * 4
+          if (flag === 1) {
+            overlayRgba[p] = paintRgb[0]
+            overlayRgba[p + 1] = paintRgb[1]
+            overlayRgba[p + 2] = paintRgb[2]
+            overlayRgba[p + 3] = 166
+          } else {
+            overlayRgba[p] = 239
+            overlayRgba[p + 1] = 68
+            overlayRgba[p + 2] = 68
+            overlayRgba[p + 3] = 166
+          }
+        }
+        prevCtx.putImageData(new ImageData(overlayRgba, imgW, imgH), 0, 0)
+        ctx.imageSmoothingEnabled = false
+        ctx.drawImage(prevOff, drawRect.drawX, drawRect.drawY, drawRect.drawW, drawRect.drawH)
       }
     }
 
@@ -435,7 +486,7 @@ export function MprViewport({
     // Draw spatial comment pins near this slice (M6)
     for (const pin of commentPins) {
       const vox = worldLPSToVoxel(grid, pin.anchorLps)
-      const pinSlice = getSliceIndexForPlane(vox, plane)
+      const pinSlice = getSliceIndexForPlane(vox, plane, grid)
       if (Math.abs(pinSlice - sliceIndex) > 2) continue
       const [px, py] = mapImagePixelToLocalPoint(voxelToPlanePixel(grid, plane, vox), drawRect, desc)
       ctx.save()
@@ -477,12 +528,11 @@ export function MprViewport({
   }, [
     activeSegmentId,
     activeTool,
+    baseFrameTick,
     commentPins,
-    contourOnly,
     crosshairVoxel,
     desc,
     drawRect,
-    globalMaskOpacity,
     grid,
     measureAnchorLps,
     measureHoverLps,
@@ -490,17 +540,10 @@ export function MprViewport({
     plane,
     polygonDraft,
     previewTick,
-    reviewDiff,
-    segmentationRef,
     segments,
     size.height,
     size.width,
     sliceIndex,
-    snapshot.hydratedSlices,
-    snapshot.maskVersion,
-    store,
-    windowLevel,
-    windowWidth,
   ])
 
   const getLocalCoords = useCallback((event: React.PointerEvent<HTMLCanvasElement>): Vec2 => {
@@ -536,7 +579,7 @@ export function MprViewport({
     if (onSelectCommentPin && commentPins.length > 0 && activeTool === 'crosshair') {
       for (const pin of commentPins) {
         const vox = worldLPSToVoxel(grid, pin.anchorLps)
-        if (Math.abs(getSliceIndexForPlane(vox, plane) - sliceIndex) > 2) continue
+        if (Math.abs(getSliceIndexForPlane(vox, plane, grid) - sliceIndex) > 2) continue
         const [px, py] = mapImagePixelToLocalPoint(voxelToPlanePixel(grid, plane, vox), drawRect, desc)
         if (Math.hypot(lx - px, ly - py) <= 9) {
           onSelectCommentPin(pin.id)
@@ -750,11 +793,7 @@ export function MprViewport({
     }
     const delta = event.deltaY > 0 ? 1 : -1
     const nextSlice = Math.max(0, Math.min(desc.sliceCount - 1, sliceIndex + delta))
-    const nextVox: [number, number, number] = [crosshairVoxel[0], crosshairVoxel[1], crosshairVoxel[2]]
-    if (plane === 'axial') nextVox[2] = nextSlice
-    else if (plane === 'coronal') nextVox[1] = nextSlice
-    else nextVox[0] = nextSlice
-    onCrosshairChange(clampVoxel(grid, nextVox))
+    onCrosshairChange(withSliceIndexForPlane(grid, crosshairVoxel, plane, nextSlice))
   }, [crosshairVoxel, desc, grid, onCrosshairChange, plane, sliceIndex])
 
   const planeAccentClass = plane === 'axial'
@@ -794,6 +833,11 @@ export function MprViewport({
         {desc ? (
           <span className="tabular-nums text-white/80">
             {sliceIndex + 1} / {desc.sliceCount}
+          </span>
+        ) : null}
+        {desc?.isOblique ? (
+          <span className="rounded bg-warning/25 px-1 font-sans text-[9px] text-warning">
+            {zh ? '斜位' : 'Oblique'}
           </span>
         ) : null}
       </div>
