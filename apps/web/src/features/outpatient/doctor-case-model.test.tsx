@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { SessionContext } from '@clinmesh/contracts/his'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -120,5 +120,99 @@ describe('useDoctorCaseModel.refreshCaseById', () => {
 
     releaseSlowRefetch?.()
     await waitFor(() => expect(client.isFetching({ queryKey: diseasePackKeys.packs(scope, { caseId: 'case-1', kind: 'outpatient' }) })).toBe(0))
+  })
+
+  it('先等待病例详情刷新完成，再失效完诊预检，避免旧版本预检抢先于详情返回', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/catalogs/clinical') {
+        return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      }
+      if (url.pathname === '/api/his/v1/doctor/queue') {
+        return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      }
+      throw new Error(`Unexpected outpatient model request: ${url.pathname}`)
+    }))
+
+    const actorScope = [
+      session.actor.workspaceId,
+      session.actor.epoch,
+      session.actor.actorId,
+      session.actor.practitionerRoleId,
+    ] as const
+    const events: string[] = []
+    let detailFetchCount = 0
+    let completionFetchCount = 0
+    let notifyDetailRefetchStarted!: () => void
+    let releaseDetailRefetch!: () => void
+    const detailRefetchStarted = new Promise<void>(resolve => { notifyDetailRefetchStarted = resolve })
+    const detailRefetchGate = new Promise<void>(resolve => { releaseDetailRefetch = resolve })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+
+    const { result } = renderHook(() => {
+      const model = useDoctorCaseModel({
+        correctionNavigation: undefined,
+        locale: 'zh-CN',
+        navigation: null,
+        onCorrectionNavigationHandled: vi.fn(),
+        onQueueViewChange: vi.fn(),
+        onSelectedCaseIdChange: vi.fn(),
+        queueView: 'active',
+        selectedCaseId: undefined,
+        session,
+      })
+      const detailProbe = useQuery({
+        queryKey: ['doctor-case', ...actorScope, 'case-1', undefined],
+        queryFn: async () => {
+          detailFetchCount += 1
+          if (detailFetchCount > 1) {
+            events.push('detail:start')
+            notifyDetailRefetchStarted()
+            await detailRefetchGate
+            events.push('detail:end')
+          }
+          return { version: detailFetchCount }
+        },
+      })
+      const completionProbe = useQuery({
+        queryKey: ['encounter-completion', ...actorScope, 'enc-1', '1'],
+        queryFn: async () => {
+          completionFetchCount += 1
+          if (completionFetchCount > 1) {
+            events.push('completion:start')
+          }
+          return { version: completionFetchCount }
+        },
+      })
+      return { model, detailProbe, completionProbe }
+    }, { wrapper })
+
+    await waitFor(() => {
+      expect(result.current.detailProbe.data?.version).toBe(1)
+      expect(result.current.completionProbe.data?.version).toBe(1)
+    })
+
+    let refreshPromise!: Promise<void>
+    act(() => {
+      refreshPromise = result.current.model.refreshCaseById('case-1')
+    })
+
+    await detailRefetchStarted
+    // 详情尚在途时，完诊预检不应提前被失效重取
+    expect(completionFetchCount).toBe(1)
+    expect(events).toEqual(['detail:start'])
+
+    releaseDetailRefetch()
+    await act(async () => {
+      await refreshPromise
+    })
+
+    expect(completionFetchCount).toBe(2)
+    expect(events).toEqual(['detail:start', 'detail:end', 'completion:start'])
   })
 })

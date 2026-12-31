@@ -809,3 +809,93 @@ test('allows one-click confirm-no-medication inside completion modal when record
   await expect(page.getByText('完诊列表可查')).toBeVisible()
   expect(errors).toEqual([])
 })
+
+test('waits for post-sign case detail and completion version alignment before enabling completion modal', async ({ browserApp, consultationCase, page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  await closeQueue(page)
+
+  await signInitialOutpatientRecordAndRefresh(page, browserApp.origin, consultationCase.outpatientCaseId, {
+    assessment: '健康咨询，查体未见明显异常。',
+    chiefComplaint: '担心近期劳累影响健康前来咨询。',
+    disposition: '暂无需药物治疗，建议规律作息与居家观察。',
+    followUp: '如出现持续高热、胸闷胸痛或呼吸困难立即返院。',
+    historyOfPresentIllness: '无明确发热、胸痛、咳嗽等不适。',
+    menstrualHistory: '患者自述已绝经。',
+    obstetricHistory: '患者自述孕2产2。',
+    physicalExamination: '神志清楚，心肺腹查体未见异常。',
+  })
+
+  const catalog = clinicalCatalogSchema.parse(
+    await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/clinical`)).json(),
+  )
+  const observation = catalog.diagnoses.find(item => item.code === 'Z71.1')!
+  await openWorkspaceTab(page, '诊断')
+  await addInlineDiagnosis(page, {
+    query: 'Z71.1',
+    name: observation.nameZh,
+    code: observation.code,
+    status: '初步诊断',
+  })
+
+  // 挂起签批后的病例详情刷新，模拟网络中 GET /doctor/cases/:id 滞后于签批与完诊预检的场景
+  let holdPostSignCaseDetail = false
+  let notifyCaseDetailHeld!: () => void
+  let releaseCaseDetail!: () => void
+  const caseDetailHeld = new Promise<void>(resolve => { notifyCaseDetailHeld = resolve })
+  const caseDetailGate = new Promise<void>(resolve => { releaseCaseDetail = resolve })
+
+  await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => {
+    holdPostSignCaseDetail = true
+    await route.continue()
+  })
+  await page.route(`**/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}`, async route => {
+    if (route.request().method() === 'GET' && holdPostSignCaseDetail) {
+      notifyCaseDetailHeld()
+      await caseDetailGate
+    }
+    await route.continue()
+  })
+
+  try {
+    await signChangesetInWorkspace(page, { expectedGroups: 1 })
+    await caseDetailHeld
+
+    // 签批后的病例详情仍在途时，「完诊核对」按钮必须保持禁用，避免拍下旧快照并在随后误锁弹窗
+    const completionTrigger = page.getByRole('button', { name: /^完诊核对/ })
+    await expect(completionTrigger).toBeVisible()
+    await expect(completionTrigger).toBeDisabled()
+
+    // 放行详情刷新后，版本与签名对齐，弹窗正常展示「确认无需用药」且不出现误锁提示
+    holdPostSignCaseDetail = false
+    releaseCaseDetail()
+    await expect(completionTrigger).toBeEnabled()
+    await completionTrigger.click()
+
+    const reviewDialog = page.getByRole('dialog', { name: '完诊核对', exact: true })
+    await expect(reviewDialog).toBeVisible()
+    await expect(reviewDialog.getByText('完诊条件已变化，请重新核对。')).toHaveCount(0)
+    const confirmNoMedBtn = reviewDialog.getByRole('button', { name: '确认无需用药', exact: true })
+    await expect(confirmNoMedBtn).toBeVisible()
+    await confirmNoMedBtn.click()
+    await expect(reviewDialog).toContainText('初步/观察（无用药路径可完诊）')
+    const completeBtn = reviewDialog.getByRole('button', { name: '签署并完诊', exact: true })
+    await expect(completeBtn).toBeEnabled()
+    await completeBtn.click()
+    await expect(page.getByText('完诊列表可查')).toBeVisible()
+    expect(errors).toEqual([])
+  } finally {
+    holdPostSignCaseDetail = false
+    releaseCaseDetail()
+  }
+})
