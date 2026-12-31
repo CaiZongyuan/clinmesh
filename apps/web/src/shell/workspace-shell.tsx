@@ -900,7 +900,7 @@ function CompactSpaceSheet({
       ? [{ id: 'research' as const, label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon }]
       : []),
     ...(medicalSpatialEnabled
-      ? [{ id: 'imaging' as const, label: zh ? '三维影像工作台' : '3D Imaging Workbench', icon: BoxIcon }]
+      ? [{ id: 'imaging' as const, label: zh ? '医疗三维影像工作台' : '3D Imaging Workbench', icon: BoxIcon }]
       : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]

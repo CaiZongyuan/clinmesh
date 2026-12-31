@@ -327,8 +327,9 @@ test('Medical Spatial plugin exposes module toggle in settings and degrades clea
     // Left rail exposes dedicated 3D imaging space without leaking Clinical Research when lakehouse is off
     const rail = page.locator('[data-cm="app-rail"]')
     await expect(rail.locator('[data-space="imaging"]')).toBeVisible()
+    await expect(rail.locator('[data-space="imaging"]')).toContainText('医疗影像')
     await expect(rail.locator('[data-space="research"]')).toHaveCount(0)
-    await expect(page.locator('[data-cm="header"]').getByRole('heading', { level: 1, name: '三维影像工作台' })).toBeVisible()
+    await expect(page.locator('[data-cm="header"]').getByRole('heading', { level: 1, name: '医疗三维影像工作台' })).toBeVisible()
 
     await expect(page.getByTestId('medical-spatial-workbench')).toBeVisible()
     await expect(page.getByTestId('medical-spatial-workbench-degraded-alert')).toBeVisible()
@@ -495,7 +496,7 @@ test('Medical Spatial real sidecar E2E: /imaging standalone 3D workbench & singl
     await expect(page.getByTestId('medical-spatial-native-workbench')).toBeVisible()
     await expect(page.getByTestId('medical-spatial-inline-header')).toHaveCount(0)
     const shellHeader = page.locator('[data-cm="header"]')
-    await expect(shellHeader.getByRole('heading', { level: 1, name: '三维影像工作台' })).toBeVisible()
+    await expect(shellHeader.getByRole('heading', { level: 1, name: '医疗三维影像工作台' })).toBeVisible()
     await expect(shellHeader.getByTestId('medical-spatial-status-ready')).toBeVisible({ timeout: 60_000 })
     await expect(shellHeader.getByTestId('medical-spatial-header-meta')).toContainText('科研模式')
     await expect(shellHeader.getByTestId('medical-spatial-stop-btn')).toBeVisible()

@@ -237,13 +237,13 @@ export default function CommandPaletteContent({
               ) : null}
               {imagingEnabled ? (
                 <CommandItem
-                  keywords={['imaging', '3d', 'spatial', 'mpr', 'dicom', 'nifti', '三维', '影像', '分割']}
-                  label={zh ? '前往三维影像工作台' : 'Go to 3D Imaging Workbench'}
+                  keywords={['imaging', '3d', 'spatial', 'mpr', 'dicom', 'nifti', '医疗', '三维', '影像', '分割']}
+                  label={zh ? '前往医疗三维影像工作台' : 'Go to 3D Imaging Workbench'}
                   onSelect={() => { onNavigate('/imaging'); closePalette() }}
                   value="space:imaging"
                 >
                   <BoxIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <CommandItemText>{zh ? '前往三维影像工作台' : 'Go to 3D Imaging Workbench'}</CommandItemText>
+                  <CommandItemText>{zh ? '前往医疗三维影像工作台' : 'Go to 3D Imaging Workbench'}</CommandItemText>
                   <CommandShortcut shortcut="alt+5" />
                 </CommandItem>
               ) : null}

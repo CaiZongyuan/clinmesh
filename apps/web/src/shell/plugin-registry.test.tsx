@@ -182,7 +182,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       </PluginRegistryProvider>,
     )
     expect(screen.queryByRole('button', { name: '临床科研' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '三维影像工作台' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '医疗三维影像工作台' })).toBeNull()
 
     cleanup()
 
@@ -197,7 +197,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       </PluginRegistryProvider>,
     )
     expect(screen.getByRole('button', { name: '临床科研' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '三维影像工作台' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '医疗三维影像工作台' })).toBeNull()
 
     cleanup()
 
@@ -212,7 +212,9 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       </PluginRegistryProvider>,
     )
     expect(screen.queryByRole('button', { name: '临床科研' })).toBeNull()
-    expect(screen.getByRole('button', { name: '三维影像工作台' })).toBeTruthy()
+    const imagingRailButton = screen.getByRole('button', { name: '医疗三维影像工作台' })
+    expect(imagingRailButton).toBeTruthy()
+    expect(imagingRailButton.textContent).toContain('医疗影像')
   })
 
   it('hides personal agent canvas tab when collaboration-canvas is disabled and renders disabled notices for disabled plugin pages', () => {
