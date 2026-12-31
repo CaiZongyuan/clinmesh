@@ -11,6 +11,7 @@ import {
   LoaderCircleIcon,
   MapPinIcon,
   MessageSquareIcon,
+  ReplyIcon,
   SendIcon,
   XCircleIcon,
 } from 'lucide-react'
@@ -26,15 +27,20 @@ export interface CommentsReviewPanelProps {
   readonly activeDraft: CoreDraftSummary | null
   readonly reviews: readonly CoreReviewRequestItem[]
   readonly activeDiffReviewId: string | null
+  readonly soloPolicyConfirmReviewId?: string | null | undefined
   readonly busyAction: string | null
   readonly errorMessage: string | null
   readonly onCreateComment: (message: string) => void
   readonly onClearPendingAnchor: () => void
   readonly onJumpToComment: (comment: CoreSpatialCommentItem) => void
   readonly onResolveComment: (commentId: string, nextStatus: 'resolved' | 'open') => void
+  readonly onReplyComment?: ((commentId: string, message: string) => void) | undefined
+  readonly onLoadCommentReplies?: ((commentId: string) => void) | undefined
   readonly onSubmitReview: (note: string) => void
   readonly onToggleReviewDiff: (review: CoreReviewRequestItem) => void
   readonly onApproveReview: (review: CoreReviewRequestItem) => void
+  readonly onConfirmSoloPolicyAndApprove?: ((review: CoreReviewRequestItem) => void) | undefined
+  readonly onCancelSoloPolicyConfirm?: (() => void) | undefined
   readonly onRejectReview: (review: CoreReviewRequestItem, reason: string) => void
 }
 
@@ -46,19 +52,26 @@ export function CommentsReviewPanel({
   activeDraft,
   reviews,
   activeDiffReviewId,
+  soloPolicyConfirmReviewId = null,
   busyAction,
   errorMessage,
   onCreateComment,
   onClearPendingAnchor,
   onJumpToComment,
   onResolveComment,
+  onReplyComment,
+  onLoadCommentReplies,
   onSubmitReview,
   onToggleReviewDiff,
   onApproveReview,
+  onConfirmSoloPolicyAndApprove,
+  onCancelSoloPolicyConfirm,
   onRejectReview,
 }: CommentsReviewPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [commentText, setCommentText] = useState('')
+  const [replyingCommentId, setReplyingCommentId] = useState<string | null>(null)
+  const [replyDraft, setReplyDraft] = useState('')
   const [submitNote, setSubmitNote] = useState('')
   const [rejectingId, setRejectingId] = useState<string | null>(null)
   const [rejectReason, setRejectReason] = useState('')
@@ -158,6 +171,23 @@ export function CommentsReviewPanel({
                       <CrosshairIcon aria-hidden="true" className="size-3" />
                       <span>{zh ? '定位' : 'Locate'}</span>
                     </Button>
+                    {!readOnly && onReplyComment ? (
+                      <Button
+                        data-testid={`ms-comment-reply-btn-${item.commentId}`}
+                        onClick={() => {
+                          const opening = replyingCommentId !== item.commentId
+                          setReplyingCommentId(opening ? item.commentId : null)
+                          setReplyDraft('')
+                          if (opening) onLoadCommentReplies?.(item.commentId)
+                        }}
+                        size="xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <ReplyIcon aria-hidden="true" className="size-3" />
+                        <span>{zh ? '回复' : 'Reply'}</span>
+                      </Button>
+                    ) : null}
                     {!readOnly ? (
                       <Button
                         agentResponsibility
@@ -171,6 +201,49 @@ export function CommentsReviewPanel({
                     ) : null}
                   </div>
                 </div>
+                {item.replies && item.replies.length > 0 ? (
+                  <div className="space-y-1 border-t pt-1.5 pl-2" data-testid={`ms-comment-replies-${item.commentId}`}>
+                    {item.replies.map(reply => (
+                      <div className="rounded bg-muted/35 px-2 py-1 text-[11px]" key={reply.replyId}>
+                        <span className="font-medium text-foreground">{reply.authorId}: </span>
+                        <span className="text-muted-foreground">{reply.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {!readOnly && replyingCommentId === item.commentId && onReplyComment ? (
+                  <div className="space-y-1.5 border-t pt-1.5">
+                    <Input
+                      aria-label={zh ? '回复批注' : 'Reply to comment'}
+                      className="h-7 text-xs"
+                      data-testid={`ms-comment-reply-input-${item.commentId}`}
+                      onChange={e => setReplyDraft(e.target.value)}
+                      placeholder={zh ? '输入回复内容…' : 'Write a reply…'}
+                      value={replyDraft}
+                    />
+                    <div className="flex justify-end gap-1">
+                      <Button onClick={() => setReplyingCommentId(null)} size="xs" type="button" variant="ghost">
+                        {zh ? '取消' : 'Cancel'}
+                      </Button>
+                      <Button
+                        agentResponsibility
+                        data-testid={`ms-comment-reply-submit-${item.commentId}`}
+                        disabled={busyAction !== null || replyDraft.trim().length === 0}
+                        onClick={() => {
+                          const text = replyDraft.trim()
+                          if (!text) return
+                          onReplyComment(item.commentId, text)
+                          setReplyDraft('')
+                          setReplyingCommentId(null)
+                        }}
+                        size="xs"
+                        type="button"
+                      >
+                        <span>{zh ? '发送回复' : 'Send'}</span>
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>
@@ -305,6 +378,37 @@ export function CommentsReviewPanel({
                       </>
                     ) : null}
                   </div>
+
+                  {!readOnly && soloPolicyConfirmReviewId === review.reviewId && onConfirmSoloPolicyAndApprove ? (
+                    <div
+                      className="space-y-1.5 rounded border border-warning/60 bg-warning/10 p-2 text-[11px]"
+                      data-testid={`ms-review-solo-confirm-${review.reviewId}`}
+                    >
+                      <p className="text-foreground">
+                        {zh
+                          ? '当前项目启用了多人复核策略，禁止提交人直接自审。如确属单人科研场景，请显式确认切换为单人自审策略后再批准。'
+                          : 'Multi-reviewer policy prevents self-approval. Confirm explicitly before switching this project to solo-research mode.'}
+                      </p>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {onCancelSoloPolicyConfirm ? (
+                          <Button onClick={onCancelSoloPolicyConfirm} size="xs" type="button" variant="ghost">
+                            {zh ? '保持多人复核' : 'Cancel'}
+                          </Button>
+                        ) : null}
+                        <Button
+                          agentResponsibility
+                          data-testid={`ms-review-solo-confirm-btn-${review.reviewId}`}
+                          disabled={busyAction !== null}
+                          onClick={() => onConfirmSoloPolicyAndApprove(review)}
+                          size="xs"
+                          type="button"
+                          variant="secondary"
+                        >
+                          <span>{zh ? '确认切换为单人自审并批准' : 'Switch to solo & approve'}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
 
                   {isRejecting ? (
                     <div className="space-y-1.5 border-t pt-2">

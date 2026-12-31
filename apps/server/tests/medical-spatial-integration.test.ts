@@ -36,6 +36,7 @@ import {
   buildMedicalSpatialWorkerEnv,
   importCtDicomFilesToCore,
   MEDICAL_SPATIAL_PORT,
+  SanitizedDiagnosticRingBuffer,
   type MedicalSpatialClinicalAiAdvisoryRunInput,
   type MedicalSpatialClinicalAiAdvisoryRunResult,
   type MedicalSpatialRuntimeFactory,
@@ -1580,6 +1581,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
         res.statusCode = range ? 206 : 200
         res.setHeader('Content-Type', 'application/octet-stream')
         res.setHeader('Accept-Ranges', 'bytes')
+        res.setHeader('Content-Length', '4')
         if (range) res.setHeader('Content-Range', 'bytes 0-3/8')
         res.end(Buffer.from([1, 2, 3, 4]))
         return
@@ -1630,6 +1632,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     )
     expect(rangeRes.status).toBe(206)
     expect(rangeRes.headers.get('content-range')).toBe('bytes 0-3/8')
+    expect(rangeRes.headers.get('content-length')).toBe('4')
     expect(new Uint8Array(await rangeRes.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
 
     // 2. Core HTTP 403 passes straight through to the caller
@@ -1680,5 +1683,236 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     )
     expect(blockedExport.status).toBe(403)
     expect(apiErrorSchema.parse(await blockedExport.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+  })
+
+  it('streams binary uploads with 413 guard, narrows Core operations, enforces SSE headers & dynamic write policy, supports forceReconnect, and sanitizes stderr ring buffer (#1166)', async () => {
+    let seenImportHeaders: Record<string, string | string[] | undefined> = {}
+    let seenImportBytes: Buffer = Buffer.alloc(0)
+    const coreServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const url = req.url ?? '/'
+      const token = req.headers['x-ms-session']
+      if (typeof token !== 'string' || !token.startsWith('ms_tok_')) {
+        res.statusCode = 401
+        res.end(JSON.stringify({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Missing Core token' } }))
+        return
+      }
+      if (url.startsWith('/v1/projects/import')) {
+        seenImportHeaders = { ...req.headers }
+        const chunks: Buffer[] = []
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        }
+        seenImportBytes = Buffer.concat(chunks)
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ok: true, data: { projectId: 'imported-proj', bytes: seenImportBytes.length } }))
+        return
+      }
+      if (url.startsWith('/v1/events')) {
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'text/event-stream')
+        res.end(`id: evt-1\nevent: job.updated\ndata: {"lastEventId":${JSON.stringify(req.headers['last-event-id'] ?? null)}}\n\n`)
+        return
+      }
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ ok: true, data: { path: url } }))
+    })
+    httpServers.push(coreServer)
+    await new Promise<void>(resolve => coreServer.listen(0, '127.0.0.1', () => resolve()))
+    const addr = coreServer.address()
+    if (addr === null || typeof addr === 'string') throw new Error('Expected TCP port')
+    const coreOrigin = `http://127.0.0.1:${addr.port}`
+
+    const recorder = createFakeStudioRuntimeRecorder({ forceBadOrigin: coreOrigin })
+    const { runtime } = await bootRuntime({
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+      medicalSpatial: {
+        config: { maxProxyBodyBytes: 1_024 },
+        runtimeFactory: recorder.factory,
+      },
+    })
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+
+    const created = medicalSpatialSessionResponseSchema.parse(await (await runtime.app.request(
+      '/api/medical-spatial/v1/sessions',
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: '{}',
+      },
+    )).json())
+
+    // 1. Streaming binary .msproj.tar import preserves Idempotency-Key & archive headers
+    const tarBytes = new Uint8Array([0x75, 0x73, 0x74, 0x61, 0x72, 0x00, 0x30, 0x30])
+    const importRes = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/projects/import?workspaceId=${created.workspaceId}`,
+      {
+        method: 'POST',
+        headers: {
+          ...headersWithRole(doctorCookie),
+          'content-type': 'application/x-tar',
+          'idempotency-key': 'idem-tar-upload-01',
+          'x-ms-duplicate-strategy': 'rename',
+          'x-ms-project-name': 'ImportedResearch',
+        },
+        body: tarBytes,
+      },
+    )
+    expect(importRes.status).toBe(200)
+    expect(seenImportHeaders['idempotency-key']).toBe('idem-tar-upload-01')
+    expect(seenImportHeaders['x-ms-duplicate-strategy']).toBe('rename')
+    expect(seenImportHeaders['x-ms-project-name']).toBe('ImportedResearch')
+    expect(new Uint8Array(seenImportBytes)).toEqual(tarBytes)
+
+    // 2. Oversized payload hits 413 PAYLOAD_TOO_LARGE before forwarding to Core
+    const oversized = new Uint8Array(2_048).fill(7)
+    const tooLargeRes = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/projects/import?workspaceId=${created.workspaceId}`,
+      {
+        method: 'POST',
+        headers: {
+          ...headersWithRole(doctorCookie),
+          'content-type': 'application/x-tar',
+          'content-length': String(oversized.byteLength),
+        },
+        body: oversized,
+      },
+    )
+    expect(tooLargeRes.status).toBe(413)
+    expect(apiErrorSchema.parse(await tooLargeRes.json()).error.code).toBe('PAYLOAD_TOO_LARGE')
+
+    // 3. SSE stream forwards Last-Event-ID and forces X-Accel-Buffering: no
+    const sseRes = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/events?workspaceId=${created.workspaceId}`,
+      {
+        method: 'GET',
+        headers: {
+          ...headersWithRole(doctorCookie, false),
+          accept: 'text/event-stream',
+          'last-event-id': 'evt-0',
+        },
+      },
+    )
+    expect(sseRes.status).toBe(200)
+    expect(sseRes.headers.get('x-accel-buffering')).toBe('no')
+    expect(await sseRes.text()).toContain('"lastEventId":"evt-0"')
+
+    // 4. Narrowed Core operation allowlist blocks dangerous operations with 403
+    for (const blockedOp of [
+      'workspace.restore',
+      'workspace.inspectBackup',
+      'exec.run',
+      'probe.read',
+      'comment.send',
+    ]) {
+      const blockedRes = await runtime.app.request(
+        `${created.coreProxyBasePath}/v1/operations/${blockedOp}`,
+        {
+          method: 'POST',
+          headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+          body: JSON.stringify({ workspaceId: created.workspaceId, input: {} }),
+        },
+      )
+      expect(blockedRes.status, `Operation ${blockedOp} must be blocked`).toBe(403)
+    }
+
+    // 5. Dynamic pluginWriteBusinessDb=false immediately blocks writes on an existing writable lease while keeping reads working
+    expect((await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': `ms-write-policy-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(adminCookie),
+      },
+      body: JSON.stringify({ pluginWriteBusinessDb: false }),
+    })).status).toBe(200)
+
+    const blockedWrite = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/operations/project.create`,
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId: created.workspaceId, input: { projectId: 'p2', name: 'P2' } }),
+      },
+    )
+    expect(blockedWrite.status).toBe(403)
+    expect(apiErrorSchema.parse(await blockedWrite.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+
+    const allowedRead = await runtime.app.request(
+      `${created.coreProxyBasePath}/v1/operations/project.list`,
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId: created.workspaceId, input: {} }),
+      },
+    )
+    expect(allowedRead.status).toBe(200)
+
+    // Restore pluginWriteBusinessDb=true and verify forceReconnect closes and re-acquires the workspace
+    expect((await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': `ms-write-policy-restore-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(adminCookie),
+      },
+      body: JSON.stringify({ pluginWriteBusinessDb: true }),
+    })).status).toBe(200)
+
+    const closeBefore = recorder.closeCalls.length
+    const reconnectRes = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+      body: JSON.stringify({ forceReconnect: true }),
+    })
+    expect(reconnectRes.status).toBe(201)
+    expect(recorder.closeCalls.length).toBeGreaterThan(closeBefore)
+
+    // 6. Read-only research lease blocks exports & P1 write operators at proxy boundary (403)
+    const roSession = medicalSpatialSessionResponseSchema.parse(await (await runtime.app.request(
+      '/api/medical-spatial/v1/sessions',
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+        body: JSON.stringify({ readOnly: true }),
+      },
+    )).json())
+    for (const roBlockedOp of [
+      'export.volumeNifti',
+      'export.nifti',
+      'segmentation.morphology',
+      'spatial.register',
+      'spatial.distance',
+    ]) {
+      const roRes = await runtime.app.request(
+        `${roSession.coreProxyBasePath}/v1/operations/${roBlockedOp}`,
+        {
+          method: 'POST',
+          headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+          body: JSON.stringify({ workspaceId: roSession.workspaceId, input: {} }),
+        },
+      )
+      expect(roRes.status, `Read-only lease must reject ${roBlockedOp}`).toBe(403)
+    }
+
+    // 7. SanitizedDiagnosticRingBuffer bounds line count and redacts local paths & tokens (incl. ms_tok_*)
+    const ring = new SanitizedDiagnosticRingBuffer(3)
+    ring.pushChunk('line-1 ok\n')
+    ring.pushChunk('Error reading C:\\Users\\secret\\patient.dcm with ms_tok_abc123\n')
+    ring.pushChunk('Auth token ms_tok_secret987654 rejected\n')
+    ring.pushChunk('line-4 ok\n')
+    ring.flush()
+    const snapshot = ring.snapshot()
+    expect(snapshot).toHaveLength(3)
+    expect(snapshot.join('\n')).not.toContain('C:\\Users\\secret')
+    expect(snapshot.join('\n')).not.toContain('ms_tok_')
+    expect(containsLocalFilesystemPath(snapshot.join('\n'))).toBe(false)
+    expect(snapshot[2]).toBe('line-4 ok')
   })
 })

@@ -128,6 +128,85 @@ export function parseMsbgBinarySurface(input: ArrayBuffer | Uint8Array): ParsedM
   }
 }
 
+/**
+ * Serializes a parsed MSBG v1 surface mesh (LPS mm coordinates) into standard
+ * little-endian binary STL without external 3D library dependencies.
+ */
+export function serializeMsbgToBinaryStl(surface: ParsedMsbgSurface, headerLabel = 'ClinMesh Medical Spatial LPS mm'): Uint8Array {
+  const triCount = surface.triangleCount
+  const buf = new ArrayBuffer(84 + triCount * 50)
+  const out = new Uint8Array(buf)
+  const view = new DataView(buf)
+  const headerBytes = new TextEncoder().encode(headerLabel.slice(0, 80))
+  out.set(headerBytes, 0)
+  view.setUint32(80, triCount, true)
+
+  const verts = surface.vertices
+  const idx = surface.indices
+  let offset = 84
+  for (let t = 0; t < triCount; t += 1) {
+    const i0 = idx[t * 3]! * 3
+    const i1 = idx[t * 3 + 1]! * 3
+    const i2 = idx[t * 3 + 2]! * 3
+    const x0 = verts[i0]!; const y0 = verts[i0 + 1]!; const z0 = verts[i0 + 2]!
+    const x1 = verts[i1]!; const y1 = verts[i1 + 1]!; const z1 = verts[i1 + 2]!
+    const x2 = verts[i2]!; const y2 = verts[i2 + 1]!; const z2 = verts[i2 + 2]!
+    const ax = x1 - x0; const ay = y1 - y0; const az = z1 - z0
+    const bx = x2 - x0; const by = y2 - y0; const bz = z2 - z0
+    let nx = ay * bz - az * by
+    let ny = az * bx - ax * bz
+    let nz = ax * by - ay * bx
+    const len = Math.hypot(nx, ny, nz)
+    if (len > 1e-12) {
+      nx /= len; ny /= len; nz /= len
+    }
+    view.setFloat32(offset, nx, true); offset += 4
+    view.setFloat32(offset, ny, true); offset += 4
+    view.setFloat32(offset, nz, true); offset += 4
+    view.setFloat32(offset, x0, true); offset += 4
+    view.setFloat32(offset, y0, true); offset += 4
+    view.setFloat32(offset, z0, true); offset += 4
+    view.setFloat32(offset, x1, true); offset += 4
+    view.setFloat32(offset, y1, true); offset += 4
+    view.setFloat32(offset, z1, true); offset += 4
+    view.setFloat32(offset, x2, true); offset += 4
+    view.setFloat32(offset, y2, true); offset += 4
+    view.setFloat32(offset, z2, true); offset += 4
+    view.setUint16(offset, 0, true); offset += 2
+  }
+  return out
+}
+
+/**
+ * Serializes a parsed MSBG v1 surface mesh (LPS mm coordinates) into standard
+ * Wavefront ASCII OBJ with vertex positions and normals.
+ */
+export function serializeMsbgToObj(surface: ParsedMsbgSurface, objectName = 'surface'): string {
+  const safeName = objectName.replace(/[^\w.-]+/g, '_') || 'surface'
+  const lines: string[] = [
+    '# ClinMesh Medical Spatial surface mesh (patient LPS mm)',
+    `o ${safeName}`,
+  ]
+  const verts = surface.vertices
+  const norms = surface.normals
+  for (let i = 0; i < surface.vertexCount; i += 1) {
+    const b = i * 3
+    lines.push(`v ${verts[b]!.toFixed(5)} ${verts[b + 1]!.toFixed(5)} ${verts[b + 2]!.toFixed(5)}`)
+  }
+  for (let i = 0; i < surface.vertexCount; i += 1) {
+    const b = i * 3
+    lines.push(`vn ${norms[b]!.toFixed(5)} ${norms[b + 1]!.toFixed(5)} ${norms[b + 2]!.toFixed(5)}`)
+  }
+  const idx = surface.indices
+  for (let t = 0; t < surface.triangleCount; t += 1) {
+    const a = idx[t * 3]! + 1
+    const b = idx[t * 3 + 1]! + 1
+    const c = idx[t * 3 + 2]! + 1
+    lines.push(`f ${a}//${a} ${b}//${b} ${c}//${c}`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
 function computeVertexNormals(vertices: Float32Array, indices: Uint32Array, normals: Float32Array): void {
   normals.fill(0)
   for (let i = 0; i < indices.length; i += 3) {
@@ -214,27 +293,33 @@ layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 uniform mat4 uMvp;
 out vec3 vNormal;
+out vec3 vWorldPos;
 void main() {
   vNormal = normalize(aNormal);
+  vWorldPos = aPosition;
   gl_Position = uMvp * vec4(aPosition, 1.0);
 }`
 
 const FRAGMENT_SHADER_SRC = `#version 300 es
 precision highp float;
 in vec3 vNormal;
+in vec3 vWorldPos;
 uniform vec3 uColor;
+uniform vec3 uCameraPos;
 uniform float uAlpha;
 uniform int uStyle;
 out vec4 fragColor;
 void main() {
   vec3 n = normalize(vNormal);
   if (!gl_FrontFacing) n = -n;
-  vec3 light1 = normalize(vec3(0.45, -0.65, 0.72));
+  vec3 viewDir = normalize(uCameraPos - vWorldPos);
+  vec3 light1 = normalize(viewDir + vec3(0.35, -0.45, 0.55));
   vec3 light2 = normalize(vec3(-0.6, 0.4, -0.45));
   float diff1 = max(dot(n, light1), 0.0);
   float diff2 = max(dot(n, light2), 0.0) * 0.35;
   float ambient = uStyle == 1 ? 0.38 : uStyle == 2 ? 0.42 : 0.28;
-  float spec = pow(max(dot(reflect(-light1, n), vec3(0.0, 0.0, 1.0)), 0.0), 24.0) * 0.28;
+  vec3 halfVec = normalize(light1 + viewDir);
+  float spec = pow(max(dot(n, halfVec), 0.0), 32.0) * 0.3;
   vec3 base = uStyle == 1 ? mix(uColor, vec3(0.68, 0.88, 0.98), 0.45)
     : uStyle == 2 ? mix(uColor, vec3(0.95, 0.92, 0.84), 0.45)
     : uColor;
@@ -256,22 +341,57 @@ interface UploadedMeshBuffers {
  * Pure WebGL2 MSBG v1 3D Surface renderer with zero external 3D library dependencies.
  */
 export class NativeSurface3DRenderer {
+  readonly #canvas: HTMLCanvasElement
   readonly #gl: WebGL2RenderingContext | null
-  readonly #program: WebGLProgram | null
+  #program: WebGLProgram | null
   readonly #buffers = new Map<string, { readonly surface: ParsedMsbgSurface; readonly gpu: UploadedMeshBuffers }>()
   #crosshairVao: WebGLVertexArrayObject | null = null
   #crosshairVboPos: WebGLBuffer | null = null
   #crosshairVboNorm: WebGLBuffer | null = null
+  #contextLost = false
+  readonly #onContextLost: (event: Event) => void
+  readonly #onContextRestored: () => void
+  readonly #onExternalRestore?: (() => void) | undefined
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    options: { readonly onContextRestored?: (() => void) | undefined } = {},
+  ) {
+    this.#canvas = canvas
+    this.#onExternalRestore = options.onContextRestored
     const raw = canvas.getContext('webgl2', { antialias: true, alpha: true, preserveDrawingBuffer: false })
     const gl = raw && typeof raw.createShader === 'function' ? raw : null
     this.#gl = gl
     this.#program = gl ? this.#createProgram(gl) : null
+
+    this.#onContextLost = (event: Event) => {
+      event.preventDefault()
+      this.#contextLost = true
+      this.#buffers.clear()
+      this.#crosshairVao = null
+      this.#crosshairVboPos = null
+      this.#crosshairVboNorm = null
+      this.#program = null
+    }
+    this.#onContextRestored = () => {
+      this.#contextLost = false
+      if (this.#gl) {
+        this.#program = this.#createProgram(this.#gl)
+      }
+      this.#onExternalRestore?.()
+    }
+    if (typeof canvas.addEventListener === 'function') {
+      canvas.addEventListener('webglcontextlost', this.#onContextLost)
+      canvas.addEventListener('webglcontextrestored', this.#onContextRestored)
+    }
   }
 
   get supported(): boolean {
-    return this.#gl !== null && this.#program !== null
+    return this.#gl !== null && (this.#program !== null || this.#contextLost)
+  }
+
+  get uploadedLayerCount(): number {
+    return this.#buffers.size
   }
 
   #createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
@@ -359,6 +479,15 @@ export class NativeSurface3DRenderer {
     gl.deleteBuffer(gpu.lineEbo)
   }
 
+  #pruneRemovedBuffers(gl: WebGL2RenderingContext, activeIds: ReadonlySet<string>): void {
+    for (const [id, entry] of this.#buffers.entries()) {
+      if (!activeIds.has(id)) {
+        this.#deleteGpu(gl, entry.gpu)
+        this.#buffers.delete(id)
+      }
+    }
+  }
+
   render(options: {
     readonly width: number
     readonly height: number
@@ -369,7 +498,10 @@ export class NativeSurface3DRenderer {
   }): void {
     const gl = this.#gl
     const program = this.#program
-    if (!gl || !program) return
+    if (!gl || !program || this.#contextLost) return
+
+    const activeIds = new Set(options.layers.map(layer => layer.id))
+    this.#pruneRemovedBuffers(gl, activeIds)
 
     gl.viewport(0, 0, Math.max(1, options.width), Math.max(1, options.height))
     gl.clearColor(0.04, 0.06, 0.1, 1)
@@ -378,16 +510,19 @@ export class NativeSurface3DRenderer {
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
 
-    const visible = options.layers.filter(l => l.visible && l.surface.triangleCount > 0)
+    const nonEmptyLayers = options.layers.filter(l => l.surface.triangleCount > 0)
+    const visible = nonEmptyLayers.filter(l => l.visible)
     if (visible.length === 0) return
 
+    // Compute bounds across all non-empty loaded layers so toggling a single layer's
+    // visibility never causes the 3D camera center or zoom to jump unexpectedly.
     let minX = Number.POSITIVE_INFINITY
     let minY = Number.POSITIVE_INFINITY
     let minZ = Number.POSITIVE_INFINITY
     let maxX = Number.NEGATIVE_INFINITY
     let maxY = Number.NEGATIVE_INFINITY
     let maxZ = Number.NEGATIVE_INFINITY
-    for (const layer of visible) {
+    for (const layer of nonEmptyLayers) {
       const bMin = layer.surface.boundsMin
       const bMax = layer.surface.boundsMax
       if (bMin[0] < minX) minX = bMin[0]
@@ -416,9 +551,11 @@ export class NativeSurface3DRenderer {
     gl.useProgram(program)
     const uMvp = gl.getUniformLocation(program, 'uMvp')
     const uColor = gl.getUniformLocation(program, 'uColor')
+    const uCameraPos = gl.getUniformLocation(program, 'uCameraPos')
     const uAlpha = gl.getUniformLocation(program, 'uAlpha')
     const uStyle = gl.getUniformLocation(program, 'uStyle')
     gl.uniformMatrix4fv(uMvp, false, mvp)
+    gl.uniform3f(uCameraPos, eye[0], eye[1], eye[2])
     gl.uniform1i(uStyle, options.style === 'glacier' ? 1 : options.style === 'ivory' ? 2 : 0)
 
     const sorted = [...visible].sort((a, b) => b.opacity - a.opacity)
@@ -484,6 +621,10 @@ export class NativeSurface3DRenderer {
   }
 
   dispose(): void {
+    if (typeof this.#canvas.removeEventListener === 'function') {
+      this.#canvas.removeEventListener('webglcontextlost', this.#onContextLost)
+      this.#canvas.removeEventListener('webglcontextrestored', this.#onContextRestored)
+    }
     const gl = this.#gl
     if (!gl) return
     for (const entry of this.#buffers.values()) {
@@ -494,5 +635,6 @@ export class NativeSurface3DRenderer {
     if (this.#crosshairVboPos) gl.deleteBuffer(this.#crosshairVboPos)
     if (this.#crosshairVboNorm) gl.deleteBuffer(this.#crosshairVboNorm)
     if (this.#program) gl.deleteProgram(this.#program)
+    this.#program = null
   }
 }

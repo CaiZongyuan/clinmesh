@@ -1,14 +1,20 @@
 import type { RegularGrid } from './mpr-geometry.ts'
 
+export interface BlankNiftiMaskAsset {
+  readonly bytes: Uint8Array
+  readonly fileName: 'blank.nii.gz' | 'blank.nii'
+  readonly compressed: boolean
+}
+
 /**
- * Generates a valid zero-filled gzipped NIfTI-2 label map (`blank.nii.gz`) matching
- * the exact patient-LPS `RegularGrid` affine so users can create a brand-new editable
- * segmentation layer on any volume without external dependencies.
+ * Generates a valid zero-filled NIfTI-2 label map matching the exact patient-LPS
+ * `RegularGrid` affine. Uses gzip (`blank.nii.gz`) when `CompressionStream` is
+ * available, and cleanly falls back to uncompressed `blank.nii` otherwise.
  */
-export async function createBlankNiftiMaskBytes(
+export async function createBlankNiftiMaskAsset(
   grid: RegularGrid,
   signal?: AbortSignal,
-): Promise<Uint8Array> {
+): Promise<BlankNiftiMaskAsset> {
   const header = new Uint8Array(544)
   const fields = new DataView(header.buffer)
   fields.setInt32(0, 540, true)
@@ -41,7 +47,11 @@ export async function createBlankNiftiMaskBytes(
   if (typeof CompressionStream === 'undefined') {
     const raw = new Uint8Array(544 + remaining)
     raw.set(header, 0)
-    return raw
+    return {
+      bytes: raw,
+      fileName: 'blank.nii',
+      compressed: false,
+    }
   }
 
   const zeros = new Uint8Array(Math.min(remaining, 1024 * 1024))
@@ -64,5 +74,22 @@ export async function createBlankNiftiMaskBytes(
     ? stream.pipeThrough(new CompressionStream('gzip'), { signal })
     : stream.pipeThrough(new CompressionStream('gzip'))
   const buf = await new Response(gzip).arrayBuffer()
-  return new Uint8Array(buf)
+  return {
+    bytes: new Uint8Array(buf),
+    fileName: 'blank.nii.gz',
+    compressed: true,
+  }
+}
+
+/**
+ * Generates a valid zero-filled gzipped NIfTI-2 label map (`blank.nii.gz`) matching
+ * the exact patient-LPS `RegularGrid` affine so users can create a brand-new editable
+ * segmentation layer on any volume without external dependencies.
+ */
+export async function createBlankNiftiMaskBytes(
+  grid: RegularGrid,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const asset = await createBlankNiftiMaskAsset(grid, signal)
+  return asset.bytes
 }

@@ -548,6 +548,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
   const adviceCitations = useAdviceCitations(activeCaseId ?? '', pageScope, recommendationRevision, locale === 'zh-CN')
   const external = useExternalDocuments(activeCaseId ?? '', pageScope, false)
+  const completionAligned = detail.data !== undefined
+    && completion.data !== undefined
+    && completion.data.encounterId === detail.data.encounter.id
+    && completion.data.encounterVersion === detail.data.encounter.versionId
   const completionSignature = stableViewKey({
     preview: completion.data, diagnosis: detail.data?.diagnosis?.confirmation,
     signed: detail.data?.clinicalDocument?.signed, medication: detail.data?.medicationConclusion,
@@ -573,6 +577,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     if (
       detail.data?.medicationConclusion?.noMedication !== undefined
       && medicationConclusionComplete
+      && completionAligned
     ) {
       syncSignatureAfterModalNoMedRef.current = undefined
       setCompletionReview({ caseId: activeCaseId, signature: completionSignature })
@@ -581,6 +586,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     activeCaseId,
     completion.data?.items,
     completion.isFetching,
+    completionAligned,
     completionReview?.caseId,
     completionSignature,
     confirmCaseNoMedication.isError,
@@ -677,13 +683,26 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     pending: completeCaseEncounter.isPending && completeCaseEncounter.variables?.caseId === activeCaseId,
     success: completeCaseEncounter.isSuccess && completeCaseEncounter.variables?.caseId === activeCaseId,
   }
+  const completionBasisSyncing = changesetController.signMutation.isPending
+    || changesetController.recoverMutation.isPending
+    || changesetController.acknowledgeDirectiveMutation.isPending
+    || confirmCaseDiagnosis.isPending
+    || signStructuredDocument.isPending
+    || reviseClinicalDocument.isPending
+    || issueCasePrescription.isPending
+    || confirmCaseNoMedication.isPending
+    || withdrawCaseNoMedication.isPending
+    || withdrawCasePrescription.isPending
+    || completion.isPending
+    || completion.isFetching
+    || !completionAligned
   const completionBar = (
     <WorkspaceActionBar
       center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
       action={
         <Button data-completion-trigger="" type="button"
           ref={element => { if (element && restoreCompletionTrigger.current) { restoreCompletionTrigger.current = false; element.focus() } }}
-          disabled={completion.isPending || completion.isError || completion.data === undefined}
+          disabled={completionBasisSyncing || completion.isError}
           title={completion.isError ? messages.encounterCompletionUnavailable : undefined}
           onClick={() => { if (activeCaseId !== undefined) setCompletionReview({ caseId: activeCaseId, signature: completionSignature }) }}>
           <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
@@ -730,7 +749,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             reason={locale === 'zh-CN' ? '完诊列表可查' : 'Available in Completed visits'} />
         </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
           detail={detail.data} documents={external.data?.documents}
-          action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
+          action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionAligned && completionReview.signature === completionSignature}
           confirmNoMedicationAction={
             completion.data.canConfirmNoMedication === true
             && !hasOpenPrescriptionChangesetDraft(changesetController.changeset)

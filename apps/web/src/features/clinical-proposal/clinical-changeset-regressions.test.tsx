@@ -317,3 +317,75 @@ it('连续两次工作区刷新替换预演后的读取时，核对仍等待最�
     await Promise.all([refresh, latest, expect(pending).resolves.toMatchObject({ rev: 1, selectedGroupIds })])
   })
 })
+
+it('签批成功后 onSettled 并行触发 onClinicalDataCommitted，不被 changeset 重取串行阻塞', async () => {
+  const router = createMockChangesetRouter({
+    initialBySubject: {
+      'case-parallel-settle': [createMockChangesetGroup({ groupKind: 'clinical-note', payload: { presentIllness: '并行刷新验证' } })],
+    },
+  })
+  let holdChangesetAfterSign = false
+  let notifyChangesetHeld!: () => void
+  let releaseChangesetRefetch!: () => void
+  const changesetHeld = new Promise<void>(resolve => { notifyChangesetHeld = resolve })
+  const changesetGate = new Promise<void>(resolve => { releaseChangesetRefetch = resolve })
+
+  let notifyCommittedStarted!: () => void
+  let releaseCommitted!: () => void
+  const committedStarted = new Promise<void>(resolve => { notifyCommittedStarted = resolve })
+  const committedGate = new Promise<void>(resolve => { releaseCommitted = resolve })
+  const onClinicalDataCommitted = vi.fn(async () => {
+    notifyCommittedStarted()
+    await committedGate
+  })
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (init?.method === 'POST' && url.pathname.endsWith('/actions/sign')) {
+      holdChangesetAfterSign = true
+    }
+    if (holdChangesetAfterSign && (!init?.method || init.method === 'GET') && url.pathname.endsWith('/clinical-changesets')) {
+      notifyChangesetHeld()
+      await changesetGate
+    }
+    return await router.handle(url, init) ?? Response.json({ items: [], total: 0 })
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const hook = renderHook(
+    () => useClinicalChangeset({
+      subjectKind: 'outpatient',
+      subjectId: 'case-parallel-settle',
+      enabled: true,
+      pollIntervalMs: 60_000,
+      onClinicalDataCommitted,
+    }),
+    { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> },
+  )
+
+  await waitFor(() => expect(hook.result.current.changeset?.rev).toBe(1))
+  const selectedGroupIds = [hook.result.current.changeset!.groups[0]!.groupId]
+  const preview = await hook.result.current.previewSignMutation.mutateAsync({ selectedGroupIds })
+
+  let signPromise!: Promise<unknown>
+  act(() => {
+    signPromise = hook.result.current.signMutation.mutateAsync({
+      expectedRev: preview.rev,
+      selectedGroupIds,
+      previewDigest: preview.payloadDigest,
+    })
+  })
+
+  // 即使 changeset 重取被挂起，onClinicalDataCommitted 仍应立即并行启动，且 signMutation.isPending 保持为 true
+  await Promise.all([changesetHeld, committedStarted])
+  expect(onClinicalDataCommitted).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(hook.result.current.signMutation.isPending).toBe(true))
+
+  releaseChangesetRefetch()
+  releaseCommitted()
+  await act(async () => {
+    await expect(signPromise).resolves.toBeTruthy()
+  })
+  await waitFor(() => expect(hook.result.current.signMutation.isPending).toBe(false))
+})

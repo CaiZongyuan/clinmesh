@@ -466,9 +466,10 @@ export function useDoctorCaseModel({
           : ['doctor-case', ...scope, caseId],
         refetchType: caseId === undefined ? 'active' : 'all',
       }),
-      queryClient.invalidateQueries({ queryKey: encounterCompletionScopeKey }),
       ...(caseId === undefined ? [] : [queryClient.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })]),
     ])
+    // 病例详情落地后再失效完诊预检，避免旧 encounterVersion 键上的预检请求抢先于详情返回并造成版本错配。
+    await queryClient.invalidateQueries({ queryKey: encounterCompletionScopeKey })
     // 队列拥有分组；移出待诊时，详情的报告 key 可能已经变化。
     const queuedStatus = queryClient.getQueryData<typeof queue.data>(queueKey)?.items.find(item => item.caseId === caseId)?.status
     if (!startedStatus && queryClient.getQueryState(queueKey)?.status !== 'error') moveToActive(queuedStatus)

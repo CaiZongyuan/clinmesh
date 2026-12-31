@@ -10,6 +10,7 @@ import {
   MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS,
   MEDICAL_SPATIAL_DEFAULT_MAX_LIFETIME_MS,
   MEDICAL_SPATIAL_DEFAULT_MAX_SESSIONS,
+  MEDICAL_SPATIAL_DEFAULT_PROXY_MAX_BODY_BYTES,
   MEDICAL_SPATIAL_DEFAULT_RESEARCH_PROJECT_ID,
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
@@ -43,7 +44,57 @@ const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../../../../../..')
 const DEFAULT_WORKER_ARGS = ['-m', 'medical_spatial_engine.worker'] as const
 const STARTUP_TIMEOUT_MS = 60_000
 const MAX_LEASES_PER_WORKSPACE = 32
+const MAX_DIAGNOSTIC_LOG_LINES = 100
 const ALLOWED_WORKER_ENV_RE = /^(path|systemroot|comspec|pathext|userprofile|home|temp|tmp|localappdata|appdata|lang|ms_worker_command|totalseg_weights_path|totalseg_home_dir|cuda_visible_devices|torch_home|hf_home|hf_endpoint|huggingface_hub_cache|http_proxy|https_proxy|no_proxy)$/i
+
+/**
+ * Bounded ring buffer that stores sanitized sidecar stderr lines without leaking
+ * filesystem paths, bearer/session tokens, or imaging pixel content.
+ */
+export class SanitizedDiagnosticRingBuffer {
+  readonly #limit: number
+  readonly #lines: string[] = []
+  #pendingFragment = ''
+
+  constructor(limit = MAX_DIAGNOSTIC_LOG_LINES) {
+    this.#limit = Math.max(1, limit)
+  }
+
+  pushChunk(chunk: string | Buffer): void {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+    const combined = this.#pendingFragment + text
+    const parts = combined.split(/\r?\n/)
+    this.#pendingFragment = parts.pop() ?? ''
+    if (this.#pendingFragment.length > 512) {
+      this.#pushLine(this.#pendingFragment)
+      this.#pendingFragment = ''
+    }
+    for (const part of parts) {
+      this.#pushLine(part)
+    }
+  }
+
+  flush(): void {
+    if (this.#pendingFragment.length > 0) {
+      this.#pushLine(this.#pendingFragment)
+      this.#pendingFragment = ''
+    }
+  }
+
+  #pushLine(raw: string): void {
+    const trimmed = raw.trim()
+    if (trimmed.length === 0) return
+    const safe = sanitizeMedicalSpatialPublicMessage(trimmed, '[redacted sidecar stderr line]')
+    this.#lines.push(safe)
+    if (this.#lines.length > this.#limit) {
+      this.#lines.splice(0, this.#lines.length - this.#limit)
+    }
+  }
+
+  snapshot(): readonly string[] {
+    return [...this.#lines]
+  }
+}
 
 /**
  * Builds the narrow allowlisted environment for the headless Medical Spatial Core child process.
@@ -79,6 +130,7 @@ export interface ResolvedMedicalSpatialConfig {
   readonly clinicalIdleGraceMs: number
   readonly maxLifetimeMs: number
   readonly maxSessions: number
+  readonly maxProxyBodyBytes: number
 }
 
 export interface MedicalSpatialRuntimeDiagnosis {
@@ -202,6 +254,7 @@ export function resolveMedicalSpatialRuntimeConfig(input: {
     clinicalIdleGraceMs: explicit.idleGraceMs ?? MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS,
     maxLifetimeMs: explicit.maxLifetimeMs ?? MEDICAL_SPATIAL_DEFAULT_MAX_LIFETIME_MS,
     maxSessions: explicit.maxSessions ?? MEDICAL_SPATIAL_DEFAULT_MAX_SESSIONS,
+    maxProxyBodyBytes: explicit.maxProxyBodyBytes ?? MEDICAL_SPATIAL_DEFAULT_PROXY_MAX_BODY_BYTES,
   }
 }
 
@@ -551,6 +604,7 @@ function createHeadlessCoreRuntime(
 
   const workerCwd = resolvedRoot ?? dirname(resolvedServerEntry)
   const instances = new Map<string, ManagedWorkerInstance>()
+  const diagnosticBuffer = new SanitizedDiagnosticRingBuffer(MAX_DIAGNOSTIC_LOG_LINES)
   let disposed = false
 
   function scheduleIdleIfUnleased(instance: ManagedWorkerInstance): void {
@@ -611,9 +665,18 @@ function createHeadlessCoreRuntime(
 
     const child = spawn(process.execPath, ['--input-type=module', '-e', HEADLESS_CORE_WORKER_SCRIPT], {
       cwd: workerCwd,
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
       env: childEnv,
     })
+
+    if (child.stderr !== null) {
+      child.stderr.on('data', (chunk: Buffer | string) => {
+        diagnosticBuffer.pushChunk(chunk)
+      })
+      child.stderr.on('end', () => {
+        diagnosticBuffer.flush()
+      })
+    }
 
     let finish!: () => void
     const closed = new Promise<void>((res) => {
@@ -720,12 +783,20 @@ function createHeadlessCoreRuntime(
       },
     }
 
+    const formatDiagnosticSuffix = (): string => {
+      diagnosticBuffer.flush()
+      const recent = diagnosticBuffer.snapshot()
+      const tail = recent[recent.length - 1]
+      return tail ? ` (${tail})` : ''
+    }
+
     const timeout = setTimeout(() => {
-      failStartupAfterStop(new Error('Medical Spatial Core startup timed out'))
+      diagnosticBuffer.pushChunk('Medical Spatial Core startup timed out')
+      failStartupAfterStop(new Error(`Medical Spatial Core startup timed out${formatDiagnosticSuffix()}`))
     }, STARTUP_TIMEOUT_MS)
     instances.set(key, instance)
 
-    const cleanup = () => {
+    const cleanup = (code?: number | null, signalName?: NodeJS.Signals | null) => {
       clearTimeout(timeout)
       clearTimeout(termTimer)
       clearTimeout(killTimer)
@@ -733,11 +804,24 @@ function createHeadlessCoreRuntime(
       for (const timer of instance.leases.values()) clearTimeout(timer)
       instance.leases.clear()
       instances.delete(key)
-      settleStartupError(pendingStartupError ?? new Error('Medical Spatial Core sidecar closed'))
+      diagnosticBuffer.flush()
+      if (!instance.stopping && (code !== 0 || signalName)) {
+        diagnosticBuffer.pushChunk(`Sidecar exited abnormally (code=${code ?? 'null'}, signal=${signalName ?? 'none'})`)
+      }
+      settleStartupError(
+        pendingStartupError ?? new Error(`Medical Spatial Core sidecar closed${formatDiagnosticSuffix()}`),
+      )
       finish()
     }
-    child.once('error', () => (child.pid ? void instance.stop() : cleanup()))
-    child.once('exit', cleanup)
+    child.once('error', (err) => {
+      diagnosticBuffer.pushChunk(`Sidecar process error: ${err.message}`)
+      if (child.pid) {
+        void instance.stop()
+      } else {
+        cleanup()
+      }
+    })
+    child.once('exit', (code, signalName) => cleanup(code, signalName))
 
     if (child.connected) {
       child.send({
@@ -808,6 +892,9 @@ function createHeadlessCoreRuntime(
     async shutdown(): Promise<void> {
       disposed = true
       await Promise.all(Array.from(instances.values(), instance => instance.stop()))
+    },
+    getRecentDiagnostics(): readonly string[] {
+      return diagnosticBuffer.snapshot()
     },
   }
 }

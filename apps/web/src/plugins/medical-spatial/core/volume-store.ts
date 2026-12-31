@@ -3,14 +3,33 @@ import {
   type CoreVolumeDescriptor,
   type MedicalSpatialCoreClient,
 } from './core-client.ts'
-import { voxelToWorldLPS, type ArtifactRef, type MprPlane, type RegularGrid, type VoxelDtype } from './mpr-geometry.ts'
+import {
+  describePlaneGeometry,
+  extractAxisMappedPlaneUint8,
+  isHuStudy,
+  voxelToWorldLPS,
+  type ArtifactRef,
+  type MprPlane,
+  type PlaneGeometryDescriptor,
+  type RegularGrid,
+  type VoxelDtype,
+} from './mpr-geometry.ts'
 
 export interface SegmentIntensityStats {
   readonly voxelCount: number
   readonly meanHu: number
   readonly stdHu: number
-  readonly maxDiameterMm: number | null
+  /** Diagonal length of the axis-aligned bounding box in LPS mm (upper bound on diameter). */
+  readonly boundingDiagonalMm: number | null
 }
+
+export interface MaskCacheStats {
+  readonly entryCount: number
+  readonly totalBytes: number
+  readonly maxBytes: number
+}
+
+const DEFAULT_MAX_MASK_CACHE_BYTES = 256 * 1024 * 1024
 
 type TypedVolumeArray = Int16Array | Uint16Array | Uint8Array | Float32Array
 
@@ -21,6 +40,7 @@ export interface NativeVolumeStoreSnapshot {
   readonly volumeReady: boolean
   readonly maskVersion: number
   readonly descriptor: CoreVolumeDescriptor | null
+  readonly autoWindowLevel: { readonly width: number; readonly level: number } | null
   readonly error: Error | null
 }
 
@@ -146,13 +166,17 @@ export class NativeVolumeStore {
   #ny = 0
   #nz = 0
   #slicePixels = 0
-  #flipZ = false
+  #unloadedFillValue = -1000
+  #planeDescs: Readonly<Record<MprPlane, PlaneGeometryDescriptor>> | null = null
+  #autoWindowLevel: { readonly width: number; readonly level: number } | null = null
   #hydratedCount = 0
   #firstSliceReady = false
   #volumeReady = false
   #error: Error | null = null
   #disposed = false
   #maskVersion = 0
+  readonly #maxMaskCacheBytes: number
+  #maskCacheBytes = 0
   readonly #masks3D = new Map<string, Uint8Array>()
   readonly #inFlightMasks = new Map<string, Promise<void>>()
   #cachedSnapshot: NativeVolumeStoreSnapshot | null = null
@@ -163,10 +187,15 @@ export class NativeVolumeStore {
     readonly client: MedicalSpatialCoreClient
     readonly projectId: string
     readonly volumeRef: ArtifactRef
+    readonly maxMaskCacheBytes?: number | undefined
   }) {
     this.#client = options.client
     this.projectId = options.projectId
     this.volumeRef = { ...options.volumeRef }
+    this.#maxMaskCacheBytes = Math.max(
+      1,
+      options.maxMaskCacheBytes ?? DEFAULT_MAX_MASK_CACHE_BYTES,
+    )
   }
 
   get grid(): RegularGrid | null {
@@ -232,6 +261,7 @@ export class NativeVolumeStore {
         volumeReady: this.#volumeReady,
         maskVersion: this.#maskVersion,
         descriptor: this.#descriptor,
+        autoWindowLevel: this.#autoWindowLevel,
         error: this.#error,
       }
     }
@@ -284,8 +314,14 @@ export class NativeVolumeStore {
       this.#ny = ny
       this.#nz = nz
       this.#slicePixels = nx * ny
-      this.#flipZ = desc.grid.voxelToWorld[10] >= 0
       this.#volumeData = allocateTypedArray(desc.dtype, this.#slicePixels * nz)
+      this.#unloadedFillValue = isHuStudy(desc.intensityUnit, desc.modality) ? -1000 : 0
+      this.#planeDescs = {
+        axial: describePlaneGeometry(desc.grid, 'axial'),
+        coronal: describePlaneGeometry(desc.grid, 'coronal'),
+        sagittal: describePlaneGeometry(desc.grid, 'sagittal'),
+      }
+      this.#autoWindowLevel = null
       this.#sliceLoaded = new Uint8Array(nz)
       this.#sliceSlopes = new Float32Array(nz).fill(desc.defaultSlope)
       this.#sliceIntercepts = new Float32Array(nz).fill(desc.defaultIntercept)
@@ -298,6 +334,7 @@ export class NativeVolumeStore {
       // Step 1: Immediate single middle axial slice for instant first frame
       await this.#loadSliceRange(desc, firstZ, firstZ + 1, sliceBytes, signal)
       if (this.#disposed || signal.aborted) return
+      this.#recomputeAutoWindowLevelIfNeeded()
       this.#firstSliceReady = true
       this.#error = null
       this.#emit()
@@ -351,6 +388,7 @@ export class NativeVolumeStore {
       if (this.#disposed || signal.aborted) return
 
       if (this.#hydratedCount >= nz) {
+        this.#recomputeAutoWindowLevelIfNeeded()
         this.#volumeReady = true
         this.#emit()
       }
@@ -396,6 +434,50 @@ export class NativeVolumeStore {
     }
   }
 
+  #recomputeAutoWindowLevelIfNeeded(): void {
+    const desc = this.#descriptor
+    const data = this.#volumeData
+    if (!desc || !data || this.#hydratedCount === 0) return
+    if (isHuStudy(desc.intensityUnit, desc.modality)) return
+    if (
+      typeof desc.recommendedWindowWidth === 'number'
+      && desc.recommendedWindowWidth > 0
+      && typeof desc.recommendedWindowLevel === 'number'
+    ) {
+      return
+    }
+    const maxSamples = 4_096
+    const totalLoadedVoxels = this.#hydratedCount * this.#slicePixels
+    const stride = Math.max(1, Math.floor(totalLoadedVoxels / maxSamples))
+    const samples: number[] = []
+    let seen = 0
+    for (let z = 0; z < this.#nz; z += 1) {
+      if (this.#sliceLoaded[z] === 0) continue
+      const slope = this.#sliceSlopes[z] ?? 1
+      const intercept = this.#sliceIntercepts[z] ?? 0
+      const base = z * this.#slicePixels
+      for (let i = 0; i < this.#slicePixels; i += 1) {
+        if (seen % stride === 0) {
+          const v = data[base + i]! * slope + intercept
+          if (Number.isFinite(v)) samples.push(v)
+        }
+        seen += 1
+      }
+    }
+    if (samples.length < 2) return
+    samples.sort((a, b) => a - b)
+    const p2 = samples[Math.floor((samples.length - 1) * 0.02)]!
+    const p98 = samples[Math.floor((samples.length - 1) * 0.98)]!
+    const span = p98 - p2
+    const minVal = samples[0]!
+    const maxVal = samples[samples.length - 1]!
+    const effectiveLow = span > 1e-4 ? p2 : minVal
+    const effectiveHigh = span > 1e-4 ? p98 : maxVal
+    const width = Math.max(1, effectiveHigh - effectiveLow)
+    const level = (effectiveLow + effectiveHigh) / 2
+    this.#autoWindowLevel = { width, level }
+  }
+
   sampleHuAtVoxel(x: number, y: number, z: number): number | null {
     if (this.#volumeData === null || x < 0 || x >= this.#nx || y < 0 || y >= this.#ny || z < 0 || z >= this.#nz) {
       return null
@@ -407,10 +489,13 @@ export class NativeVolumeStore {
 
   extractPlaneHu(plane: MprPlane, sliceIndex: number): Float32Array | null {
     const data = this.#volumeData
-    if (data === null) return null
+    const planeDesc = this.#planeDescs?.[plane]
+    if (data === null || !planeDesc) return null
+    if (sliceIndex < 0 || sliceIndex >= planeDesc.sliceCount) return null
 
-    if (plane === 'axial') {
-      if (sliceIndex < 0 || sliceIndex >= this.#nz || this.#sliceLoaded[sliceIndex] === 0) return null
+    // Fast path for standard unflipped k-slice axial views (zero index arithmetic overhead)
+    if (planeDesc.sliceAxis === 2 && planeDesc.uAxis === 0 && planeDesc.vAxis === 1 && !planeDesc.flipU && !planeDesc.flipV) {
+      if (this.#sliceLoaded[sliceIndex] === 0) return null
       const out = new Float32Array(this.#slicePixels)
       const base = sliceIndex * this.#slicePixels
       const slope = this.#sliceSlopes[sliceIndex]!
@@ -421,43 +506,67 @@ export class NativeVolumeStore {
       return out
     }
 
+    if (planeDesc.sliceAxis === 2 && this.#sliceLoaded[sliceIndex] === 0) return null
     if (this.#hydratedCount === 0) return null
 
-    if (plane === 'coronal') {
-      if (sliceIndex < 0 || sliceIndex >= this.#ny) return null
-      const out = new Float32Array(this.#nx * this.#nz)
-      const yOffset = sliceIndex * this.#nx
-      for (let v = 0; v < this.#nz; v += 1) {
-        const z = this.#flipZ ? this.#nz - 1 - v : v
-        const dstRow = v * this.#nx
-        if (this.#sliceLoaded[z] === 0) {
-          out.fill(-1000, dstRow, dstRow + this.#nx)
-          continue
-        }
-        const srcRow = z * this.#slicePixels + yOffset
-        const slope = this.#sliceSlopes[z]!
-        const intercept = this.#sliceIntercepts[z]!
-        for (let x = 0; x < this.#nx; x += 1) {
-          out[dstRow + x] = data[srcRow + x]! * slope + intercept
+    const imgW = planeDesc.width
+    const imgH = planeDesc.height
+    const out = new Float32Array(imgW * imgH)
+    const dims = [this.#nx, this.#ny, this.#nz] as const
+    const strides = [1, this.#nx, this.#slicePixels] as const
+    const sliceOffset = sliceIndex * strides[planeDesc.sliceAxis]
+    const uDim = dims[planeDesc.uAxis]
+    const vDim = dims[planeDesc.vAxis]
+    const uStride = strides[planeDesc.uAxis]
+    const vStride = strides[planeDesc.vAxis]
+    const fill = this.#unloadedFillValue
+
+    if (planeDesc.sliceAxis === 2) {
+      const slope = this.#sliceSlopes[sliceIndex]!
+      const intercept = this.#sliceIntercepts[sliceIndex]!
+      for (let v = 0; v < imgH; v += 1) {
+        const vc = planeDesc.flipV ? vDim - 1 - v : v
+        const rowBase = sliceOffset + vc * vStride
+        const dstRow = v * imgW
+        for (let u = 0; u < imgW; u += 1) {
+          const uc = planeDesc.flipU ? uDim - 1 - u : u
+          out[dstRow + u] = data[rowBase + uc * uStride]! * slope + intercept
         }
       }
       return out
     }
 
-    if (sliceIndex < 0 || sliceIndex >= this.#nx) return null
-    const out = new Float32Array(this.#ny * this.#nz)
-    for (let v = 0; v < this.#nz; v += 1) {
-      const z = this.#flipZ ? this.#nz - 1 - v : v
-      const dstRow = v * this.#ny
-      if (this.#sliceLoaded[z] === 0) {
-        out.fill(-1000, dstRow, dstRow + this.#ny)
-        continue
+    if (planeDesc.vAxis === 2) {
+      for (let v = 0; v < imgH; v += 1) {
+        const z = planeDesc.flipV ? vDim - 1 - v : v
+        const dstRow = v * imgW
+        if (this.#sliceLoaded[z] === 0) {
+          out.fill(fill, dstRow, dstRow + imgW)
+          continue
+        }
+        const rowBase = sliceOffset + z * vStride
+        const slope = this.#sliceSlopes[z]!
+        const intercept = this.#sliceIntercepts[z]!
+        for (let u = 0; u < imgW; u += 1) {
+          const uc = planeDesc.flipU ? uDim - 1 - u : u
+          out[dstRow + u] = data[rowBase + uc * uStride]! * slope + intercept
+        }
       }
-      const sliceBase = z * this.#slicePixels + sliceIndex
-      const slope = this.#sliceSlopes[z]!
-      const intercept = this.#sliceIntercepts[z]!
-      for (let y = 0; y < this.#ny; y += 1) {
-        out[dstRow + y] = data[sliceBase + y * this.#nx]! * slope + intercept
+      return out
+    }
+
+    // uAxis === 2 (e.g. sagittal/coronal acquired volume sliced along non-k axis)
+    for (let v = 0; v < imgH; v += 1) {
+      const vc = planeDesc.flipV ? vDim - 1 - v : v
+      const rowBase = sliceOffset + vc * vStride
+      const dstRow = v * imgW
+      for (let u = 0; u < imgW; u += 1) {
+        const z = planeDesc.flipU ? uDim - 1 - u : u
+        if (this.#sliceLoaded[z] === 0) {
+          out[dstRow + u] = fill
+          continue
+        }
+        out[dstRow + u] = data[rowBase + z * uStride]! * this.#sliceSlopes[z]! + this.#sliceIntercepts[z]!
       }
     }
     return out
@@ -467,20 +576,194 @@ export class NativeVolumeStore {
     return `${segRef.id}@${segRef.revision}:${segmentId}`
   }
 
+  #touchMaskLru(key: string): Uint8Array | undefined {
+    const existing = this.#masks3D.get(key)
+    if (existing === undefined) return undefined
+    this.#masks3D.delete(key)
+    this.#masks3D.set(key, existing)
+    return existing
+  }
+
+  #putMaskLru(key: string, mask3D: Uint8Array): void {
+    const prev = this.#masks3D.get(key)
+    if (prev !== undefined) {
+      this.#maskCacheBytes -= prev.byteLength
+      this.#masks3D.delete(key)
+    }
+    this.#masks3D.set(key, mask3D)
+    this.#maskCacheBytes += mask3D.byteLength
+    this.#evictMasksIfNeeded(key)
+  }
+
+  #deleteMaskLru(key: string): boolean {
+    const prev = this.#masks3D.get(key)
+    if (prev === undefined) return false
+    this.#maskCacheBytes = Math.max(0, this.#maskCacheBytes - prev.byteLength)
+    this.#masks3D.delete(key)
+    return true
+  }
+
+  #evictMasksIfNeeded(protectedKey?: string): void {
+    if (this.#maskCacheBytes <= this.#maxMaskCacheBytes) return
+    for (const key of this.#masks3D.keys()) {
+      if (this.#maskCacheBytes <= this.#maxMaskCacheBytes) break
+      if (key === protectedKey) continue
+      this.#deleteMaskLru(key)
+    }
+  }
+
+  getMaskCacheStats(): MaskCacheStats {
+    return {
+      entryCount: this.#masks3D.size,
+      totalBytes: this.#maskCacheBytes,
+      maxBytes: this.#maxMaskCacheBytes,
+    }
+  }
+
   setSegmentMask3D(segRef: ArtifactRef, segmentId: string, mask3D: Uint8Array): void {
-    this.#masks3D.set(this.#maskCacheKey(segRef, segmentId), mask3D)
+    this.#putMaskLru(this.#maskCacheKey(segRef, segmentId), mask3D)
     this.#maskVersion += 1
     this.#emit()
   }
 
   invalidateSegmentMask(segRef: ArtifactRef, segmentId: string): void {
-    this.#masks3D.delete(this.#maskCacheKey(segRef, segmentId))
-    this.#maskVersion += 1
-    this.#emit()
+    if (this.#deleteMaskLru(this.#maskCacheKey(segRef, segmentId))) {
+      this.#maskVersion += 1
+      this.#emit()
+    }
+  }
+
+  /**
+   * Evicts cached 3D masks belonging to obsolete revisions of an artifact so
+   * continuous stroke/undo/redo edits do not accumulate stale gigabytes in RAM.
+   */
+  evictArtifactRevisions(artifactId: string, keepRevision?: number): number {
+    const prefix = `${artifactId}@`
+    const keepPrefix = keepRevision === undefined ? null : `${artifactId}@${keepRevision}:`
+    let evicted = 0
+    for (const key of this.#masks3D.keys()) {
+      if (!key.startsWith(prefix)) continue
+      if (keepPrefix !== null && key.startsWith(keepPrefix)) continue
+      if (this.#deleteMaskLru(key)) {
+        evicted += 1
+      }
+    }
+    if (evicted > 0) {
+      this.#maskVersion += 1
+      this.#emit()
+    }
+    return evicted
   }
 
   getSegmentMask3D(segRef: ArtifactRef, segmentId: string): Uint8Array | null {
-    return this.#masks3D.get(this.#maskCacheKey(segRef, segmentId)) ?? null
+    return this.#touchMaskLru(this.#maskCacheKey(segRef, segmentId)) ?? null
+  }
+
+  #decodeMaskSlicesInto(
+    target: Uint8Array,
+    res: Awaited<ReturnType<MedicalSpatialCoreClient['readSegmentationMask']>>,
+    zStart: number,
+    zEnd: number,
+  ): void {
+    const dz = zEnd - zStart
+    for (let localZ = 0; localZ < dz; localZ += 1) {
+      const z = zStart + localZ
+      const dstOffset = z * this.#slicePixels
+      if (res.empty || res.rawBytes.byteLength === 0) {
+        target.fill(0, dstOffset, dstOffset + this.#slicePixels)
+        continue
+      }
+      if (res.encoding === 'u8-base64') {
+        const srcStart = localZ * this.#slicePixels
+        const slice = res.rawBytes.subarray(srcStart, srcStart + this.#slicePixels)
+        target.set(slice, dstOffset)
+      } else {
+        const stride = res.rowStrideBytes
+        const sliceOffset = localZ * this.#ny * stride
+        for (let y = 0; y < this.#ny; y += 1) {
+          const rowByteOffset = sliceOffset + y * stride
+          const rowDst = dstOffset + y * this.#nx
+          for (let x = 0; x < this.#nx; x += 1) {
+            const byteVal = res.rawBytes[rowByteOffset + (x >> 3)] ?? 0
+            target[rowDst + x] = (byteVal >> (x & 7)) & 1
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Incrementally refreshes a modified segment after a single-slice axial edit by
+   * reusing the cached 3D mask from `prevSegRef` and fetching only the edited `zSlice`,
+   * while retiring the obsolete revision entry. Falls back to full hydration for
+   * coronal/sagittal edits or cold cache.
+   */
+  async refreshSegmentAfterEdit(options: {
+    readonly prevSegRef: ArtifactRef | null
+    readonly nextSegRef: ArtifactRef
+    readonly segmentId: string
+    readonly plane?: MprPlane | undefined
+    readonly sliceIndex?: number | undefined
+  }): Promise<void> {
+    if (this.#disposed || this.#slicePixels === 0 || this.#nz === 0) return
+    const { prevSegRef, nextSegRef, segmentId, plane, sliceIndex } = options
+    const prevKey = prevSegRef ? this.#maskCacheKey(prevSegRef, segmentId) : null
+    const nextKey = this.#maskCacheKey(nextSegRef, segmentId)
+    const prevMask = prevKey ? this.#masks3D.get(prevKey) : undefined
+    const planeDesc = plane ? this.#planeDescs?.[plane] : undefined
+    const isKAxisSlice = planeDesc ? planeDesc.sliceAxis === 2 : plane === 'axial'
+    const canIncrementalAxial = isKAxisSlice
+      && typeof sliceIndex === 'number'
+      && Number.isInteger(sliceIndex)
+      && sliceIndex >= 0
+      && sliceIndex < this.#nz
+      && prevMask !== undefined
+      && prevMask.length === this.#slicePixels * this.#nz
+
+    if (!canIncrementalAxial) {
+      await this.hydrateSegmentMask(nextSegRef, segmentId, true)
+      if (prevSegRef && prevSegRef.id === nextSegRef.id && prevSegRef.revision !== nextSegRef.revision) {
+        this.evictArtifactRevisions(nextSegRef.id, nextSegRef.revision)
+      }
+      return
+    }
+
+    const signal = this.#abortController.signal
+    try {
+      const res = await this.#client.readSegmentationMask({
+        projectId: this.projectId,
+        segmentation: nextSegRef,
+        segmentId,
+        zSlice: sliceIndex,
+        signal,
+      })
+      if (this.#disposed || signal.aborted) return
+      // Re-use or clone the previous 3D buffer so unchanged slices require zero network fetches.
+      const updated = prevKey === nextKey ? prevMask : new Uint8Array(prevMask)
+      this.#decodeMaskSlicesInto(updated, res, sliceIndex, sliceIndex + 1)
+      if (prevKey && prevKey !== nextKey) {
+        this.#deleteMaskLru(prevKey)
+      }
+      this.#putMaskLru(nextKey, updated)
+      if (prevSegRef && prevSegRef.id === nextSegRef.id && prevSegRef.revision !== nextSegRef.revision) {
+        // Carry forward untouched sibling segment masks under the new revision key and evict stale ones.
+        const oldPrefix = `${prevSegRef.id}@${prevSegRef.revision}:`
+        for (const [key, buf] of Array.from(this.#masks3D.entries())) {
+          if (!key.startsWith(oldPrefix)) continue
+          const siblingSegId = key.slice(oldPrefix.length)
+          if (siblingSegId === segmentId) continue
+          const promotedKey = this.#maskCacheKey(nextSegRef, siblingSegId)
+          this.#deleteMaskLru(key)
+          if (!this.#masks3D.has(promotedKey)) {
+            this.#putMaskLru(promotedKey, buf)
+          }
+        }
+      }
+      this.#maskVersion += 1
+      this.#emit()
+    } catch {
+      await this.hydrateSegmentMask(nextSegRef, segmentId, true)
+    }
   }
 
   async hydrateSegmentMask(segRef: ArtifactRef, segmentId: string, force = false): Promise<void> {
@@ -509,31 +792,11 @@ export class NativeVolumeStore {
           if (this.#disposed || signal.aborted) return
           if (res.empty || res.rawBytes.byteLength === 0) continue
           hasAny = true
-          const dz = zEnd - zStart
-          for (let localZ = 0; localZ < dz; localZ += 1) {
-            const z = zStart + localZ
-            const dstOffset = z * this.#slicePixels
-            if (res.encoding === 'u8-base64') {
-              const srcStart = localZ * this.#slicePixels
-              const slice = res.rawBytes.subarray(srcStart, srcStart + this.#slicePixels)
-              full.set(slice, dstOffset)
-            } else {
-              const stride = res.rowStrideBytes
-              const sliceOffset = localZ * this.#ny * stride
-              for (let y = 0; y < this.#ny; y += 1) {
-                const rowByteOffset = sliceOffset + y * stride
-                const rowDst = dstOffset + y * this.#nx
-                for (let x = 0; x < this.#nx; x += 1) {
-                  const byteVal = res.rawBytes[rowByteOffset + (x >> 3)] ?? 0
-                  full[rowDst + x] = (byteVal >> (x & 7)) & 1
-                }
-              }
-            }
-          }
+          this.#decodeMaskSlicesInto(full, res, zStart, zEnd)
         }
 
         if (this.#disposed || signal.aborted) return
-        this.#masks3D.set(key, hasAny ? full : new Uint8Array(totalVoxels))
+        this.#putMaskLru(key, hasAny ? full : new Uint8Array(totalVoxels))
         this.#maskVersion += 1
         this.#emit()
       } catch {
@@ -548,41 +811,11 @@ export class NativeVolumeStore {
   }
 
   extractPlaneMask(segRef: ArtifactRef, segmentId: string, plane: MprPlane, sliceIndex: number): Uint8Array | null {
-    const mask3D = this.#masks3D.get(this.#maskCacheKey(segRef, segmentId))
-    if (!mask3D || this.#nz === 0) return null
-
-    if (plane === 'axial') {
-      if (sliceIndex < 0 || sliceIndex >= this.#nz) return null
-      const start = sliceIndex * this.#slicePixels
-      return mask3D.subarray(start, start + this.#slicePixels)
-    }
-
-    if (plane === 'coronal') {
-      if (sliceIndex < 0 || sliceIndex >= this.#ny) return null
-      const out = new Uint8Array(this.#nx * this.#nz)
-      const yOffset = sliceIndex * this.#nx
-      for (let v = 0; v < this.#nz; v += 1) {
-        const z = this.#flipZ ? this.#nz - 1 - v : v
-        const srcRow = z * this.#slicePixels + yOffset
-        const dstRow = v * this.#nx
-        for (let x = 0; x < this.#nx; x += 1) {
-          out[dstRow + x] = mask3D[srcRow + x]!
-        }
-      }
-      return out
-    }
-
-    if (sliceIndex < 0 || sliceIndex >= this.#nx) return null
-    const out = new Uint8Array(this.#ny * this.#nz)
-    for (let v = 0; v < this.#nz; v += 1) {
-      const z = this.#flipZ ? this.#nz - 1 - v : v
-      const sliceBase = z * this.#slicePixels + sliceIndex
-      const dstRow = v * this.#ny
-      for (let y = 0; y < this.#ny; y += 1) {
-        out[dstRow + y] = mask3D[sliceBase + y * this.#nx]!
-      }
-    }
-    return out
+    const mask3D = this.#touchMaskLru(this.#maskCacheKey(segRef, segmentId))
+    const planeDesc = this.#planeDescs?.[plane]
+    const grid = this.#descriptor?.grid
+    if (!mask3D || !planeDesc || !grid || this.#nz === 0) return null
+    return extractAxisMappedPlaneUint8(mask3D, grid, planeDesc, sliceIndex)
   }
 
   computeSegmentIntensityStats(segRef: ArtifactRef, segmentId: string): SegmentIntensityStats | null {
@@ -624,12 +857,13 @@ export class NativeVolumeStore {
     if (count === 0) return null
     const pMin = voxelToWorldLPS(grid, [minX, minY, minZ])
     const pMax = voxelToWorldLPS(grid, [maxX + 1, maxY + 1, maxZ + 1])
-    const maxDiameterMm = Math.hypot(pMax[0] - pMin[0], pMax[1] - pMin[1], pMax[2] - pMin[2])
+    const diagMm = Math.hypot(pMax[0] - pMin[0], pMax[1] - pMin[1], pMax[2] - pMin[2])
+    const safeDiag = Number.isFinite(diagMm) ? diagMm : null
     return {
       voxelCount: count,
       meanHu: mean,
       stdHu: count > 1 ? Math.sqrt(m2 / count) : 0,
-      maxDiameterMm: Number.isFinite(maxDiameterMm) ? maxDiameterMm : null,
+      boundingDiagonalMm: safeDiag,
     }
   }
 
@@ -639,6 +873,7 @@ export class NativeVolumeStore {
     this.#abortController.abort()
     this.#listeners.clear()
     this.#masks3D.clear()
+    this.#maskCacheBytes = 0
     this.#inFlightMasks.clear()
     this.#volumeData = null
   }

@@ -15,8 +15,14 @@ import {
   Trash2Icon,
 } from 'lucide-react'
 import { useState } from 'react'
-import type { CoreReconstructSurfaceResult, CoreSegmentSummary, CoreSpatialVolumeResult } from '../core/core-client.ts'
-import type { ArtifactRef, DistanceMeasurementRecord } from '../core/mpr-geometry.ts'
+import type {
+  CoreReconstructSurfaceResult,
+  CoreSegmentSummary,
+  CoreSpatialVolumeResult,
+  CoreSurfaceDistanceResult,
+  CoreVascularTerritoryResult,
+} from '../core/core-client.ts'
+import { isHuStudy, type ArtifactRef, type DistanceMeasurementRecord, type Vec3 } from '../core/mpr-geometry.ts'
 import type { SegmentIntensityStats } from '../core/volume-store.ts'
 
 export interface SurfaceQueueEntry {
@@ -33,6 +39,8 @@ export interface GeometryPanelProps {
   readonly readOnly: boolean
   readonly exportAllowed: boolean
   readonly activeSegmentationRef: ArtifactRef | null
+  readonly modality?: string | null | undefined
+  readonly intensityUnit?: string | null | undefined
   readonly segments: readonly CoreSegmentSummary[]
   readonly segmentStats?: Readonly<Record<string, SegmentIntensityStats>> | undefined
   readonly surfaceQueue: Readonly<Record<string, SurfaceQueueEntry>>
@@ -45,8 +53,17 @@ export interface GeometryPanelProps {
   readonly onToggleSurfaceVisible: (segmentId: string) => void
   readonly onComputeVolume: () => void
   readonly onExportVtp: (entry: SurfaceQueueEntry) => void
+  readonly onExportStl?: ((entry: SurfaceQueueEntry) => void) | undefined
+  readonly onExportObj?: ((entry: SurfaceQueueEntry) => void) | undefined
   readonly onJumpToMeasurement: (record: DistanceMeasurementRecord) => void
   readonly onDeleteMeasurement: (id: string) => void
+  readonly onJumpToLps?: ((pointLps: Vec3) => void) | undefined
+  readonly surfaceDistanceReport?: CoreSurfaceDistanceResult | null | undefined
+  readonly surfaceDistanceBusy?: boolean | undefined
+  readonly onComputeSurfaceDistance?: ((segIdA: string, segIdB: string) => void) | undefined
+  readonly territoryReport?: CoreVascularTerritoryResult | null | undefined
+  readonly territoryBusy?: boolean | undefined
+  readonly onComputeVascularTerritory?: ((organSegId: string, vesselSegIds: readonly string[]) => void) | undefined
 }
 
 function formatBoundsExtentMm(bounds: readonly [number, number, number, number, number, number] | null): string | null {
@@ -62,6 +79,8 @@ export function GeometryPanel({
   readOnly,
   exportAllowed,
   activeSegmentationRef,
+  modality,
+  intensityUnit,
   segments,
   segmentStats,
   surfaceQueue,
@@ -74,11 +93,30 @@ export function GeometryPanel({
   onToggleSurfaceVisible,
   onComputeVolume,
   onExportVtp,
+  onExportStl,
+  onExportObj,
   onJumpToMeasurement,
   onDeleteMeasurement,
+  onJumpToLps,
+  surfaceDistanceReport = null,
+  surfaceDistanceBusy = false,
+  onComputeSurfaceDistance,
+  territoryReport = null,
+  territoryBusy = false,
+  onComputeVascularTerritory,
 }: GeometryPanelProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [smoothing, setSmoothing] = useState('10')
+  const [distMeshA, setDistMeshA] = useState('')
+  const [distMeshB, setDistMeshB] = useState('')
+  const [organSegId, setOrganSegId] = useState('')
+  const [vesselSegIds, setVesselSegIds] = useState<string[]>([])
+  const unitSuffix = isHuStudy(intensityUnit, modality) ? ' HU' : ''
+  const readySurfaceEntries = Object.values(surfaceQueue).filter(e => e.status === 'ready' && e.result && !e.result.isEmpty)
+  const effectiveMeshA = readySurfaceEntries.some(e => e.segmentId === distMeshA) ? distMeshA : (readySurfaceEntries[0]?.segmentId ?? '')
+  const effectiveMeshB = readySurfaceEntries.some(e => e.segmentId === distMeshB) ? distMeshB : (readySurfaceEntries[1]?.segmentId ?? '')
+  const effectiveOrganId = segments.some(s => s.segmentId === organSegId) ? organSegId : (segments[0]?.segmentId ?? '')
+  const validVesselIds = vesselSegIds.filter(id => id !== effectiveOrganId && segments.some(s => s.segmentId === id))
 
   const smoothingIterations = Number(smoothing) || 0
   const hasAnyRunning = Object.values(surfaceQueue).some(item => item.status === 'running')
@@ -148,13 +186,13 @@ export function GeometryPanel({
             const res = entry?.result
             const extent = formatBoundsExtentMm(res?.boundsLPS ?? null)
             const stats = segmentStats?.[seg.segmentId]
-            const maxDiamMm = res?.boundsLPS
+            const bboxDiagMm = res?.boundsLPS
               ? Math.hypot(
                   res.boundsLPS[1] - res.boundsLPS[0],
                   res.boundsLPS[3] - res.boundsLPS[2],
                   res.boundsLPS[5] - res.boundsLPS[4],
                 )
-              : (stats?.maxDiameterMm ?? null)
+              : (stats?.boundingDiagonalMm ?? null)
 
             return (
               <div
@@ -180,10 +218,11 @@ export function GeometryPanel({
                         )}
                       </Button>
                     ) : null}
-                    {status === 'ready' && res?.vtpAssetId ? (
+                    {status === 'ready' && (res?.vtpAssetId || res?.mesh) ? (
                       <Button
                         agentResponsibility
                         aria-label={zh ? '导出 VTP 网格' : 'Export VTP mesh'}
+                        data-testid={`ms-export-mesh-vtp-${seg.segmentId}`}
                         disabled={!exportAllowed}
                         onClick={() => entry && onExportVtp(entry)}
                         size="icon-xs"
@@ -241,18 +280,50 @@ export function GeometryPanel({
                         <dd className="inline text-foreground">{extent}</dd>
                       </div>
                     ) : null}
-                    {maxDiamMm !== null && Number.isFinite(maxDiamMm) ? (
+                    {bboxDiagMm !== null && Number.isFinite(bboxDiagMm) ? (
                       <div>
-                        <dt className="inline font-sans">{zh ? '最大径：' : 'Max D: '}</dt>
-                        <dd className="inline text-foreground">{maxDiamMm.toFixed(1)} mm</dd>
+                        <dt className="inline font-sans">{zh ? '外包对角线：' : 'BBox Diag: '}</dt>
+                        <dd className="inline text-foreground">{bboxDiagMm.toFixed(1)} mm</dd>
                       </div>
                     ) : null}
                     {stats ? (
                       <div className="col-span-2 truncate">
                         <dt className="inline font-sans">{zh ? '灰度均值±SD：' : 'Mean ± SD: '}</dt>
                         <dd className="inline text-foreground">
-                          {stats.meanHu.toFixed(1)} ± {stats.stdHu.toFixed(1)} HU
+                          {stats.meanHu.toFixed(1)} ± {stats.stdHu.toFixed(1)}{unitSuffix}
                         </dd>
+                      </div>
+                    ) : null}
+                    {!readOnly && (onExportStl || onExportObj) ? (
+                      <div className="col-span-2 mt-1 flex flex-wrap items-center gap-1 border-t pt-1 font-sans">
+                        {onExportStl ? (
+                          <Button
+                            agentResponsibility
+                            data-testid={`ms-export-mesh-stl-${seg.segmentId}`}
+                            disabled={!exportAllowed}
+                            onClick={() => entry && onExportStl(entry)}
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                          >
+                            <DownloadIcon aria-hidden="true" className="size-3" />
+                            <span>STL</span>
+                          </Button>
+                        ) : null}
+                        {onExportObj ? (
+                          <Button
+                            agentResponsibility
+                            data-testid={`ms-export-mesh-obj-${seg.segmentId}`}
+                            disabled={!exportAllowed}
+                            onClick={() => entry && onExportObj(entry)}
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                          >
+                            <DownloadIcon aria-hidden="true" className="size-3" />
+                            <span>OBJ</span>
+                          </Button>
+                        ) : null}
                       </div>
                     ) : null}
                   </dl>
@@ -266,8 +337,8 @@ export function GeometryPanel({
                     {stats ? (
                       <p className="font-mono text-[10px] tabular-nums">
                         {zh
-                          ? `均值 ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${maxDiamMm !== null ? ` · 最大径 ${maxDiamMm.toFixed(1)} mm` : ''}`
-                          : `Mean ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)} HU${maxDiamMm !== null ? ` · Max D ${maxDiamMm.toFixed(1)} mm` : ''}`}
+                          ? `均值 ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)}${unitSuffix}${bboxDiagMm !== null ? ` · 外包对角线 ${bboxDiagMm.toFixed(1)} mm` : ''}`
+                          : `Mean ${stats.meanHu.toFixed(1)} ± ${stats.stdHu.toFixed(1)}${unitSuffix}${bboxDiagMm !== null ? ` · BBox Diag ${bboxDiagMm.toFixed(1)} mm` : ''}`}
                       </p>
                     ) : null}
                   </div>
@@ -324,6 +395,147 @@ export function GeometryPanel({
           </p>
         )}
       </div>
+
+      {/* Surface-to-Surface Continuous Distance (spatial.distance) */}
+      {!readOnly && onComputeSurfaceDistance && readySurfaceEntries.length >= 2 ? (
+        <div className="space-y-2 rounded-md border p-2.5" data-testid="ms-surface-distance-section">
+          <div className="font-semibold text-foreground">
+            {zh ? '三维表面最小距离' : 'Surface-to-Surface Distance'}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <Select onValueChange={v => { if (v) setDistMeshA(v) }} value={effectiveMeshA}>
+              <SelectTrigger aria-label={zh ? '网格 A' : 'Mesh A'} className="h-7 text-xs" size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {readySurfaceEntries.map(e => (
+                  <SelectItem key={e.segmentId} value={e.segmentId}>{e.result?.label ?? e.segmentId}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select onValueChange={v => { if (v) setDistMeshB(v) }} value={effectiveMeshB}>
+              <SelectTrigger aria-label={zh ? '网格 B' : 'Mesh B'} className="h-7 text-xs" size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {readySurfaceEntries.map(e => (
+                  <SelectItem key={e.segmentId} value={e.segmentId}>{e.result?.label ?? e.segmentId}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
+            agentResponsibility
+            className="w-full"
+            data-testid="ms-surface-distance-btn"
+            disabled={surfaceDistanceBusy || !effectiveMeshA || !effectiveMeshB || effectiveMeshA === effectiveMeshB}
+            onClick={() => onComputeSurfaceDistance(effectiveMeshA, effectiveMeshB)}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {surfaceDistanceBusy ? <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" /> : null}
+            <span>{zh ? '计算精确三角面距' : 'Compute Surface Distance'}</span>
+          </Button>
+          {surfaceDistanceReport ? (
+            <div className="space-y-1.5 rounded bg-muted/30 px-2 py-1.5 font-mono text-[11px] tabular-nums" data-testid="ms-surface-distance-result">
+              <div className="font-semibold text-foreground">
+                {zh ? `最小距离：${surfaceDistanceReport.distanceMm.toFixed(2)} mm` : `Min Distance: ${surfaceDistanceReport.distanceMm.toFixed(2)} mm`}
+                {surfaceDistanceReport.surfacesIntersect ? (zh ? '（表面相交）' : ' (Intersects)') : ''}
+              </div>
+              {onJumpToLps ? (
+                <div className="flex flex-wrap items-center gap-1 font-sans">
+                  <Button
+                    data-testid="ms-surface-distance-jump-a"
+                    onClick={() => onJumpToLps(surfaceDistanceReport.pointA)}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <CrosshairIcon aria-hidden="true" className="size-3" />
+                    <span>{zh ? '定位点 A' : 'Point A'}</span>
+                  </Button>
+                  <Button
+                    data-testid="ms-surface-distance-jump-b"
+                    onClick={() => onJumpToLps(surfaceDistanceReport.pointB)}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <CrosshairIcon aria-hidden="true" className="size-3" />
+                    <span>{zh ? '定位点 B' : 'Point B'}</span>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Vascular Territory Partitioning (vascular.territory) */}
+      {!readOnly && onComputeVascularTerritory && activeSegmentationRef && segments.length >= 3 ? (
+        <div className="space-y-2 rounded-md border p-2.5" data-testid="ms-vascular-territory-section">
+          <div className="font-semibold text-foreground">
+            {zh ? '血管流域分区 (Voronoi)' : 'Vascular Territory'}
+          </div>
+          <div className="space-y-1">
+            <span className="text-[11px] text-muted-foreground">{zh ? '实质器官图层' : 'Organ Parenchyma'}</span>
+            <Select onValueChange={v => { if (v) setOrganSegId(v) }} value={effectiveOrganId}>
+              <SelectTrigger aria-label={zh ? '器官图层' : 'Organ segment'} className="h-7 text-xs" size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {segments.map(s => <SelectItem key={s.segmentId} value={s.segmentId}>{s.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <span className="text-[11px] text-muted-foreground">{zh ? '选择 ≥ 2 支血管分支' : 'Select >= 2 vessels'}</span>
+            <div className="flex flex-wrap gap-1">
+              {segments.filter(s => s.segmentId !== effectiveOrganId).map(s => {
+                const picked = validVesselIds.includes(s.segmentId)
+                return (
+                  <Button
+                    data-testid={`ms-vessel-pick-${s.segmentId}`}
+                    key={s.segmentId}
+                    onClick={() => setVesselSegIds(prev => (
+                      prev.includes(s.segmentId) ? prev.filter(id => id !== s.segmentId) : [...prev, s.segmentId]
+                    ))}
+                    size="xs"
+                    type="button"
+                    variant={picked ? 'secondary' : 'outline'}
+                  >
+                    {s.label}
+                  </Button>
+                )
+              })}
+            </div>
+          </div>
+          <Button
+            agentResponsibility
+            className="w-full"
+            data-testid="ms-vascular-territory-btn"
+            disabled={territoryBusy || !effectiveOrganId || validVesselIds.length < 2}
+            onClick={() => onComputeVascularTerritory(effectiveOrganId, validVesselIds)}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {territoryBusy ? <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" /> : null}
+            <span>{zh ? '计算供血/回流流域' : 'Partition Territories'}</span>
+          </Button>
+          {territoryReport ? (
+            <div className="space-y-1" data-testid="ms-vascular-territory-result">
+              {territoryReport.territories.map(t => (
+                <div className="flex items-center justify-between gap-2 rounded bg-muted/30 px-2 py-1 text-[10px] font-mono tabular-nums" key={t.territorySegmentId}>
+                  <span className="truncate font-sans text-foreground">{t.territoryLabel}</span>
+                  <span className="shrink-0 text-foreground">{t.volumeMl.toFixed(1)} mL ({(t.fractionOfOrgan * 100).toFixed(1)}%)</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* 3D Distance Measurements */}
       <div className="space-y-2 rounded-md border p-2.5">

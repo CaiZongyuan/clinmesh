@@ -22,26 +22,39 @@ import { ImagingViewer } from '../imaging-viewer/imaging-viewer.tsx'
 import {
   computeDistance3DLPSMm,
   computePhysicalScaleBar,
+  corePlaneForSliceAxis,
   describePlaneGeometry,
+  planePixelToVoxel,
+  resolveGridAxisMapping,
+  voxelToPlanePixel,
   voxelToWorldLPS,
   worldLPSToVoxel,
   type RegularGrid,
 } from './core/mpr-geometry.ts'
-import { parseMsbgBinarySurface } from './core/msbg-surface.ts'
-import { createBlankNiftiMaskBytes } from './core/blank-mask.ts'
-import { MedicalSpatialCoreClient } from './core/core-client.ts'
-import { NativeVolumeStore, decodeLittleEndianVoxels } from './core/volume-store.ts'
+import {
+  NativeSurface3DRenderer,
+  parseMsbgBinarySurface,
+  serializeMsbgToBinaryStl,
+  serializeMsbgToObj,
+} from './core/msbg-surface.ts'
+import { createBlankNiftiMaskAsset, createBlankNiftiMaskBytes } from './core/blank-mask.ts'
+import { MedicalSpatialCoreClient, SseStreamParser, bytesToBase64 } from './core/core-client.ts'
 import { SequentialMutationQueue } from './core/stroke-queue.ts'
+import { NativeVolumeStore, decodeLittleEndianVoxels } from './core/volume-store.ts'
+import { NativeMprViewer } from './components/native-mpr-viewer.tsx'
+import { ImportImagingDialog } from './workbench/import-dialog.tsx'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 import { SegmentationPanel } from './workbench/segmentation-panel.tsx'
 import { GeometryPanel } from './workbench/geometry-panel.tsx'
 import { CommentsReviewPanel } from './workbench/comments-review-panel.tsx'
+import { RegistrationDialog } from './workbench/registration-dialog.tsx'
 import { ResearchHistoryPanel } from './workbench/research-history-panel.tsx'
 import {
   MedicalSpatialEngineSettings,
   MedicalSpatialViewerPreferencesSettings,
+  isValidPublicAiModelEndpoint,
 } from './settings/medical-spatial-settings.tsx'
 import {
   getMedicalSpatialViewerPreferences,
@@ -1316,6 +1329,1629 @@ describe('Medical Spatial native web plugin (M1)', () => {
       client.stageUploadFile('up-1', 'slice-forbidden.dcm', payload, 'proj-1'),
     ).rejects.toThrow('Read-only lease')
     expect(forbiddenCalls).toBe(1)
+  })
+
+  it('enforces bounded LRU mask cache, evicts obsolete revisions, and refreshes single axial zSlice incrementally (#1165)', async () => {
+    const readMaskInputs: Array<Record<string, unknown>> = []
+    const sliceBytes = new Uint8Array(4 * 4 * 2) // 4x4 int16
+    const rawVolume = new Uint8Array(4 * 4 * 4 * 2)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/artifacts/vol-lru/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'vol-lru', kind: 'volume' },
+            revision: {
+              revision: 1,
+              payload: {
+                regularGrid: {
+                  dimensionsXYZ: [4, 4, 4],
+                  voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  dtype: 'int16',
+                },
+                computeAssetId: 'asset-vol-lru',
+                modality: 'CT',
+                intensityUnit: 'HU',
+              },
+              assetBindings: [],
+            },
+            assets: [{ assetId: 'asset-vol-lru', byteLength: rawVolume.byteLength }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/assets/asset-vol-lru')) {
+        const rangeHeader = new Headers(init?.headers).get('range')
+        if (rangeHeader) {
+          const match = /bytes=(\d+)-(\d+)/.exec(rangeHeader)
+          if (match) {
+            const start = Number(match[1])
+            const end = Number(match[2])
+            return new Response(rawVolume.slice(start, end + 1), {
+              status: 206,
+              headers: { 'content-range': `bytes ${start}-${end}/${rawVolume.byteLength}` },
+            })
+          }
+        }
+        return new Response(sliceBytes, { status: 200 })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { input?: Record<string, unknown> }
+        readMaskInputs.push(parsed.input ?? {})
+        const editedSlice = new Uint8Array(16).fill(1)
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            empty: false,
+            encoding: 'u8-base64',
+            rowStrideBytes: 4,
+            dataBase64: bytesToBase64(editedSlice),
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-lru/core',
+      workspaceId: 'ws-ms-1',
+    })
+    // Budget allows at most 2 masks (each 4*4*4 = 64 bytes -> 128 bytes cap)
+    const store = new NativeVolumeStore({
+      client,
+      projectId: 'proj-lru',
+      volumeRef: { id: 'vol-lru', revision: 1 },
+      maxMaskCacheBytes: 128,
+    })
+    await store.startHydration(0.5)
+
+    store.setSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1', new Uint8Array(64))
+    store.setSegmentMask3D({ id: 'seg-b', revision: 1 }, 's1', new Uint8Array(64))
+    expect(store.getMaskCacheStats().entryCount).toBe(2)
+    expect(store.getMaskCacheStats().totalBytes).toBe(128)
+
+    // Touch seg-a so seg-b becomes LRU, then insert seg-c -> seg-b must be evicted
+    expect(store.getSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1')).not.toBeNull()
+    store.setSegmentMask3D({ id: 'seg-c', revision: 1 }, 's1', new Uint8Array(64))
+    expect(store.getMaskCacheStats().entryCount).toBe(2)
+    expect(store.getSegmentMask3D({ id: 'seg-b', revision: 1 }, 's1')).toBeNull()
+    expect(store.getSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1')).not.toBeNull()
+
+    // Incremental single-slice axial refresh: only 1 zSlice request, old revision evicted
+    await store.refreshSegmentAfterEdit({
+      prevSegRef: { id: 'seg-a', revision: 1 },
+      nextSegRef: { id: 'seg-a', revision: 2 },
+      segmentId: 's1',
+      plane: 'axial',
+      sliceIndex: 2,
+    })
+    expect(readMaskInputs).toHaveLength(1)
+    expect(readMaskInputs[0]).toMatchObject({ zSlice: 2, segmentId: 's1' })
+    expect(readMaskInputs[0]?.zRange).toBeUndefined()
+    expect(store.getSegmentMask3D({ id: 'seg-a', revision: 1 }, 's1')).toBeNull()
+    const updated = store.getSegmentMask3D({ id: 'seg-a', revision: 2 }, 's1')
+    expect(updated).not.toBeNull()
+    expect(updated![2 * 16]).toBe(1)
+    expect(updated![0]).toBe(0)
+
+    store.dispose()
+  })
+
+  it('prunes removed GPU buffers and recovers from webglcontextlost in NativeSurface3DRenderer (#1165)', () => {
+    const deleteBuffer = vi.fn()
+    const deleteVertexArray = vi.fn()
+    const deleteProgram = vi.fn()
+    const drawElements = vi.fn()
+    const uniform3f = vi.fn()
+    const listeners = new Map<string, Set<(event: Event) => void>>()
+
+    const fakeGl = {
+      VERTEX_SHADER: 1,
+      FRAGMENT_SHADER: 2,
+      LINK_STATUS: 3,
+      ARRAY_BUFFER: 4,
+      ELEMENT_ARRAY_BUFFER: 5,
+      STATIC_DRAW: 6,
+      DYNAMIC_DRAW: 7,
+      FLOAT: 8,
+      UNSIGNED_INT: 9,
+      TRIANGLES: 10,
+      LINES: 11,
+      COLOR_BUFFER_BIT: 12,
+      DEPTH_BUFFER_BIT: 13,
+      DEPTH_TEST: 14,
+      BLEND: 15,
+      SRC_ALPHA: 16,
+      ONE_MINUS_SRC_ALPHA: 17,
+      createShader: () => ({}),
+      shaderSource: vi.fn(),
+      compileShader: vi.fn(),
+      createProgram: () => ({}),
+      attachShader: vi.fn(),
+      linkProgram: vi.fn(),
+      deleteShader: vi.fn(),
+      getProgramParameter: () => true,
+      deleteProgram,
+      createVertexArray: () => ({}),
+      createBuffer: () => ({}),
+      bindVertexArray: vi.fn(),
+      bindBuffer: vi.fn(),
+      bufferData: vi.fn(),
+      bufferSubData: vi.fn(),
+      enableVertexAttribArray: vi.fn(),
+      vertexAttribPointer: vi.fn(),
+      deleteVertexArray,
+      deleteBuffer,
+      viewport: vi.fn(),
+      clearColor: vi.fn(),
+      clear: vi.fn(),
+      enable: vi.fn(),
+      blendFunc: vi.fn(),
+      useProgram: vi.fn(),
+      getUniformLocation: (_prog: unknown, name: string) => name,
+      uniformMatrix4fv: vi.fn(),
+      uniform3f,
+      uniform1i: vi.fn(),
+      uniform1f: vi.fn(),
+      depthMask: vi.fn(),
+      drawElements,
+      drawArrays: vi.fn(),
+    }
+
+    const fakeCanvas = {
+      getContext: () => fakeGl,
+      addEventListener: (type: string, cb: (event: Event) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(cb)
+      },
+      removeEventListener: (type: string, cb: (event: Event) => void) => {
+        listeners.get(type)?.delete(cb)
+      },
+    } as unknown as HTMLCanvasElement
+
+    const onContextRestored = vi.fn()
+    const renderer = new NativeSurface3DRenderer(fakeCanvas, { onContextRestored })
+    const surface = {
+      version: 1,
+      vertexCount: 3,
+      triangleCount: 1,
+      flags: 1,
+      vertices: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      boundsMin: [0, 0, 0] as const,
+      boundsMax: [10, 10, 0] as const,
+    }
+    const orbit = { azimuthRad: 0, elevationRad: 0.2, zoomFactor: 1 }
+
+    renderer.render({
+      width: 200,
+      height: 200,
+      layers: [{ id: 'seg-1', surface, colorRgb: [56, 189, 248], opacity: 0.9, visible: true }],
+      orbit,
+      style: 'standard',
+    })
+    expect(renderer.uploadedLayerCount).toBe(1)
+    expect(drawElements).toHaveBeenCalledTimes(1)
+    // Camera world position uniform is passed for view-dependent specular shading
+    expect(uniform3f).toHaveBeenCalledWith('uCameraPos', expect.any(Number), expect.any(Number), expect.any(Number))
+
+    // Removing the layer prunes its GPU VAO & buffers immediately
+    renderer.render({ width: 200, height: 200, layers: [], orbit, style: 'standard' })
+    expect(renderer.uploadedLayerCount).toBe(0)
+    expect(deleteVertexArray).toHaveBeenCalledTimes(1)
+    expect(deleteBuffer).toHaveBeenCalledTimes(4)
+
+    // Context lost suppresses rendering; context restored rebuilds shader and triggers callback
+    const lostEvent = { preventDefault: vi.fn() } as unknown as Event
+    for (const cb of listeners.get('webglcontextlost') ?? []) cb(lostEvent)
+    expect(lostEvent.preventDefault).toHaveBeenCalledTimes(1)
+    renderer.render({
+      width: 200,
+      height: 200,
+      layers: [{ id: 'seg-1', surface, colorRgb: [56, 189, 248], opacity: 0.9, visible: true }],
+      orbit,
+      style: 'standard',
+    })
+    expect(drawElements).toHaveBeenCalledTimes(1)
+
+    for (const cb of listeners.get('webglcontextrestored') ?? []) cb({} as Event)
+    expect(onContextRestored).toHaveBeenCalledTimes(1)
+    renderer.render({
+      width: 200,
+      height: 200,
+      layers: [{ id: 'seg-1', surface, colorRgb: [56, 189, 248], opacity: 0.9, visible: true }],
+      orbit,
+      style: 'standard',
+    })
+    expect(drawElements).toHaveBeenCalledTimes(2)
+    renderer.dispose()
+    expect(deleteProgram).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets stale state across projects, auto-loads persisted 3D meshes, exposes scissors-keep, and uses ASCII defaults (#1165)', async () => {
+    const inspectedSegmentsByProject: Array<{ projectId: string; segId: string }> = []
+    const rawVol = new Uint8Array(4 * 4 * 4 * 2)
+    // Valid MSBG v1 buffer with 3 vertices + 1 triangle
+    const msbgBuf = new ArrayBuffer(24 + 3 * 3 * 4 + 3 * 3 * 4 + 3 * 4)
+    const msbgBytes = new Uint8Array(msbgBuf)
+    msbgBytes.set([0x4d, 0x53, 0x42, 0x47], 0)
+    const msbgView = new DataView(msbgBuf)
+    msbgView.setUint32(4, 1, true)
+    msbgView.setUint32(8, 3, true)
+    msbgView.setUint32(12, 1, true)
+    msbgView.setUint32(16, 1, true)
+    msbgView.setFloat32(24 + 12, 10, true)
+    msbgView.setFloat32(24 + 28, 10, true)
+    msbgView.setUint32(24 + 72, 0, true)
+    msbgView.setUint32(24 + 76, 1, true)
+    msbgView.setUint32(24 + 80, 2, true)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const body = init?.body ? JSON.parse(String(init.body)) as { projectId?: string; input?: Record<string, unknown> } : {}
+      if (url.includes('/v1/operations/project.list')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            items: [
+              { projectId: 'proj-a', name: '项目A' },
+              { projectId: 'proj-b', name: '项目B' },
+            ],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/project.inspect')) {
+        if (body.projectId === 'proj-a') {
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              project: { projectId: 'proj-a', name: '项目A' },
+              artifacts: [
+                { artifact: { id: 'vol-a', kind: 'volume', name: 'CT-A' }, pinnedRef: { id: 'vol-a', revision: 1 } },
+                { artifact: { id: 'seg-a', kind: 'segmentation', name: 'Seg-A' }, pinnedRef: { id: 'seg-a', revision: 1 } },
+                {
+                  artifact: { id: 'mesh-a', kind: 'mesh', name: 'Liver Mesh' },
+                  pinnedRef: { id: 'mesh-a', revision: 1 },
+                  payload: { sourceSegmentation: { id: 'seg-a', revision: 1 } },
+                },
+              ],
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            project: { projectId: 'proj-b', name: '项目B' },
+            artifacts: [
+              { artifact: { id: 'vol-b', kind: 'volume', name: 'CT-B' }, pinnedRef: { id: 'vol-b', revision: 1 } },
+            ],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/artifacts/vol-a/revisions/1') || url.includes('/v1/artifacts/vol-b/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: url.includes('vol-a') ? 'vol-a' : 'vol-b', kind: 'volume' },
+            revision: {
+              revision: 1,
+              payload: {
+                regularGrid: {
+                  dimensionsXYZ: [4, 4, 4],
+                  voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  dtype: 'int16',
+                },
+                computeAssetId: 'asset-vol-raw',
+              },
+              assetBindings: [],
+            },
+            assets: [{ assetId: 'asset-vol-raw', byteLength: rawVol.byteLength }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/artifacts/mesh-a/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'mesh-a', kind: 'mesh', name: 'Liver Mesh' },
+            revision: {
+              revision: 1,
+              payload: {
+                sourceSegmentation: { id: 'seg-a', revision: 1 },
+                segmentId: 'liver',
+                label: 'Liver',
+                isEmpty: false,
+                vertexCount: 3,
+                triangleCount: 1,
+                surfaceAreaMm2: 120,
+                meshEnclosedVolumeMm3: 500,
+                sourceMaskVolumeMm3: 500,
+                sourceMaskVolumeMl: 0.5,
+                boundsLPS: [0, 10, 0, 10, 0, 10],
+                binaryGeometryAssetRef: { assetId: 'asset-mesh-a' },
+                vtpAssetRef: { assetId: 'asset-vtp-a' },
+              },
+              assetBindings: [],
+            },
+            assets: [],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/assets/asset-mesh-a')) {
+        return new Response(msbgBytes, { status: 200 })
+      }
+      if (url.includes('/v1/assets/asset-vol-raw')) {
+        const rangeHeader = new Headers(init?.headers).get('range')
+        const m = rangeHeader ? /bytes=(\d+)-(\d+)/.exec(rangeHeader) : null
+        if (m) {
+          return new Response(rawVol.slice(Number(m[1]), Number(m[2]) + 1), { status: 206 })
+        }
+        return new Response(rawVol, { status: 200 })
+      }
+      if (url.includes('/v1/operations/segmentation.inspect')) {
+        const seg = (body.input?.segmentation ?? {}) as { id?: string }
+        inspectedSegmentsByProject.push({ projectId: body.projectId ?? '', segId: seg.id ?? '' })
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            segments: [{ segmentId: 'liver', segmentNumber: 1, label: 'Liver', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        return new Response(JSON.stringify({ ok: true, data: { empty: true, encoding: 'u8-base64', rowStrideBytes: 4, dataBase64: '' } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const spatialSession = makeSpatialSession({ readOnly: false })
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: spatialSession.coreProxyBasePath,
+      workspaceId: spatialSession.workspaceId,
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ResearchWorkbench
+          client={client}
+          locale="zh-CN"
+          readOnly={false}
+          spatialSession={spatialSession}
+        />
+      </QueryClientProvider>,
+    )
+
+    // Open project A's volume, select seg-a, verify mesh-a button exists and auto-hydrates
+    fireEvent.click(await screen.findByTestId('ms-volume-item-vol-a'))
+    await waitFor(() => expect(screen.getByTestId('mpr-tool-scissors-keep')).toBeTruthy())
+    expect(screen.getByTestId('ms-mesh-item-mesh-a')).toBeTruthy()
+    fireEvent.click(screen.getByText('Seg-A'))
+    await waitFor(() => expect(inspectedSegmentsByProject).toContainEqual({ projectId: 'proj-a', segId: 'seg-a' }))
+
+    // Switch back to directory and open project B -> proj-b must NEVER inspect stale seg-a
+    fireEvent.click(screen.getByTestId('ms-back-to-hub-btn'))
+    const projBCard = await screen.findByTestId('ms-project-card-proj-b')
+    fireEvent.click(projBCard.querySelector('button')!)
+    await waitFor(() => expect(screen.getByText('vol-b@1')).toBeTruthy())
+    expect(inspectedSegmentsByProject.some(e => e.projectId === 'proj-b' && e.segId === 'seg-a')).toBe(false)
+
+    // Verify blank-mask fallback suffix when CompressionStream is absent
+    const originalCompressionStream = globalThis.CompressionStream
+    vi.stubGlobal('CompressionStream', undefined)
+    try {
+      const uncompressed = await createBlankNiftiMaskAsset({
+        dimensionsXYZ: [2, 2, 2],
+        voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        dtype: 'uint8',
+      })
+      expect(uncompressed.compressed).toBe(false)
+      expect(uncompressed.fileName).toBe('blank.nii')
+    } finally {
+      vi.stubGlobal('CompressionStream', originalCompressionStream)
+    }
+
+    // Verify GeometryPanel uses bounding-box diagonal label rather than misleading "最大径"
+    render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-a', revision: 1 }}
+        errorMessage={null}
+        exportAllowed
+        locale="zh-CN"
+        measurements={[]}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly={false}
+        segmentStats={{
+          liver: { voxelCount: 100, meanHu: 55, stdHu: 8, boundingDiagonalMm: 24.5 },
+        }}
+        segments={[{ segmentId: 'liver', segmentNumber: 1, label: 'Liver', voxelCount: 100, volumeMm3: 100, volumeMl: 0.1 }]}
+        surfaceQueue={{}}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    expect(screen.getByText(/外包对角线 24\.5 mm/)).toBeTruthy()
+    expect(screen.queryByText(/最大径/)).toBeNull()
+
+    // Verify ImportImagingDialog uses ASCII-compatible default segment label
+    render(
+      <ImportImagingDialog
+        client={client}
+        locale="zh-CN"
+        onImported={vi.fn()}
+        onOpenChange={vi.fn()}
+        open
+        projectId="proj-a"
+        volumeArtifacts={[{ id: 'vol-a', kind: 'volume', name: 'CT-A', latestRevision: 1, pinnedRef: { id: 'vol-a', revision: 1 } }]}
+      />,
+    )
+    fireEvent.click(screen.getByText('分割掩膜 (NIfTI / SEG)'))
+    const labelInput = await screen.findByLabelText('解剖/病灶标签名') as HTMLInputElement
+    expect(labelInput.value).toBe('Target_Lesion')
+  })
+
+  it('reuses cached offscreen base bitmap in MprViewport without re-running extractPlaneHu on crosshair-only updates (#1165)', async () => {
+    const rawVol = new Uint8Array(4 * 4 * 4 * 2)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/artifacts/vol-cache/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'vol-cache', kind: 'volume' },
+            revision: {
+              revision: 1,
+              payload: {
+                regularGrid: {
+                  dimensionsXYZ: [4, 4, 4],
+                  voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  dtype: 'int16',
+                },
+                computeAssetId: 'asset-cache',
+              },
+              assetBindings: [],
+            },
+            assets: [{ assetId: 'asset-cache', byteLength: rawVol.byteLength }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      const rangeHeader = new Headers(init?.headers).get('range')
+      const m = rangeHeader ? /bytes=(\d+)-(\d+)/.exec(rangeHeader) : null
+      if (m) {
+        return new Response(rawVol.slice(Number(m[1]), Number(m[2]) + 1), { status: 206 })
+      }
+      return new Response(rawVol, { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-cache/core',
+      workspaceId: 'ws-ms-1',
+    })
+    const store = new NativeVolumeStore({
+      client,
+      projectId: 'proj-cache',
+      volumeRef: { id: 'vol-cache', revision: 1 },
+    })
+    await store.startHydration(0.5)
+    const extractSpy = vi.spyOn(store, 'extractPlaneHu')
+
+    const { rerender } = render(
+      <NativeMprViewer
+        crosshairOverride={[1, 1, 2]}
+        locale="zh-CN"
+        readOnly={false}
+        store={store}
+      />,
+    )
+    const initialAxialCalls = extractSpy.mock.calls.filter(c => c[0] === 'axial').length
+    expect(initialAxialCalls).toBeGreaterThanOrEqual(1)
+
+    // Move crosshair within the same axial slice (z=2 unchanged) -> axial base bitmap must not recompute
+    rerender(
+      <NativeMprViewer
+        crosshairOverride={[3, 2, 2]}
+        locale="zh-CN"
+        readOnly={false}
+        store={store}
+      />,
+    )
+    const afterAxialCalls = extractSpy.mock.calls.filter(c => c[0] === 'axial').length
+    expect(afterAxialCalls).toBe(initialAxialCalls)
+    store.dispose()
+  })
+
+  it('streams binary tar archives, never silently overrides review policy on 403/409, and wires worker recovery + forceReconnect (#1166)', async () => {
+    const calledUrls: string[] = []
+    let importContentType: string | null = null
+    let importBodyLen = 0
+    let setPolicyCalls = 0
+    let recoverCalls = 0
+    let lastSessionBody = ''
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      calledUrls.push(url)
+      if (url.includes('/v1/projects/import')) {
+        importContentType = new Headers(init?.headers).get('content-type')
+        importBodyLen = init?.body instanceof Uint8Array ? init.body.byteLength : 0
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { projectId: 'proj-bin', projectName: 'Binary Imported' },
+        }), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/review.approve')) {
+        return new Response(JSON.stringify({
+          ok: false,
+          error: { code: 'PERMISSION_DENIED', message: 'Self-approval forbidden by dual-reviewer policy' },
+        }), { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/operations/review.setPolicy')) {
+        setPolicyCalls += 1
+        return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+      }
+      if (url.includes('/v1/worker/recover')) {
+        recoverCalls += 1
+        return new Response(JSON.stringify({ ok: true, data: { recovered: true } }), { status: 200 })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/status')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          state: 'ready',
+          available: true,
+          clinicalBridgeAvailable: true,
+          pythonWorkerAvailable: true,
+          pythonWorkerStatus: 'ready',
+          degradedReasonCode: null,
+          degradedMessage: null,
+          writeAllowed: true,
+          exportAllowed: true,
+          assistantEnabled: false,
+          activeLeaseCount: 1,
+          allowedEmbedOrigins: [],
+          workspaceIsolation: 'zone-2-medical-spatial',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/sessions')) {
+        lastSessionBody = String(init?.body ?? '')
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: `lease-${calledUrls.length}`, readOnly: false })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-sec/core',
+      workspaceId: 'ws-ms-1',
+    })
+
+    // 1. Binary tar import uses raw application/x-tar rather than Base64 JSON
+    const tarRes = await client.importProjectArchive({
+      bytes: new Uint8Array([1, 2, 3, 4, 5]),
+      projectName: 'Binary Imported',
+    })
+    expect(tarRes.projectId).toBe('proj-bin')
+    expect(importContentType).toBe('application/x-tar')
+    expect(importBodyLen).toBe(5)
+    expect(calledUrls.some(u => u.includes('/v1/operations/project.import'))).toBe(false)
+
+    // 2. approveReview rejects without silently calling review.setPolicy
+    await expect(
+      client.approveReview({
+        projectId: 'proj-bin',
+        review: {
+          reviewId: 'rev-1',
+          draftId: 'draft-1',
+          artifactId: 'seg-1',
+          status: 'pending',
+          base: { id: 'seg-1', revision: 1 },
+          baseApproved: null,
+          candidate: { id: 'seg-1', revision: 2 },
+          comparisonBaseline: { id: 'seg-1', revision: 1 },
+          contentHash: 'a'.repeat(64),
+          validationId: 'val-1',
+          submittedBy: 'researcher',
+          submittedAt: '2026-12-30T00:00:00.000Z',
+          summary: {
+            changedSegmentCount: 1,
+            totalAddedVoxels: 10,
+            totalRemovedVoxels: 0,
+            netVolumeDeltaMl: 0.1,
+            changedSlicesCount: 1,
+          },
+        },
+      }),
+    ).rejects.toThrow('Self-approval forbidden')
+    expect(setPolicyCalls).toBe(0)
+
+    // 3. Workbench header wires Recover Worker and Reconnect(forceReconnect: true)
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MedicalSpatialWorkbench locale="zh-CN" session={makeSessionContext()} />
+      </QueryClientProvider>,
+    )
+    const launchBtn = await screen.findByTestId('medical-spatial-launch-btn')
+    await waitFor(() => expect((launchBtn as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(launchBtn)
+
+    const recoverBtn = await screen.findByTestId('medical-spatial-recover-worker-btn')
+    fireEvent.click(recoverBtn)
+    await waitFor(() => expect(recoverCalls).toBe(1))
+
+    fireEvent.click(screen.getByTestId('medical-spatial-reconnect-btn'))
+    await waitFor(() => expect(lastSessionBody).toContain('"forceReconnect":true'))
+  })
+
+  it('maps sagittal-acquired MRI and oblique affines cleanly, fills non-HU unloaded slices with 0, and computes percentile auto W/L (#1167)', async () => {
+    // Sagittal-acquired brain MRI: i -> +P, j -> +I (-S), k -> +L
+    const sagMriGrid: RegularGrid = {
+      dimensionsXYZ: [6, 8, 4],
+      voxelToWorld: [
+        0, 0, 1.5, -30,
+        1.0, 0, 0, -40,
+        0, -1.0, 0, 50,
+        0, 0, 0, 1,
+      ],
+      dtype: 'float32',
+    }
+    const mapping = resolveGridAxisMapping(sagMriGrid)
+    expect(mapping).toEqual({ lrAxis: 2, apAxis: 0, siAxis: 1, isOblique: false })
+
+    const axDesc = describePlaneGeometry(sagMriGrid, 'axial')
+    expect(axDesc.sliceAxis).toBe(1)
+    expect(axDesc.uAxis).toBe(2)
+    expect(axDesc.vAxis).toBe(0)
+    expect(axDesc.width).toBe(4)
+    expect(axDesc.height).toBe(6)
+    expect(axDesc.sliceCount).toBe(8)
+    expect(axDesc.orientationLabels).toEqual({ left: 'R', right: 'L', top: 'A', bottom: 'P' })
+    expect(corePlaneForSliceAxis(axDesc.sliceAxis)).toBe('coronal')
+
+    const corDesc = describePlaneGeometry(sagMriGrid, 'coronal')
+    expect(corDesc.orientationLabels).toEqual({ left: 'R', right: 'L', top: 'S', bottom: 'I' })
+
+    const sagDesc = describePlaneGeometry(sagMriGrid, 'sagittal')
+    expect(sagDesc.orientationLabels).toEqual({ left: 'A', right: 'P', top: 'S', bottom: 'I' })
+
+    // Round-trip voxel <-> plane pixel on non-axial MRI
+    const sampleVox: [number, number, number] = [3, 5, 2]
+    const [u, v] = voxelToPlanePixel(sagMriGrid, 'axial', sampleVox)
+    expect(planePixelToVoxel(sagMriGrid, 'axial', sampleVox[axDesc.sliceAxis], u, v)).toEqual(sampleVox)
+
+    // Oblique 20-degree gantry tilt detected cleanly
+    const theta = (20 * Math.PI) / 180
+    const obliqueGrid: RegularGrid = {
+      dimensionsXYZ: [4, 4, 4],
+      voxelToWorld: [
+        1, 0, 0, 0,
+        0, Math.cos(theta), -Math.sin(theta), 0,
+        0, Math.sin(theta), Math.cos(theta), 0,
+        0, 0, 0, 1,
+      ],
+      dtype: 'int16',
+    }
+    expect(resolveGridAxisMapping(obliqueGrid).isOblique).toBe(true)
+    expect(describePlaneGeometry(obliqueGrid, 'axial').isOblique).toBe(true)
+
+    // Non-HU MRI volume store: unloaded slices fill with 0 (not -1000) and autoWindowLevel is computed
+    const [nx, ny, nz] = sagMriGrid.dimensionsXYZ
+    const f32 = new Float32Array(nx * ny * nz)
+    for (let i = 0; i < f32.length; i += 1) f32[i] = 100 + (i % 40) * 10
+    const mriBytes = new Uint8Array(f32.buffer)
+    let rangeCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/artifacts/vol-mri/revisions/1')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            artifact: { id: 'vol-mri', kind: 'volume', name: 'Brain T1' },
+            revision: {
+              revision: 1,
+              payload: {
+                modality: 'MR',
+                intensityUnit: 'arbitrary',
+                computeAssetId: 'asset-mri-1',
+                regularGrid: sagMriGrid,
+                arrayDescriptor: { dtype: 'float32', byteOffset: 0 },
+              },
+              assetBindings: [{ role: 'volume-data', asset: { assetId: 'asset-mri-1' } }],
+            },
+            assets: [{ assetId: 'asset-mri-1' }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/assets/asset-mri-1')) {
+        rangeCalls += 1
+        // Hold second batch so we can observe unloaded slice fill = 0 during partial hydration
+        if (rangeCalls > 1) {
+          return new Response(null, { status: 503 })
+        }
+        return sliceRangeResponse(mriBytes, new Headers(init?.headers).get('range'))
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-mri/core',
+      workspaceId: 'ws-ms-1',
+    })
+    const store = new NativeVolumeStore({
+      client,
+      projectId: 'research',
+      volumeRef: { id: 'vol-mri', revision: 1 },
+    })
+    await store.startHydration(0.5)
+    const snap = store.getSnapshot()
+    expect(snap.firstSliceReady).toBe(true)
+    expect(snap.autoWindowLevel).not.toBeNull()
+    expect(snap.autoWindowLevel!.width).toBeGreaterThan(50)
+    // Extract anatomical axial slice (whose uAxis = k=2) while only 1 k-slice is loaded: unloaded columns are 0, never -1000
+    const axialSlice = store.extractPlaneHu('axial', 2)
+    expect(axialSlice).not.toBeNull()
+    expect(Array.from(axialSlice!)).toContain(0)
+    expect(Array.from(axialSlice!)).not.toContain(-1000)
+    store.dispose()
+  })
+
+  it('serializes MSBG meshes to STL/OBJ, invokes standard single-artifact exports, and parses/resumes SSE streams with Last-Event-ID (#1167)', async () => {
+    // 1. STL & OBJ serializers
+    const fakeSurface = {
+      version: 1,
+      vertexCount: 3,
+      triangleCount: 1,
+      flags: 1,
+      vertices: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      boundsMin: [0, 0, 0] as const,
+      boundsMax: [10, 10, 0] as const,
+    }
+    const stl = serializeMsbgToBinaryStl(fakeSurface, 'Lesion')
+    expect(stl.byteLength).toBe(84 + 50)
+    expect(new DataView(stl.buffer).getUint32(80, true)).toBe(1)
+    const obj = serializeMsbgToObj(fakeSurface, 'Lesion')
+    expect(obj).toContain('o Lesion')
+    expect(obj).toContain('f 1//1 2//2 3//3')
+
+    // 2. SSE parser handles chunk boundaries & Last-Event-ID reconnect before falling back
+    const parser = new SseStreamParser()
+    expect(parser.feed('id: 7\nevent: review.approved\nda')).toEqual([])
+    const parsedFrames = parser.feed('ta: {"projectId":"p1","payload":{"reviewId":"r1"}}\n\n')
+    expect(parsedFrames).toHaveLength(1)
+    expect(parsedFrames[0]).toMatchObject({ id: 7, eventType: 'review.approved', projectId: 'p1' })
+
+    const seenLastEventIds: Array<string | null> = []
+    let sseAttempt = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/events')) {
+        sseAttempt += 1
+        seenLastEventIds.push(new Headers(init?.headers).get('last-event-id'))
+        if (sseAttempt === 1) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('id: 12\nevent: artifact.updated\ndata: {"projectId":"p1"}\n\n'))
+              controller.close()
+            },
+          })
+          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        return new Response('unavailable', { status: 503 })
+      }
+      if (url.includes('/v1/operations/export.volumeNifti')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            niftiAsset: { assetId: 'asset-vol-nii' },
+            files: [{ role: 'nifti-volume', fileName: 'vol.nii.gz', asset: { assetId: 'asset-vol-nii' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/export.nifti')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            files: [{ role: 'nifti-segment-mask', fileName: 'seg1.nii.gz', segmentId: 'seg-1', asset: { assetId: 'asset-seg-nii' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/export.seg')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            dicomAsset: { assetId: 'asset-seg-dcm' },
+            files: [{ role: 'dicom-binary-seg', fileName: 'seg.dcm', asset: { assetId: 'asset-seg-dcm' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/export.mesh')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            vtpAsset: { assetId: 'asset-mesh-vtp' },
+            files: [{ role: 'formal-surface-vtp', fileName: 'lesion.vtp', asset: { assetId: 'asset-mesh-vtp' } }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/assets/asset-')) {
+        return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-exp/core',
+      workspaceId: 'ws-ms-1',
+    })
+    const volExp = await client.exportVolumeNifti({ projectId: 'p1', volume: { id: 'v1', revision: 1 } })
+    expect(volExp.fileName).toBe('vol.nii.gz')
+    const segNii = await client.exportSegmentationNifti({ projectId: 'p1', segmentation: { id: 's1', revision: 1 } })
+    expect(segNii[0]?.fileName).toBe('seg1.nii.gz')
+    const segDcm = await client.exportSegmentationDicomSeg({ projectId: 'p1', segmentation: { id: 's1', revision: 1 } })
+    expect(segDcm.fileName).toBe('seg.dcm')
+    const meshVtp = await client.exportFormalMesh({ projectId: 'p1', mesh: { id: 'm1', revision: 1 } })
+    expect(meshVtp.fileName).toBe('lesion.vtp')
+
+    const receivedEvents: string[] = []
+    const states: string[] = []
+    await client.subscribeWorkspaceEvents({
+      projectId: 'p1',
+      maxReconnectAttempts: 1,
+      retryDelayMs: 20,
+      onEvent: evt => receivedEvents.push(`${evt.id}:${evt.eventType}`),
+      onConnectionChange: st => states.push(st),
+    })
+    expect(receivedEvents).toEqual(['12:artifact.updated'])
+    expect(seenLastEventIds[0]).toBeNull()
+    expect(seenLastEventIds[1]).toBe('12')
+    expect(states).toContain('connected')
+    expect(states[states.length - 1]).toBe('fallback')
+  })
+
+  it('supports multi-segment Review Diff, comment replies, saved scenes, and historical revision restore (#1167)', async () => {
+    const calledOps: string[] = []
+    const maskReadSegs: string[] = []
+    const captured: {
+      savedScene?: Record<string, unknown> | undefined
+      restoredFrom?: Record<string, unknown> | undefined
+    } = {}
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const bodyObj = typeof init?.body === 'string' ? JSON.parse(init.body) as { input?: Record<string, unknown> } : {}
+      const opMatch = /\/v1\/operations\/([^?]+)/.exec(url)
+      if (opMatch) calledOps.push(decodeURIComponent(opMatch[1]!))
+
+      if (url.includes('/v1/operations/comment.reply')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            commentId: bodyObj.input?.commentId,
+            reply: { replyId: 'rep-1', message: bodyObj.input?.message, authorId: 'doc-1', createdAt: '2026-12-30T01:00:00Z' },
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/scene.save')) {
+        captured.savedScene = bodyObj.input
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            scene: { id: 'scene-1', revision: 1 },
+            name: bodyObj.input?.name,
+            description: null,
+            volumeRef: bodyObj.input?.volumeRef,
+            segmentationRef: bodyObj.input?.segmentationRef ?? null,
+            viewport: bodyObj.input?.viewport,
+            savedAt: '2026-12-30T01:05:00Z',
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/scene.list')) {
+        return new Response(JSON.stringify({ ok: true, data: { items: [] } }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/history.diff')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            unchanged: false,
+            segments: [
+              { segmentId: 'seg-a', label: 'A', unchanged: false, addedVoxels: 2, removedVoxels: 0 },
+              { segmentId: 'seg-b', label: 'B', unchanged: false, addedVoxels: 0, removedVoxels: 3 },
+            ],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/history.restore')) {
+        captured.restoredFrom = bodyObj.input
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { head: { id: 'seg-1', revision: 4 }, changed: true },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        maskReadSegs.push(String(bodyObj.input?.segmentId ?? ''))
+        return new Response(JSON.stringify({ ok: true, data: { empty: true, encoding: 'u8-base64', rowStrideBytes: 0, dataBase64: '' } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-collab/core',
+      workspaceId: 'ws-ms-1',
+    })
+
+    const reply = await client.replyToComment('p1', 'cmt-1', '已复核边界')
+    expect(reply.replyId).toBe('rep-1')
+    expect(reply.message).toBe('已复核边界')
+
+    const diff = await client.diffSegmentationRevisions('p1', { id: 'seg-1', revision: 1 }, { id: 'seg-1', revision: 3 })
+    expect(diff.segments.filter(s => !s.unchanged).map(s => s.segmentId)).toEqual(['seg-a', 'seg-b'])
+
+    const saved = await client.saveScene({
+      projectId: 'p1',
+      name: '纵隔窗截面',
+      volumeRef: { id: 'vol-1', revision: 1 },
+      segmentationRef: { id: 'seg-1', revision: 3 },
+      viewport: {
+        layout: 'mpr',
+        show3DPanel: true,
+        activePlane: 'axial',
+        crosshairVoxel: [2, 2, 2],
+        zoom: 1,
+        pan: [0, 0],
+        windowWidth: 350,
+        windowLevel: 40,
+        showOverlay: true,
+        selectedSegmentId: 'seg-a',
+        segmentAppearance: [{ segmentId: 'seg-a', visible: true, opacity: 0.8 }],
+      },
+    })
+    expect(saved.scene).toEqual({ id: 'scene-1', revision: 1 })
+    expect(captured.savedScene?.name).toBe('纵隔窗截面')
+
+    const restored = await client.restoreSegmentationRevision({
+      projectId: 'p1',
+      draftId: 'draft-1',
+      expectedHead: { id: 'seg-1', revision: 3 },
+      restoreFrom: { id: 'seg-1', revision: 1 },
+    })
+    expect(restored.head).toEqual({ id: 'seg-1', revision: 4 })
+    expect(captured.restoredFrom?.restoreFrom).toEqual({ id: 'seg-1', revision: 1 })
+
+    // Verify UI rendering of comment reply, saved scenes, and history restore controls
+    const onReply = vi.fn()
+    render(
+      <CommentsReviewPanel
+        activeDiffReviewId={null}
+        activeDraft={null}
+        busyAction={null}
+        comments={[{
+          commentId: 'cmt-1',
+          message: '请复核结节边缘',
+          status: 'open',
+          authorId: 'doc-1',
+          createdAt: '2026-12-30T00:00:00Z',
+          pointLPS: [1, 2, 3],
+          replies: [reply],
+        }]}
+        errorMessage={null}
+        locale="zh-CN"
+        onApproveReview={vi.fn()}
+        onClearPendingAnchor={vi.fn()}
+        onCreateComment={vi.fn()}
+        onJumpToComment={vi.fn()}
+        onRejectReview={vi.fn()}
+        onReplyComment={onReply}
+        onResolveComment={vi.fn()}
+        onSubmitReview={vi.fn()}
+        onToggleReviewDiff={vi.fn()}
+        pendingAnchorLps={null}
+        readOnly={false}
+        reviews={[]}
+      />,
+    )
+    expect(screen.getByTestId('ms-comment-replies-cmt-1').textContent).toContain('已复核边界')
+    fireEvent.click(screen.getByTestId('ms-comment-reply-btn-cmt-1'))
+    fireEvent.change(screen.getByTestId('ms-comment-reply-input-cmt-1'), { target: { value: '同意修订' } })
+    fireEvent.click(screen.getByTestId('ms-comment-reply-submit-cmt-1'))
+    expect(onReply).toHaveBeenCalledWith('cmt-1', '同意修订')
+
+    const onSaveScene = vi.fn()
+    const onRestoreScene = vi.fn()
+    const onRestoreRevision = vi.fn()
+    render(
+      <ResearchHistoryPanel
+        activeReplay={null}
+        activeSegmentationLatestRevision={3}
+        activeSegmentationRef={{ id: 'seg-1', revision: 3 }}
+        artifacts={[]}
+        errorMessage={null}
+        loading={false}
+        locale="zh-CN"
+        onCloseReplay={vi.fn()}
+        onRefresh={vi.fn()}
+        onReplayRun={vi.fn()}
+        onRestoreRevision={onRestoreRevision}
+        onRestoreScene={onRestoreScene}
+        onSaveScene={onSaveScene}
+        readOnly={false}
+        replayingRunId={null}
+        runs={[]}
+        scenes={[saved]}
+      />,
+    )
+    fireEvent.change(screen.getByTestId('ms-scene-name-input'), { target: { value: '肺窗对比' } })
+    fireEvent.click(screen.getByTestId('ms-scene-save-btn'))
+    expect(onSaveScene).toHaveBeenCalledWith('肺窗对比')
+    fireEvent.click(screen.getByTestId('ms-scene-restore-btn-scene-1'))
+    expect(onRestoreScene).toHaveBeenCalledWith(saved)
+    fireEvent.click(screen.getByTestId('ms-history-restore-btn'))
+    expect(onRestoreRevision).toHaveBeenCalledWith(2)
+    expect(calledOps).toEqual(['comment.reply', 'history.diff', 'scene.save', 'history.restore'])
+    expect(maskReadSegs).toEqual([])
+  })
+
+  it('wires P1 spatial post-processing operators, registration/FLIRT/resampling, surface distance, and vascular territory (#1168)', async () => {
+    const calledOps: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const opMatch = /\/v1\/operations\/([^?]+)/.exec(url)
+      const opId = opMatch ? decodeURIComponent(opMatch[1]!) : ''
+      if (opId) calledOps.push(opId)
+
+      switch (opId) {
+        case 'segmentation.morphology':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 2 }, head: { id: 'seg-1', revision: 2 }, changed: true, addedVoxelCount: 15, removedVoxelCount: 0, voxelCountAfter: 115 },
+          }), { status: 200 })
+        case 'segmentation.filterIslands':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 3 }, head: { id: 'seg-1', revision: 3 }, changed: true, keptComponentCount: 1, removedComponentCount: 2, voxelCountAfter: 90 },
+          }), { status: 200 })
+        case 'segmentation.interpolate':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 4 }, head: { id: 'seg-1', revision: 4 }, changed: true, interpolatedSliceCount: 3, addedVoxelCount: 40 },
+          }), { status: 200 })
+        case 'segmentation.regionGrow':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { segmentation: { id: 'seg-1', revision: 5 }, head: { id: 'seg-1', revision: 5 }, changed: true, grownVoxelCount: 60, grownVolumeMl: 0.45 },
+          }), { status: 200 })
+        case 'segmentation.components':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              measurement: { id: 'meas-comp-1', revision: 1 },
+              totalComponentCount: 2,
+              filteredComponentCount: 2,
+              components: [
+                { componentId: 'c1', rank: 1, voxelCount: 80, volumeMm3: 80, volumeMl: 0.08, centroidLPS: [1, 2, 3] },
+              ],
+            },
+          }), { status: 200 })
+        case 'spatial.compareGrids':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { relation: 'different-grid', sameDimensions: false, sameVoxelToWorld: false, requiresResample: true, requiresExplicitFrameTransform: true, explanation: 'Voxel spacing differs' },
+          }), { status: 200 })
+        case 'spatial.register':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { registration: { id: 'reg-1', revision: 1 }, transformType: 'rigid', finalMetricValue: -0.42, iterations: 120, inverseRoundTripMaxErrorMm: 1e-7 },
+          }), { status: 200 })
+        case 'spatial.importFlirtRegistration':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { registration: { id: 'reg-flirt-1', revision: 1 }, transformType: 'affine', determinantMovingToFixed: 1.0, inverseRoundTripMaxErrorMm: 1e-8 },
+          }), { status: 200 })
+        case 'spatial.resample':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: { output: { id: 'vol-resampled', revision: 1 }, outputKind: 'volume' },
+          }), { status: 200 })
+        case 'spatial.distance':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              measurement: { id: 'meas-dist-1', revision: 1 },
+              distanceMm: 4.75,
+              pointA: [0, 0, 0],
+              pointB: [4.75, 0, 0],
+              surfacesIntersect: false,
+              approximationMode: 'exact-continuous-triangle',
+            },
+          }), { status: 200 })
+        case 'vascular.territory':
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              territorySegmentation: { id: 'seg-terr-1', revision: 1 },
+              measurement: { id: 'meas-terr-1', revision: 1 },
+              organVolumeMl: 1200,
+              conserved: true,
+              territories: [
+                { vesselSegmentId: 'v-left', vesselLabel: 'Left Vein', territorySegmentId: 't-left', territoryLabel: 'Left Territory', volumeMl: 500, fractionOfOrgan: 0.4167 },
+                { vesselSegmentId: 'v-right', vesselLabel: 'Right Vein', territorySegmentId: 't-right', territoryLabel: 'Right Territory', volumeMl: 700, fractionOfOrgan: 0.5833 },
+              ],
+            },
+          }), { status: 200 })
+        default:
+          return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+      }
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-p1/core',
+      workspaceId: 'ws-ms-1',
+    })
+
+    const morph = await client.runSegmentationMorphology({
+      projectId: 'p1',
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 1 },
+      segmentId: 'tumor',
+      operation: 'close',
+      radiusMm: 2,
+    })
+    expect(morph.voxelCountAfter).toBe(115)
+
+    const islands = await client.runSegmentationFilterIslands({
+      projectId: 'p1',
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 2 },
+      segmentId: 'tumor',
+      mode: 'keep-largest',
+    })
+    expect(islands.removedComponentCount).toBe(2)
+
+    const interp = await client.runSegmentationInterpolate({
+      projectId: 'p1',
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 3 },
+      segmentId: 'tumor',
+    })
+    expect(interp.interpolatedSliceCount).toBe(3)
+
+    const grown = await client.runSegmentationRegionGrow({
+      projectId: 'p1',
+      volume: { id: 'vol-1', revision: 1 },
+      draftId: 'd1',
+      expectedHead: { id: 'seg-1', revision: 4 },
+      segmentId: 'tumor',
+      seedsLPS: [[10, 20, 30]],
+      method: 'connected-threshold',
+      lowerIntensity: -100,
+      upperIntensity: 150,
+      maxRadiusMm: 20,
+      maxGrowthVoxels: 10000,
+    })
+    expect(grown.grownVolumeMl).toBeCloseTo(0.45)
+
+    const comps = await client.computeSegmentationComponents({
+      projectId: 'p1',
+      segmentation: { id: 'seg-1', revision: 5 },
+      segmentId: 'tumor',
+    })
+    expect(comps.components[0]?.rank).toBe(1)
+
+    const cmp = await client.compareSpatialGrids('p1', { id: 'vol-mr', revision: 1 }, { id: 'vol-ct', revision: 1 })
+    expect(cmp.requiresResample).toBe(true)
+
+    const reg = await client.registerVolumes({
+      projectId: 'p1',
+      fixedVolume: { id: 'vol-ct', revision: 1 },
+      movingVolume: { id: 'vol-mr', revision: 1 },
+      transformType: 'rigid',
+    })
+    expect(reg.registration).toEqual({ id: 'reg-1', revision: 1 })
+
+    const flirt = await client.importFlirtRegistration({
+      projectId: 'p1',
+      fixedVolume: { id: 'vol-ct', revision: 1 },
+      movingVolume: { id: 'vol-mr', revision: 1 },
+      flirtMatrixText: '1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1',
+    })
+    expect(flirt.registration).toEqual({ id: 'reg-flirt-1', revision: 1 })
+
+    const resampled = await client.resampleSpatialArtifact({
+      projectId: 'p1',
+      source: { id: 'vol-mr', revision: 1 },
+      targetGridArtifact: { id: 'vol-ct', revision: 1 },
+      registration: reg.registration,
+      interpolation: 'linear',
+    })
+    expect(resampled.output).toEqual({ id: 'vol-resampled', revision: 1 })
+
+    const sdist = await client.computeSurfaceDistance({
+      projectId: 'p1',
+      meshA: { id: 'mesh-a', revision: 1 },
+      meshB: { id: 'mesh-b', revision: 1 },
+    })
+    expect(sdist.distanceMm).toBeCloseTo(4.75)
+
+    const terr = await client.computeVascularTerritory({
+      projectId: 'p1',
+      segmentation: { id: 'seg-1', revision: 5 },
+      organSegmentId: 'liver',
+      vesselSegmentIds: ['v-left', 'v-right'],
+    })
+    expect(terr.territories).toHaveLength(2)
+    expect(terr.conserved).toBe(true)
+
+    expect(calledOps).toEqual([
+      'segmentation.morphology',
+      'segmentation.filterIslands',
+      'segmentation.interpolate',
+      'segmentation.regionGrow',
+      'segmentation.components',
+      'spatial.compareGrids',
+      'spatial.register',
+      'spatial.importFlirtRegistration',
+      'spatial.resample',
+      'spatial.distance',
+      'vascular.territory',
+    ])
+
+    // Verify P1 controls render & invoke callbacks when writable, and stay hidden in readOnly mode
+    const onMorph = vi.fn()
+    const onIslands = vi.fn()
+    const onInterp = vi.fn()
+    const onGrow = vi.fn()
+    const onComps = vi.fn()
+    const segView = render(
+      <SegmentationPanel
+        activeDraft={null}
+        activeSegmentId="tumor"
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        busyAction={null}
+        canCreateBlank
+        componentsReport={comps}
+        crosshairLps={[10, 20, 30]}
+        editCount={0}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={vi.fn()}
+        onCreateBlankSegmentation={vi.fn()}
+        onOpenDraft={vi.fn()}
+        onRedo={vi.fn()}
+        onRenameSegment={vi.fn()}
+        onRunComponents={onComps}
+        onRunFilterIslands={onIslands}
+        onRunInterpolate={onInterp}
+        onRunMorphology={onMorph}
+        onRunRegionGrow={onGrow}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={vi.fn()}
+        overlays={[]}
+        pendingEdits={0}
+        readOnly={false}
+        segments={[{ segmentId: 'tumor', segmentNumber: 1, label: 'Tumor', voxelCount: 100, volumeMm3: 100, volumeMl: 0.1 }]}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-morph-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-islands-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-interpolate-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-components-run-btn'))
+    fireEvent.click(screen.getByTestId('ms-region-grow-run-btn'))
+    expect(onMorph).toHaveBeenCalledWith('close', 2)
+    expect(onIslands).toHaveBeenCalledWith('keep-largest', 2)
+    expect(onInterp).toHaveBeenCalledTimes(1)
+    expect(onComps).toHaveBeenCalledTimes(1)
+    expect(onGrow).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('ms-components-report').textContent).toContain('#1')
+    segView.unmount()
+
+    // Verify GeometryPanel surface distance & vascular territory sections
+    const onSurfaceDist = vi.fn()
+    const onTerritory = vi.fn()
+    const geomView = render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-1', revision: 5 }}
+        errorMessage={null}
+        exportAllowed
+        locale="zh-CN"
+        measurements={[]}
+        onComputeSurfaceDistance={onSurfaceDist}
+        onComputeVascularTerritory={onTerritory}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly={false}
+        segments={[
+          { segmentId: 'liver', segmentNumber: 1, label: 'Liver', voxelCount: 1000, volumeMm3: 1000, volumeMl: 1 },
+          { segmentId: 'v-left', segmentNumber: 2, label: 'Left Vein', voxelCount: 50, volumeMm3: 50, volumeMl: 0.05 },
+          { segmentId: 'v-right', segmentNumber: 3, label: 'Right Vein', voxelCount: 60, volumeMm3: 60, volumeMl: 0.06 },
+        ]}
+        surfaceDistanceReport={sdist}
+        surfaceQueue={{
+          liver: {
+            segmentId: 'liver',
+            status: 'ready',
+            progressPct: 100,
+            visible: true,
+            result: {
+              mesh: { id: 'mesh-a', revision: 1 },
+              segmentId: 'liver',
+              label: 'Liver',
+              isEmpty: false,
+              cacheHit: false,
+              vertexCount: 10,
+              triangleCount: 12,
+              surfaceAreaMm2: 100,
+              meshEnclosedVolumeMm3: 1000,
+              sourceMaskVolumeMm3: 1000,
+              sourceMaskVolumeMl: 1,
+              boundsLPS: [0, 10, 0, 10, 0, 10],
+              binaryGeometryAssetId: 'bin-a',
+              vtpAssetId: 'vtp-a',
+            },
+          },
+          'v-left': {
+            segmentId: 'v-left',
+            status: 'ready',
+            progressPct: 100,
+            visible: true,
+            result: {
+              mesh: { id: 'mesh-b', revision: 1 },
+              segmentId: 'v-left',
+              label: 'Left Vein',
+              isEmpty: false,
+              cacheHit: false,
+              vertexCount: 10,
+              triangleCount: 12,
+              surfaceAreaMm2: 20,
+              meshEnclosedVolumeMm3: 50,
+              sourceMaskVolumeMm3: 50,
+              sourceMaskVolumeMl: 0.05,
+              boundsLPS: [0, 5, 0, 5, 0, 5],
+              binaryGeometryAssetId: 'bin-b',
+              vtpAssetId: 'vtp-b',
+            },
+          },
+        }}
+        territoryReport={terr}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-surface-distance-btn'))
+    expect(onSurfaceDist).toHaveBeenCalledWith('liver', 'v-left')
+    expect(screen.getByTestId('ms-surface-distance-result').textContent).toContain('4.75 mm')
+    fireEvent.click(screen.getByTestId('ms-vessel-pick-v-left'))
+    fireEvent.click(screen.getByTestId('ms-vessel-pick-v-right'))
+    fireEvent.click(screen.getByTestId('ms-vascular-territory-btn'))
+    expect(onTerritory).toHaveBeenCalledWith('liver', ['v-left', 'v-right'])
+    expect(screen.getByTestId('ms-vascular-territory-result').textContent).toContain('Left Territory')
+    geomView.unmount()
+
+    // Verify RegistrationDialog invokes compareGrids & registerVolumes
+    const onRegDone = vi.fn()
+    render(
+      <RegistrationDialog
+        client={client}
+        locale="zh-CN"
+        onCompleted={onRegDone}
+        onOpenChange={vi.fn()}
+        open
+        projectId="p1"
+        registrations={[]}
+        segmentations={[]}
+        volumes={[
+          { id: 'vol-ct', kind: 'volume', name: 'CT', latestRevision: 1, pinnedRef: { id: 'vol-ct', revision: 1 } },
+          { id: 'vol-mr', kind: 'volume', name: 'MR', latestRevision: 1, pinnedRef: { id: 'vol-mr', revision: 1 } },
+        ]}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-compare-grids-btn'))
+    await waitFor(() => expect(screen.getByTestId('ms-grid-compare-result').textContent).toContain('different-grid'))
+    fireEvent.click(screen.getByTestId('ms-run-register-btn'))
+    await waitFor(() => expect(onRegDone).toHaveBeenCalled())
+  })
+
+  it('validates public AI model endpoints, preserves 0 HU threshold, locates surface-distance points, and hides write ops in readOnly mode (#1165/#1168)', async () => {
+    // 1. Public AI modelEndpoint validation rejects loopback, private IP, creds, empty & local paths
+    expect(isValidPublicAiModelEndpoint('')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('http://127.0.0.1:8088/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('http://localhost:8088/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('http://192.168.1.20:8088/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('https://user:secret@ai.example.org/infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('C:\\models\\infer')).toBe(false)
+    expect(isValidPublicAiModelEndpoint('https://ai-inference.example.org/v1/infer')).toBe(true)
+
+    // 2. Region grow preserves 0 HU lower threshold (never coerced to -200) and P1 section hidden in readOnly
+    const onGrow = vi.fn()
+    const writableSeg = render(
+      <SegmentationPanel
+        activeDraft={null}
+        activeSegmentId="tumor"
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        busyAction={null}
+        canCreateBlank
+        crosshairLps={[1, 2, 3]}
+        editCount={0}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={vi.fn()}
+        onCreateBlankSegmentation={vi.fn()}
+        onOpenDraft={vi.fn()}
+        onRedo={vi.fn()}
+        onRenameSegment={vi.fn()}
+        onRunRegionGrow={onGrow}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={vi.fn()}
+        overlays={[]}
+        pendingEdits={0}
+        readOnly={false}
+        segments={[{ segmentId: 'tumor', segmentNumber: 1, label: 'Tumor', voxelCount: 50, volumeMm3: 50, volumeMl: 0.05 }]}
+      />,
+    )
+    fireEvent.change(screen.getByLabelText('灰度下限'), { target: { value: '0' } })
+    fireEvent.change(screen.getByLabelText('灰度上限'), { target: { value: '120' } })
+    fireEvent.click(screen.getByTestId('ms-region-grow-run-btn'))
+    expect(onGrow).toHaveBeenCalledWith(expect.objectContaining({ lower: 0, upper: 120 }))
+    writableSeg.unmount()
+
+    const readOnlySeg = render(
+      <SegmentationPanel
+        activeDraft={null}
+        activeSegmentId="tumor"
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        busyAction={null}
+        canCreateBlank
+        crosshairLps={[1, 2, 3]}
+        editCount={0}
+        errorMessage={null}
+        locale="zh-CN"
+        onChangeSegmentOpacity={vi.fn()}
+        onCompactCheckpoint={vi.fn()}
+        onCreateBlankSegmentation={vi.fn()}
+        onOpenDraft={vi.fn()}
+        onRedo={vi.fn()}
+        onRenameSegment={vi.fn()}
+        onRunMorphology={vi.fn()}
+        onRunRegionGrow={vi.fn()}
+        onSelectSegment={vi.fn()}
+        onToggleSegmentVisible={vi.fn()}
+        onUndo={vi.fn()}
+        overlays={[]}
+        pendingEdits={0}
+        readOnly
+        segments={[{ segmentId: 'tumor', segmentNumber: 1, label: 'Tumor', voxelCount: 50, volumeMm3: 50, volumeMl: 0.05 }]}
+      />,
+    )
+    expect(screen.queryByTestId('ms-p1-seg-ops-section')).toBeNull()
+    readOnlySeg.unmount()
+
+    // 3. GeometryPanel locates pointA/pointB on surface distance and hides write sections in readOnly
+    const onJumpToLps = vi.fn()
+    const readyEntry = (id: string) => ({
+      segmentId: id,
+      status: 'ready' as const,
+      progressPct: 100,
+      visible: true,
+      result: {
+        mesh: { id: `mesh-${id}`, revision: 1 },
+        segmentId: id,
+        label: id,
+        isEmpty: false,
+        cacheHit: false,
+        vertexCount: 10,
+        triangleCount: 12,
+        surfaceAreaMm2: 100,
+        meshEnclosedVolumeMm3: 100,
+        sourceMaskVolumeMm3: 100,
+        sourceMaskVolumeMl: 0.1,
+        boundsLPS: [0, 10, 0, 10, 0, 10] as const,
+        binaryGeometryAssetId: `bin-${id}`,
+        vtpAssetId: `vtp-${id}`,
+      },
+    })
+    const geomWritable = render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        errorMessage={null}
+        exportAllowed
+        locale="zh-CN"
+        measurements={[]}
+        onComputeSurfaceDistance={vi.fn()}
+        onComputeVascularTerritory={vi.fn()}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToLps={onJumpToLps}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly={false}
+        segments={[
+          { segmentId: 'a', segmentNumber: 1, label: 'A', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'b', segmentNumber: 2, label: 'B', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'c', segmentNumber: 3, label: 'C', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+        ]}
+        surfaceDistanceReport={{
+          measurement: { id: 'm1', revision: 1 },
+          distanceMm: 5.5,
+          pointA: [1, 2, 3],
+          pointB: [4, 5, 6],
+          surfacesIntersect: false,
+          approximationMode: 'exact-continuous-triangle',
+        }}
+        surfaceQueue={{ a: readyEntry('a'), b: readyEntry('b') }}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('ms-surface-distance-jump-a'))
+    fireEvent.click(screen.getByTestId('ms-surface-distance-jump-b'))
+    expect(onJumpToLps).toHaveBeenNthCalledWith(1, [1, 2, 3])
+    expect(onJumpToLps).toHaveBeenNthCalledWith(2, [4, 5, 6])
+    geomWritable.unmount()
+
+    render(
+      <GeometryPanel
+        activeSegmentationRef={{ id: 'seg-1', revision: 1 }}
+        errorMessage={null}
+        exportAllowed={false}
+        locale="zh-CN"
+        measurements={[]}
+        onComputeSurfaceDistance={vi.fn()}
+        onComputeVascularTerritory={vi.fn()}
+        onComputeVolume={vi.fn()}
+        onDeleteMeasurement={vi.fn()}
+        onExportVtp={vi.fn()}
+        onJumpToMeasurement={vi.fn()}
+        onReconstructAll={vi.fn()}
+        onReconstructSegment={vi.fn()}
+        onToggleSurfaceVisible={vi.fn()}
+        readOnly
+        segments={[
+          { segmentId: 'a', segmentNumber: 1, label: 'A', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'b', segmentNumber: 2, label: 'B', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+          { segmentId: 'c', segmentNumber: 3, label: 'C', voxelCount: 10, volumeMm3: 10, volumeMl: 0.01 },
+        ]}
+        surfaceQueue={{ a: readyEntry('a'), b: readyEntry('b') }}
+        volumeBusy={false}
+        volumeReport={null}
+      />,
+    )
+    expect(screen.queryByTestId('ms-surface-distance-section')).toBeNull()
+    expect(screen.queryByTestId('ms-vascular-territory-section')).toBeNull()
+
+    // 4. Schema validation rejects malformed spatial.inspectDistance payload cleanly
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, data: { distanceMm: 'bad' } }), { status: 200 }),
+    )
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-val/core',
+      workspaceId: 'ws-ms-1',
+    })
+    await expect(client.inspectSurfaceDistance('p1', { id: 'm1', revision: 1 })).rejects.toThrow('校验失败')
   })
 
   it('decodes aligned and unaligned little-endian voxels accurately and hydrates multi-chunk volumes concurrently', async () => {

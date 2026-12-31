@@ -46,6 +46,7 @@ export function Surface3DViewport({
   const [orbit, setOrbit] = useState<CameraOrbitState>(DEFAULT_ORBIT)
   const [style, setStyle] = useState<SurfaceRenderStyle>('standard')
   const [webglSupported, setWebglSupported] = useState(true)
+  const [restoreTick, setRestoreTick] = useState(0)
 
   useEffect(() => {
     const el = containerRef.current
@@ -66,7 +67,9 @@ export function Surface3DViewport({
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    const renderer = new NativeSurface3DRenderer(canvas)
+    const renderer = new NativeSurface3DRenderer(canvas, {
+      onContextRestored: () => setRestoreTick(t => t + 1),
+    })
     rendererRef.current = renderer
     setWebglSupported(renderer.supported)
     return () => {
@@ -87,7 +90,7 @@ export function Surface3DViewport({
       canvas.height = pixelH
     }
     renderer.render({ width: pixelW, height: pixelH, layers, orbit, style, crosshairLps })
-  }, [crosshairLps, layers, orbit, size.height, size.width, style])
+  }, [crosshairLps, layers, orbit, restoreTick, size.height, size.width, style])
 
   const handlePointerDown = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return

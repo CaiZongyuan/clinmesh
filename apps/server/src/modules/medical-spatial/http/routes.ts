@@ -343,7 +343,7 @@ export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono
       if (!isAllowedMedicalSpatialCoreProxyPath(method, corePath)) {
         throw new MedicalSpatialError('MEDICAL_SPATIAL_PROXY_PATH_FORBIDDEN', '不允许访问该三维影像核心接口路径。', 403)
       }
-      const body = method === 'POST' ? await context.req.raw.arrayBuffer() : null
+      const body = method === 'POST' ? context.req.raw.body : null
       return await medicalSpatial.proxyCoreRequest({
         actor,
         leaseId,

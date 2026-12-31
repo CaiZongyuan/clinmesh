@@ -543,9 +543,11 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       return response.data
     },
     onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: changesetQueryKey })
-      await queryClient.invalidateQueries({ queryKey: actionProposalsQueryKey })
-      await onClinicalDataCommitted?.()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: changesetQueryKey }),
+        queryClient.invalidateQueries({ queryKey: actionProposalsQueryKey }),
+        onClinicalDataCommitted?.(),
+      ])
     },
   })
 
@@ -566,8 +568,10 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       return response.data
     },
     onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: changesetQueryKey })
-      await onClinicalDataCommitted?.()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: changesetQueryKey }),
+        onClinicalDataCommitted?.(),
+      ])
     },
   })
 
@@ -588,8 +592,10 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       return response.data
     },
     onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: changesetQueryKey })
-      await onClinicalDataCommitted?.()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: changesetQueryKey }),
+        onClinicalDataCommitted?.(),
+      ])
     },
   })
 
