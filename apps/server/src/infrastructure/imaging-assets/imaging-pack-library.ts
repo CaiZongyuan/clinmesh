@@ -84,7 +84,7 @@ export class ImagingPackLibrary<Asset extends ImagingPackAsset, Catalog extends 
   /**
    * 逐字节核对本地 `.data/<pack>/sources/<assetId>/<seriesIndex>/<sopInstanceUid>.dcm` 保留源实例，
    * 全部存在且字节数与 SHA-256 均与清单一致时返回按安装顺序排列的源文件路径；否则返回 undefined。
-   * 已通过核对的结果按 `(ino, size, mtimeNs, ctimeNs)` 文件指纹缓存；任意文件变动立即重新逐字节核对。
+   * 已通过核对的结果按 `(sopInstanceUid, bytes, sha256)` 预期清单校验值与磁盘 `(ino, size, mtimeNs, ctimeNs)` 文件指纹缓存；任意清单预期或文件变动立即重新逐字节核对。
    */
   async verifyRetainedSourceFiles(
     asset: Asset,
@@ -107,9 +107,19 @@ export class ImagingPackLibrary<Asset extends ImagingPackAsset, Catalog extends 
 
     let retainedFingerprint: string
     try {
-      const stats = await Promise.all(filePaths.map(async (filePath) => {
+      const stats = await Promise.all(instances.map(async (instance, index) => {
+        const filePath = filePaths[index]!
         const { ctimeNs, ino, mtimeNs, size } = await stat(filePath, { bigint: true })
-        return `${filePath}:${ino}:${size}:${mtimeNs}:${ctimeNs}`
+        return JSON.stringify([
+          instance.sopInstanceUid,
+          instance.bytes,
+          instance.sha256,
+          filePath,
+          String(ino),
+          String(size),
+          String(mtimeNs),
+          String(ctimeNs),
+        ])
       }))
       retainedFingerprint = stats.join('\n')
     } catch (error) {

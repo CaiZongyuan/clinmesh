@@ -796,5 +796,46 @@ describe('imaging asset pipeline', () => {
     const recovered = await library.verifyRetainedSourceFiles(ctAsset!, 0)
     expect(recovered).toHaveLength(3)
     expect(verifiedSpy).toHaveBeenCalledTimes(3)
+
+    // Hot-updating manifest instance sha256 or bytes while disk files and asset.output stay unchanged
+    // must invalidate the cache and reject the mismatched retained source files
+    const mismatchedShaAsset = {
+      ...ctAsset!,
+      source: {
+        ...ctAsset!.source,
+        series: ctAsset!.source.series.map((series, idx) => idx === 0
+          ? {
+              ...series,
+              instances: series.instances?.map((inst, instIdx) => instIdx === 0
+                ? { ...inst, sha256: '0'.repeat(64) }
+                : inst),
+            }
+          : series),
+      },
+    }
+    expect(await library.verifyRetainedSourceFiles(mismatchedShaAsset, 0)).toBeUndefined()
+    expect(verifiedSpy).toHaveBeenCalledTimes(4)
+
+    const mismatchedBytesAsset = {
+      ...ctAsset!,
+      source: {
+        ...ctAsset!.source,
+        series: ctAsset!.source.series.map((series, idx) => idx === 0
+          ? {
+              ...series,
+              instances: series.instances?.map((inst, instIdx) => instIdx === 0
+                ? { ...inst, bytes: inst.bytes + 1 }
+                : inst),
+            }
+          : series),
+      },
+    }
+    expect(await library.verifyRetainedSourceFiles(mismatchedBytesAsset, 0)).toBeUndefined()
+    expect(verifiedSpy).toHaveBeenCalledTimes(5)
+
+    // Original manifest checksums still re-verify cleanly
+    const reVerified = await library.verifyRetainedSourceFiles(ctAsset!, 0)
+    expect(reVerified).toHaveLength(3)
+    expect(verifiedSpy).toHaveBeenCalledTimes(6)
   })
 })
