@@ -68,6 +68,7 @@ async function createChestCt3dTestRuntime(
     imagingAssetDirectory,
     imagingCatalogDirectory,
     migrationMode: 'apply',
+    outboxRetryDelayMs: 0,
     trustedOrigins: ['http://localhost'],
   })
 }
@@ -480,6 +481,88 @@ describe('周明远一键三维胸部 CT 黄金病例（chest-ct-3d）', () => {
 
       const detail = doctorCaseDetailSchema.parse(await get(`/api/his/v1/doctor/cases/${outpatientCaseId}`, doctor))
       const ctRequest = detail.imagingRequests?.requests.find(item => item.service.examCode === 'chest-ct-plain')
+      expect(ctRequest?.status).toBe('reported')
+      expect(ctRequest?.report?.studyId).toBeTruthy()
+    }
+  })
+
+  it('当胸部 CT 报告生成已持久化为 generation-failed 时，同幂等键重放与新幂等键重试均能通过 retryImagingRequest 原地恢复出片', async (context) => {
+    for (const reuseIdempotencyKey of [true, false]) {
+      const root = await mkdtemp(join(tmpdir(), `clinmesh-chest-ct-3d-genfail-${reuseIdempotencyKey ? 'same' : 'new'}-`))
+      const runtime = await createChestCt3dTestRuntime(root, { installAssets: true })
+      context.onTestFinished(async () => {
+        await runtime.close()
+        await rm(root, { recursive: true, force: true })
+      })
+
+      const admin = await signIn(runtime)
+      const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const get = async (path: string, cookie: string) =>
+        (await runtime.app.request(path, { headers: { cookie } })).json()
+      const post = (path: string, cookie: string, body: unknown, key: string) =>
+        runtime.app.request(path, {
+          body: JSON.stringify(body),
+          headers: {
+            'content-type': 'application/json',
+            cookie,
+            'idempotency-key': key,
+            origin: 'http://localhost',
+          },
+          method: 'POST',
+        })
+
+      const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+      const selection = makeChestCt3dSelection()
+      const originalReportImaging = runtime.diagnostics.reportImagingRequest.bind(runtime.diagnostics)
+      let failAttempts = 0
+      vi.spyOn(runtime.diagnostics, 'reportImagingRequest').mockImplementation((args) => {
+        if (failAttempts < 3) {
+          failAttempts += 1
+          throw new Error('simulated persistent report generation failure')
+        }
+        return originalReportImaging(args)
+      })
+      const retrySpy = vi.spyOn(runtime.diagnostics, 'retryImagingRequest')
+
+      // 首次请求耗尽 3 次 outbox 尝试，将 CT 申请持久化置为 generation-failed 并返回 409 GOLDEN_CASE_IMAGING_REPORT_FAILED
+      const firstResp = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+        input: {
+          expectedEpoch: scenario.epoch,
+          journey: 'coronary-outpatient',
+          selection,
+        },
+      }, selection.runId)
+      expect(firstResp.status).toBe(409)
+      const firstBody = await firstResp.json() as { error: { code: string } }
+      expect(firstBody.error.code).toBe('GOLDEN_CASE_IMAGING_REPORT_FAILED')
+
+      // 确认数据库内 CT 申请确实已处于 generation-failed 状态
+      const activeRuns = coronaryActiveRunSchema.array().parse(
+        await get('/api/sim/v1/synthetic-cases/golden-pack/active', doctor),
+      )
+      expect(activeRuns).toHaveLength(1)
+      const failedDetail = doctorCaseDetailSchema.parse(
+        await get(`/api/his/v1/doctor/cases/${activeRuns[0]!.outpatientCaseId!}`, doctor),
+      )
+      expect(failedDetail.imagingRequests?.requests.find(r => r.service.examCode === 'chest-ct-plain')?.status).toBe('generation-failed')
+
+      // 故障恢复后，同幂等键重放或新幂等键重试均经 retryImagingRequest 重新入队并完成出片
+      const retryKey = reuseIdempotencyKey ? selection.runId : randomUUID()
+      const retryResp = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+        input: {
+          expectedEpoch: scenario.epoch,
+          journey: 'coronary-outpatient',
+          selection: reuseIdempotencyKey ? selection : { ...selection, runId: retryKey },
+        },
+      }, retryKey)
+      expect(retryResp.status, await retryResp.clone().text()).toBe(200)
+      expect(retrySpy).toHaveBeenCalledTimes(1)
+
+      const prepared = authoredCasePackPrepareResponseSchema.parse(await retryResp.json()).data
+      const recoveredDetail = doctorCaseDetailSchema.parse(
+        await get(`/api/his/v1/doctor/cases/${prepared.handoff!.outpatientCaseId!}`, doctor),
+      )
+      const ctRequest = recoveredDetail.imagingRequests?.requests.find(item => item.service.examCode === 'chest-ct-plain')
       expect(ctRequest?.status).toBe('reported')
       expect(ctRequest?.report?.studyId).toBeTruthy()
     }

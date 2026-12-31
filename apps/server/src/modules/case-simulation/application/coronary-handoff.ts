@@ -576,7 +576,17 @@ export class CoronaryHandoff {
       }
     }
 
-    // 7. 派发放射 outbox 直至正式胸部 CT 平扫报告发布（含有效 studyId）
+    // 7. 若上次报告生成失败已持久化为 generation-failed，先经 retryImagingRequest 重新入队后再派发 outbox
+    if (ctRequest.status === 'generation-failed') {
+      ctRequest = diagnostics.retryImagingRequest({
+        context: doctorActor,
+        expectedRequestVersion: ctRequest.version,
+        expectedVersions: { [`Task/${ctRequest.taskId}`]: ctRequest.taskVersion },
+        idempotencyKey: `chest-ct-3d-img-retry-${ctRequest.id}-v${ctRequest.version}`,
+        requestId: ctRequest.id,
+      }).data.request
+    }
+
     await this.dispatchPending?.()
     imagingState = diagnostics.imagingState(doctorActor, outpatientCaseId)
     ctRequest = imagingState.requests.find(

@@ -590,6 +590,28 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     }
   }
 
+  async #withInternalLeaseHeartbeat<T>(
+    runtime: MedicalSpatialStudioRuntime,
+    workspaceDir: string,
+    leaseId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const intervalMs = computeRenewIntervalMs(this.#config.leaseTtlMs)
+    const timer = setInterval(() => {
+      try {
+        runtime.renewLease(workspaceDir, leaseId)
+      } catch {
+        // Best-effort heartbeat; any genuine Core shutdown surfaces through the active RPC.
+      }
+    }, intervalMs)
+    timer.unref?.()
+    try {
+      return await fn()
+    } finally {
+      clearInterval(timer)
+    }
+  }
+
   async #ensureClinicalStudyImported(input: {
     readonly studyCacheKey: string
     readonly studyWorkspaceDir: string
@@ -597,11 +619,14 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     readonly runtime: MedicalSpatialStudioRuntime
     readonly dicomFiles: Parameters<MedicalSpatialStudyImporter>[0]['dicomFiles']
   }): Promise<CachedClinicalStudy> {
+    const inFlight = this.#inFlightStudyImports.get(input.studyCacheKey)
+    if (inFlight !== undefined) return inFlight
+
     const existing = await this.#readCachedStudyMeta(input.studyCacheKey, input.studyWorkspaceDir)
     if (existing !== undefined) return existing
 
-    const inFlight = this.#inFlightStudyImports.get(input.studyCacheKey)
-    if (inFlight !== undefined) return inFlight
+    const inFlightAfterRead = this.#inFlightStudyImports.get(input.studyCacheKey)
+    if (inFlightAfterRead !== undefined) return inFlightAfterRead
 
     const importPromise = (async (): Promise<CachedClinicalStudy> => {
       await mkdir(input.studyWorkspaceDir, { recursive: true })
@@ -614,14 +639,19 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       })
       let importedSucceeded = false
       try {
-        const imported = await this.#studyImporter({
-          origin: importLease.origin,
-          workspaceId: importLease.workspaceId,
-          projectId: this.#config.clinicalProjectId,
-          sessionToken: importLease.sessionToken,
-          studyCacheKey: input.studyCacheKey,
-          dicomFiles: input.dicomFiles,
-        })
+        const imported = await this.#withInternalLeaseHeartbeat(
+          input.runtime,
+          input.studyWorkspaceDir,
+          importLease.leaseId,
+          () => this.#studyImporter({
+            origin: importLease.origin,
+            workspaceId: importLease.workspaceId,
+            projectId: this.#config.clinicalProjectId,
+            sessionToken: importLease.sessionToken,
+            studyCacheKey: input.studyCacheKey,
+            dicomFiles: input.dicomFiles,
+          }),
+        )
         const meta = persistedBridgeMetaSchema.parse({
           studyCacheKey: input.studyCacheKey,
           projectId: imported.projectId,
@@ -918,16 +948,21 @@ export class MedicalSpatialService implements MedicalSpatialPort {
             'SIDECAR_UNAVAILABLE',
           )
         }
-        const imported = await this.#studyImporter({
-          origin: handoffLease.origin,
-          workspaceId: handoffLease.workspaceId,
-          projectId,
-          projectName: safeTitle,
-          volumeName: safeTitle,
-          sessionToken: handoffLease.sessionToken,
-          studyCacheKey,
-          dicomFiles: verifiedSource.dicomFiles,
-        })
+        const imported = await this.#withInternalLeaseHeartbeat(
+          runtime,
+          researchWorkspaceDir,
+          handoffLease.leaseId,
+          () => this.#studyImporter({
+            origin: handoffLease.origin,
+            workspaceId: handoffLease.workspaceId,
+            projectId,
+            projectName: safeTitle,
+            volumeName: safeTitle,
+            sessionToken: handoffLease.sessionToken,
+            studyCacheKey,
+            dicomFiles: verifiedSource.dicomFiles,
+          }),
+        )
         const meta = persistedResearchHandoffMetaSchema.parse({
           studyCacheKey,
           projectId: imported.projectId,
@@ -1115,7 +1150,8 @@ export class MedicalSpatialService implements MedicalSpatialPort {
 
     const advisoryWorkspaceDir = join(this.#config.workspaceDir, 'clinical-advisory', advisoryCacheKey)
     const cached = await this.#readCachedClinicalAdvisory(advisoryCacheKey, advisoryWorkspaceDir)
-    if (cached === undefined) {
+    // Recheck after async disk read in case a writable run started concurrently.
+    if (cached === undefined || this.#inFlightAdvisoryRuns.has(advisoryCacheKey)) {
       return medicalSpatialClinicalAiAdvisoryResponseSchema.parse({
         ready: false,
         cached: false,
@@ -1164,26 +1200,18 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     const advisoryWorkspaceDir = join(this.#config.workspaceDir, 'clinical-advisory', advisoryCacheKey)
 
     // Recheck-and-claim loop guarantees strictly one writable AI advisory run owns
-    // `advisoryWorkspaceDir` at any instant, even when multiple `force: true` requests arrive concurrently.
+    // `advisoryWorkspaceDir` at any instant AND prevents cache reads from opening a competing
+    // readOnly Core while a writable run (including `force: true`) is active on the same directory.
     let claimedEntry: { readonly optionsKey: string; promise: Promise<CachedClinicalAdvisory> } | undefined
     while (claimedEntry === undefined) {
-      if (!force) {
-        const existing = await this.#readCachedClinicalAdvisory(advisoryCacheKey, advisoryWorkspaceDir)
-        if (existing !== undefined) {
-          return this.#issueReadOnlyAdvisoryResponse({
-            actor: input.actor,
-            parentOrigin,
-            studyId: input.studyId,
-            cached: existing,
-            fromCache: true,
-          })
-        }
-      }
-
       const inFlight = this.#inFlightAdvisoryRuns.get(advisoryCacheKey)
       if (inFlight !== undefined) {
         if (!force && inFlight.optionsKey === optionsKey) {
           const resolved = await inFlight.promise
+          // Only issue a readOnly lease if no subsequent writable run immediately claimed the directory.
+          if (this.#inFlightAdvisoryRuns.has(advisoryCacheKey)) {
+            continue
+          }
           return this.#issueReadOnlyAdvisoryResponse({
             actor: input.actor,
             parentOrigin,
@@ -1193,9 +1221,26 @@ export class MedicalSpatialService implements MedicalSpatialPort {
           })
         }
         // Wait for the active writable run on this advisory directory to finish, then recheck
-        // before claiming ownership so concurrent forced runs serialize cleanly instead of colliding.
+        // before reading cache or claiming ownership so concurrent forced/normal runs never collide.
         await inFlight.promise.catch(() => undefined)
         continue
+      }
+
+      if (!force) {
+        const existing = await this.#readCachedClinicalAdvisory(advisoryCacheKey, advisoryWorkspaceDir)
+        // Recheck after async disk read in case a writable run claimed the directory during readFile.
+        if (this.#inFlightAdvisoryRuns.has(advisoryCacheKey)) {
+          continue
+        }
+        if (existing !== undefined) {
+          return this.#issueReadOnlyAdvisoryResponse({
+            actor: input.actor,
+            parentOrigin,
+            studyId: input.studyId,
+            cached: existing,
+            fromCache: true,
+          })
+        }
       }
 
       const advisoryRuntimeKey = `clinical-advisory:${this.#config.clinicalProjectId}`
@@ -1290,77 +1335,84 @@ export class MedicalSpatialService implements MedicalSpatialPort {
               'SIDECAR_UNAVAILABLE',
             )
           }
-          let volumeRef = existingVolumeRef
-          if (volumeRef === undefined) {
-            const imported = await this.#studyImporter({
-              origin: writeLease.origin,
-              workspaceId: writeLease.workspaceId,
-              projectId: this.#config.clinicalProjectId,
-              projectName: 'Clinical CT AI Advisory (Zone 2)',
-              volumeName: 'Chest CT (AI Advisory)',
-              sessionToken: writeLease.sessionToken,
-              studyCacheKey: advisoryCacheKey,
-              dicomFiles: verifiedSource.dicomFiles,
-            })
-            volumeRef = imported.volumeRef
-            await writeFile(
-              join(advisoryWorkspaceDir, BRIDGE_META_FILENAME),
-              `${JSON.stringify({
-                studyCacheKey: advisoryCacheKey,
-                projectId: imported.projectId,
-                volumeRef,
-                importedAt: this.#now().toISOString(),
-              }, null, 2)}\n`,
-              'utf8',
-            )
-          }
-
-          const aiResult = await this.#advisoryRunner({
-            origin: writeLease.origin,
-            workspaceId: writeLease.workspaceId,
-            projectId: this.#config.clinicalProjectId,
-            volumeRef,
-            sessionToken: writeLease.sessionToken,
-            modelId: requestedModelId,
-            backend: input.request?.backend,
-            device: input.request?.device,
-            advisoryCacheKey,
-            runNonce,
-          })
-
-          const generatedAt = this.#now().toISOString()
-          const meta = persistedAdvisoryMetaSchema.parse({
-            advisoryCacheKey,
-            projectId: this.#config.clinicalProjectId,
-            volumeRef,
-            modelId: aiResult.modelId,
-            modelDisplayName: aiResult.modelDisplayName,
-            backend: aiResult.backend,
-            deviceUsed: aiResult.deviceUsed,
-            segmentationRef: aiResult.segmentationRef,
-            surfaces: [...aiResult.surfaces],
-            generatedAt,
-          })
-          await writeFile(
-            join(advisoryWorkspaceDir, ADVISORY_META_FILENAME),
-            `${JSON.stringify(meta, null, 2)}\n`,
-            'utf8',
-          )
-          const cached: CachedClinicalAdvisory = {
-            advisoryCacheKey,
+          return await this.#withInternalLeaseHeartbeat(
+            runtime,
             advisoryWorkspaceDir,
-            projectId: meta.projectId,
-            volumeRef: meta.volumeRef,
-            modelId: meta.modelId,
-            modelDisplayName: meta.modelDisplayName,
-            backend: meta.backend,
-            deviceUsed: meta.deviceUsed,
-            segmentationRef: meta.segmentationRef,
-            surfaces: meta.surfaces,
-            generatedAt: meta.generatedAt,
-          }
-          this.#clinicalAdvisoryCache.set(advisoryCacheKey, cached)
-          return cached
+            writeLease.leaseId,
+            async () => {
+              let volumeRef = existingVolumeRef
+              if (volumeRef === undefined) {
+                const imported = await this.#studyImporter({
+                  origin: writeLease.origin,
+                  workspaceId: writeLease.workspaceId,
+                  projectId: this.#config.clinicalProjectId,
+                  projectName: 'Clinical CT AI Advisory (Zone 2)',
+                  volumeName: 'Chest CT (AI Advisory)',
+                  sessionToken: writeLease.sessionToken,
+                  studyCacheKey: advisoryCacheKey,
+                  dicomFiles: verifiedSource.dicomFiles,
+                })
+                volumeRef = imported.volumeRef
+                await writeFile(
+                  join(advisoryWorkspaceDir, BRIDGE_META_FILENAME),
+                  `${JSON.stringify({
+                    studyCacheKey: advisoryCacheKey,
+                    projectId: imported.projectId,
+                    volumeRef,
+                    importedAt: this.#now().toISOString(),
+                  }, null, 2)}\n`,
+                  'utf8',
+                )
+              }
+
+              const aiResult = await this.#advisoryRunner({
+                origin: writeLease.origin,
+                workspaceId: writeLease.workspaceId,
+                projectId: this.#config.clinicalProjectId,
+                volumeRef,
+                sessionToken: writeLease.sessionToken,
+                modelId: requestedModelId,
+                backend: input.request?.backend,
+                device: input.request?.device,
+                advisoryCacheKey,
+                runNonce,
+              })
+
+              const generatedAt = this.#now().toISOString()
+              const meta = persistedAdvisoryMetaSchema.parse({
+                advisoryCacheKey,
+                projectId: this.#config.clinicalProjectId,
+                volumeRef,
+                modelId: aiResult.modelId,
+                modelDisplayName: aiResult.modelDisplayName,
+                backend: aiResult.backend,
+                deviceUsed: aiResult.deviceUsed,
+                segmentationRef: aiResult.segmentationRef,
+                surfaces: [...aiResult.surfaces],
+                generatedAt,
+              })
+              await writeFile(
+                join(advisoryWorkspaceDir, ADVISORY_META_FILENAME),
+                `${JSON.stringify(meta, null, 2)}\n`,
+                'utf8',
+              )
+              const cached: CachedClinicalAdvisory = {
+                advisoryCacheKey,
+                advisoryWorkspaceDir,
+                projectId: meta.projectId,
+                volumeRef: meta.volumeRef,
+                modelId: meta.modelId,
+                modelDisplayName: meta.modelDisplayName,
+                backend: meta.backend,
+                deviceUsed: meta.deviceUsed,
+                segmentationRef: meta.segmentationRef,
+                surfaces: meta.surfaces,
+                generatedAt: meta.generatedAt,
+              }
+              this.#clinicalAdvisoryCache.set(advisoryCacheKey, cached)
+              return cached
+            },
+          )
         } finally {
           // Always shut down the temporary writable Core and remove temporary upload staging/
           // (even on failure) before any readOnly browser lease can be issued.
@@ -1378,7 +1430,17 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       claimedEntry = runEntry
     }
 
-    const generated = await claimedEntry.promise
+    let generated = await claimedEntry.promise
+    // If a queued forced regeneration immediately claimed the directory before we acquire a readOnly lease,
+    // wait for it to finish so we never race a writable Core with a competing readOnly open.
+    while (this.#inFlightAdvisoryRuns.has(advisoryCacheKey)) {
+      const active = this.#inFlightAdvisoryRuns.get(advisoryCacheKey)
+      if (active === undefined) break
+      const next = await active.promise.catch(() => undefined)
+      if (next !== undefined) {
+        generated = next
+      }
+    }
     return this.#issueReadOnlyAdvisoryResponse({
       actor: input.actor,
       parentOrigin,

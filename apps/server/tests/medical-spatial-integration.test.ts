@@ -194,6 +194,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
   async function bootClinicalImagingRuntime(options: {
     readonly recorder?: FakeRuntimeRecorder
     readonly simulatedPythonWorkerAvailable?: boolean
+    readonly leaseTtlMs?: number
     readonly onImport?: (input: MedicalSpatialStudyImportInput) => Promise<{ projectId: string; volumeRef: string }>
     readonly onAdvisoryRun?: (input: MedicalSpatialClinicalAiAdvisoryRunInput) => Promise<MedicalSpatialClinicalAiAdvisoryRunResult>
     readonly performanceObserver?: SqlitePerformanceProbe
@@ -228,7 +229,10 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       imagingAssetDirectory: assetDirectory,
       imagingCatalogDirectory: catalogDirectory,
       medicalSpatial: {
-        config: { workspaceDir: join(dir, 'medical-spatial') },
+        config: {
+          workspaceDir: join(dir, 'medical-spatial'),
+          ...(options.leaseTtlMs === undefined ? {} : { leaseTtlMs: options.leaseTtlMs }),
+        },
         runtimeFactory: recorder.factory,
         simulatedPythonWorkerAvailable: options.simulatedPythonWorkerAvailable ?? true,
         studyImporter: async (input: MedicalSpatialStudyImportInput) => {
@@ -1362,6 +1366,102 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(resB.status).toBe(200)
     expect(maxConcurrentAdvisoryRuns).toBe(1)
     expect(seqRunCount).toBe(3)
+
+    // 9. Normal POST arriving while a force: true run is active on an already-cached study waits for the forced run
+    //    instead of opening a competing readOnly Core on stale advisory-meta.json, AND slow runs renew their internal lease.
+    let releaseForcedRun!: () => void
+    const forcedRunEntered = new Promise<void>(resolve => { releaseForcedRun = resolve })
+    let finishForcedRun!: () => void
+    const forcedRunGate = new Promise<void>(resolve => { finishForcedRun = resolve })
+    let cachedRunSeq = 0
+    let readOnlyAcquiredDuringWritable = false
+    let writableActive = false
+
+    const baseRecorder = createFakeStudioRuntimeRecorder()
+    const guardedFactory: MedicalSpatialRuntimeFactory = async (factoryOpts) => {
+      const inner = await baseRecorder.factory(factoryOpts)
+      return {
+        ...inner,
+        async acquire(openOpts) {
+          if (openOpts.readOnly === true && writableActive) {
+            readOnlyAcquiredDuringWritable = true
+          }
+          return inner.acquire(openOpts)
+        },
+      }
+    }
+    const heartbeatAndRace = await bootClinicalImagingRuntime({
+      leaseTtlMs: 90,
+      recorder: {
+        ...baseRecorder,
+        factory: guardedFactory,
+      },
+      onAdvisoryRun: async (input) => {
+        cachedRunSeq += 1
+        const seq = cachedRunSeq
+        writableActive = true
+        try {
+          if (seq === 2) {
+            releaseForcedRun()
+            // Hold longer than leaseTtlMs (90 ms) so internal lease heartbeat must renewLease at least once.
+            await forcedRunGate
+            await new Promise(resolve => setTimeout(resolve, 110))
+          }
+          return {
+            modelId: input.modelId,
+            modelDisplayName: '肺结节与肺实质检测 (Dataset 913)',
+            backend: 'heuristic-smoke',
+            deviceUsed: 'cpu',
+            segmentationRef: `seg_adv_hb_${seq}@1`,
+            surfaces: [{
+              segmentId: 'lung_nodules',
+              label: '右肺占位参考区',
+              meshRef: `mesh_adv_hb_${seq}@1`,
+              binaryGeometryAssetId: `asset-msbg-hb-${seq}`,
+              triangleCount: 1240,
+              surfaceAreaMm2: 980.5,
+              volumeMl: 14.2,
+              maxDiameterMm: 28.4,
+              boundsLPS: [-30, -10, -20, 0, 10, 30],
+            }],
+          }
+        } finally {
+          writableActive = false
+        }
+      },
+    })
+
+    // Seed advisory-meta.json on disk first
+    const seedRes = await heartbeatAndRace.runtime.app.request(`/api/medical-spatial/v1/studies/${heartbeatAndRace.studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(heartbeatAndRace.doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'lung_nodules' }),
+    })
+    expect(seedRes.status).toBe(200)
+    const renewCountBeforeForced = baseRecorder.renewCalls.length
+
+    // Start forced regeneration, then fire a normal POST while advisory-meta.json is still on disk
+    const forcedSlowReq = heartbeatAndRace.runtime.app.request(`/api/medical-spatial/v1/studies/${heartbeatAndRace.studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(heartbeatAndRace.doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'lung_nodules', force: true }),
+    })
+    await forcedRunEntered
+    const normalWhileForcedReq = heartbeatAndRace.runtime.app.request(`/api/medical-spatial/v1/studies/${heartbeatAndRace.studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(heartbeatAndRace.doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'lung_nodules' }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    finishForcedRun()
+
+    const [forcedSlowRes, normalWhileForcedRes] = await Promise.all([forcedSlowReq, normalWhileForcedReq])
+    expect(forcedSlowRes.status).toBe(200)
+    expect(normalWhileForcedRes.status).toBe(200)
+    expect(readOnlyAcquiredDuringWritable).toBe(false)
+    expect(baseRecorder.renewCalls.length).toBeGreaterThan(renewCountBeforeForced)
+    const normalData = medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await normalWhileForcedRes.json())
+    expect(normalData.segmentationRef).toBe('seg_adv_hb_2@1')
   })
 
   it('rejects non-CT studies (chest-radiograph) with 409 and rejects CT bridge when Python worker is missing', async () => {
