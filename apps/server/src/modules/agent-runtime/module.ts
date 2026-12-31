@@ -12,10 +12,11 @@ import {
 } from '../../infrastructure/agents/byok-ssrf-guard.ts'
 import type { LocalCliProviderDiscoveryOptions } from '../../infrastructure/agents/local-cli-providers.ts'
 import {
+  GLM_THINKING_MODEL_PATTERN,
   OpenAIChatCompletionsClient,
   type JsonChatCompletionsProvider,
 } from '../../infrastructure/ai/openai-chat-completions.ts'
-import { createPrevisitMultiStepRuntimeProvider } from '../../infrastructure/ai/previsit-multistep-model.ts'
+import { bindCustomPrevisitPatient, createPrevisitMultiStepRuntimeProvider } from '../../infrastructure/ai/previsit-multistep-model.ts'
 import {
   applySqliteSynchronousMode,
   type SqliteSynchronousMode,
@@ -35,6 +36,7 @@ import {
   type KernelModelExecutionPort,
   type ModuleDefinition,
   type PrevisitMultiStepProvider,
+  type PrevisitRuntimeLlmTarget,
   type PrevisitServiceModelResolverPort,
   type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
@@ -585,40 +587,57 @@ export function createAgentRuntimeModule(
         telemetry: () => telemetryRef,
       })
 
+      const resolveIntakeTarget = (workspaceId: string): PrevisitRuntimeLlmTarget | undefined => {
+        if (previsitModelResolverRef !== undefined) {
+          return previsitModelResolverRef.resolveRuntimeLlm(workspaceId, 'intake')
+        }
+        const serverDefault = providerRegistry.getServerDefaultConfig()
+        if (!serverDefault || serverDefault.apiKey.trim().length === 0) return undefined
+        return {
+          mode: 'live',
+          provider: serverDefault.provider,
+          modelId: serverDefault.consultationModel ?? serverDefault.defaultModel,
+          baseUrl: serverDefault.baseUrl,
+          apiKey: serverDefault.apiKey,
+          timeoutMs: serverDefault.timeoutMs,
+          maxResponseBytes: serverDefault.maxResponseBytes ?? 1_048_576,
+          isServerDefault: true,
+        }
+      }
+
       const activePrevisitMultiStepProvider: PrevisitMultiStepProvider | undefined = options.previsitMultiStepProvider
         ?? (options.chatCompletionsProvider === undefined
           ? createPrevisitMultiStepRuntimeProvider({
-              resolveTarget: workspaceId => {
-                if (previsitModelResolverRef !== undefined) {
-                  return previsitModelResolverRef.resolveRuntimeLlm(workspaceId, 'intake')
-                }
-                const serverDefault = providerRegistry.getServerDefaultConfig()
-                if (!serverDefault || serverDefault.apiKey.trim().length === 0) return undefined
-                return {
-                  mode: 'live',
-                  provider: serverDefault.provider,
-                  modelId: serverDefault.consultationModel ?? serverDefault.defaultModel,
-                  baseUrl: serverDefault.baseUrl,
-                  apiKey: serverDefault.apiKey,
-                  timeoutMs: serverDefault.timeoutMs,
-                  maxResponseBytes: serverDefault.maxResponseBytes ?? 1_048_576,
-                  isServerDefault: true,
-                }
-              },
+              resolveTarget: resolveIntakeTarget,
               usage: modelUsage,
               resolveFetch: target => providerRegistry.getInferenceFetch(target.isServerDefault === true),
             })
           : undefined)
 
       const kernelModelExecutionPort: KernelModelExecutionPort = {
-        ...(chatCompletions?.supportsUsageAccounting ? {
-          async executeStructuredOnce(input) {
-            input.signal.throwIfAborted()
-            const result = await chatCompletions.completeJson({ ...input, maxAttempts: 1 })
-            input.signal.throwIfAborted()
-            return result.content
-          },
-        } : {}),
+        bindPrevisitPatient(workspaceId) {
+          const target = options.chatCompletionsProvider ? undefined : resolveIntakeTarget(workspaceId)
+          if (target && (target.mode === 'mock' || !target.isServerDefault)) {
+            return bindCustomPrevisitPatient(target, {
+              usage: modelUsage,
+              resolveFetch: () => providerRegistry.getInferenceFetch(false),
+            })
+          }
+          if (!chatCompletions?.supportsUsageAccounting || (!target && !options.chatCompletionsProvider)) return
+          const model = target?.modelId ?? recommendationModel ?? 'injected-consultation-model'
+          return {
+            model,
+            async execute(input) {
+              input.signal.throwIfAborted()
+              const result = await chatCompletions.completeJson({
+                ...input, model, schemaName: 'previsit_patient', maxAttempts: 1,
+                reasoningEffort: GLM_THINKING_MODEL_PATTERN.test(model) ? 'none' : 'medium',
+              })
+              input.signal.throwIfAborted()
+              return result.content
+            },
+          }
+        },
         executePrevisitTurn: input => agentSessions.executePrevisitTurn(input),
         ...(activePrevisitMultiStepProvider !== undefined ? {
           previsitMultiStepProvider: activePrevisitMultiStepProvider,

@@ -21,6 +21,7 @@ import {
   type ModelUsageOutcome,
 } from '@clinmesh/contracts/model-usage'
 import type {
+  PrevisitPatientBinding,
   PrevisitMultiStepMessage,
   PrevisitMultiStepProvider,
   PrevisitMultiStepStepInput,
@@ -35,7 +36,7 @@ export interface PrevisitUsageRecorder {
   run<T>(workspaceId: string, signal: AbortSignal | undefined, execute: (signal: AbortSignal) => Promise<T>): Promise<T>
   begin(input: {
     context: ModelUsageContext
-    feature: 'previsit_intake'
+    feature: 'previsit_intake' | 'previsit_patient'
     kind: 'initial'
     provider: string
     model: string
@@ -300,6 +301,16 @@ function runMockStep(
       ?? input.tools.find(tool => tool.name === 'ask_free_text')
       ?? input.tools.find(tool => tool.terminal === true)
       ?? input.tools[0]!
+    if (preferred.name === 'submit_previsit_summary') {
+      // 受控模拟只复用演练中明确提供的主诉片段，未知场景保留原文。
+      const source = input.messages.find(message => message.role === 'user')?.content ?? ''
+      const quote = ['胸口发紧', '胸口发闷'].find(item => source.includes(item))
+      const facts = quote ? [{ concept: 'symptom.chest-discomfort', status: 'present', quote }] : []
+      return {
+        model: modelId, provider: 'mock', text: '', stopReason: 'toolUse',
+        toolCalls: [{ id: 'mock-summary', name: preferred.name, arguments: { facts } }],
+      }
+    }
     return {
       model: modelId,
       provider: 'mock',
@@ -345,6 +356,7 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 
 export function createPrevisitMultiStepRuntimeProvider(
   deps: CreatePrevisitMultiStepRuntimeProviderDeps,
+  patient?: Pick<Parameters<PrevisitPatientBinding['execute']>[0], 'usageContext' | 'validate'>,
 ): PrevisitMultiStepProvider {
   const fetchBase = deps.fetchImpl ?? globalThis.fetch
   return {
@@ -363,7 +375,7 @@ export function createPrevisitMultiStepRuntimeProvider(
 
       const epoch = input.epoch ?? 'epoch-1'
       const taskId = input.requestId ?? `previsit:${input.sessionId ?? 'unknown'}:${input.stepIndex}`
-      const usageContext: ModelUsageContext = {
+      const usageContext: ModelUsageContext = patient?.usageContext ?? {
         workspaceId,
         epoch,
         actorId: 'actor-previsit-intake-system',
@@ -390,7 +402,7 @@ export function createPrevisitMultiStepRuntimeProvider(
         controlledSignal.throwIfAborted()
         const attemptId = deps.usage.begin({
           context: usageContext,
-          feature: 'previsit_intake',
+          feature: patient ? 'previsit_patient' : 'previsit_intake',
           kind: 'initial',
           provider: target.provider,
           model: target.modelId,
@@ -464,6 +476,15 @@ export function createPrevisitMultiStepRuntimeProvider(
               arguments: block.arguments,
               ...(typeof block.argumentsError === 'string' ? { argumentsError: block.argumentsError } : {}),
             }))
+          if (patient) {
+            const [call] = toolCalls
+            const isResult = stopReason === 'toolUse' && toolCalls.length === 1 && call?.name === 'submit_result' && !call.argumentsError
+            const value: unknown = isResult ? call.arguments : stopReason === 'stop' && !call ? JSON.parse(text) : undefined
+            if (value === undefined) throw new Error('无有效患者输出')
+            const verdict = patient.validate(value)
+            if (verdict === false || (typeof verdict === 'object' && !verdict.ok)) throw new Error('患者输出未通过校验')
+            return { model: target.modelId, provider: target.provider, text: JSON.stringify(value), toolCalls: [], stopReason: 'stop' }
+          }
           const stepUsage = mapPiUsageToStepUsage(terminalMessage.usage)
 
           return {
@@ -486,6 +507,34 @@ export function createPrevisitMultiStepRuntimeProvider(
           deps.usage.settle(attemptId, outcome)
         }
       })
+    },
+  }
+}
+
+export function bindCustomPrevisitPatient(
+  target: PrevisitRuntimeLlmTarget,
+  deps: Omit<CreatePrevisitMultiStepRuntimeProviderDeps, 'resolveTarget'>,
+): PrevisitPatientBinding {
+  return {
+    model: target.modelId,
+    async execute(input) {
+      input.signal.throwIfAborted()
+      if (target.mode === 'mock') {
+        return JSON.stringify(input.phase === 'review'
+          ? { verdict: 'supported' } : { reply: '这个我没注意到。', done: true })
+      }
+      const provider = createPrevisitMultiStepRuntimeProvider({
+        ...deps, resolveTarget: () => target,
+      }, input)
+      const result = await provider.runStep({
+        workspaceId: input.usageContext.workspaceId, stepIndex: 1, signal: input.signal,
+        instructions: input.systemPrompt + '\n请用 submit_result 工具提交结果。',
+        messages: [{ role: 'user', content: JSON.stringify(input.userPayload) }],
+        tools: [{ name: 'submit_result', description: '提交结构化结果', parameters: input.jsonSchema }],
+      })
+      input.signal.throwIfAborted()
+      if (result.stopReason === 'stop') return result.text
+      throw new Error('预问诊患者模型未返回有效结果')
     },
   }
 }

@@ -331,7 +331,41 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(previsitTaskViewSchema.parse(await (await p2.send()).json()).revision).toBe(0)
   })
 
-  it('A06 超预算（>6 步与 >12 工具）和重启恢复均安全降级或延续会话', async context => {
+  it.for([
+    { batches: 1, requested: 23 },
+    { batches: 1, requested: 24 },
+    { batches: 10, requested: 23 },
+  ])('A06 经过 $batches 批请求 $requested 次查询后，仍可提交收尾并生成最终回复', async ({ batches, requested }, context) => {
+    const offered: string[][] = []
+    const { runtime } = await openRuntime(context, async input => {
+      const step = input.stepIndex
+      offered.push(input.tools.map(tool => tool.name))
+      if (step <= batches) {
+        const count = batches === 1 ? requested : step <= 3 ? 3 : 2
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: Array.from({ length: count }, (_, i) => ({
+            id: `read-${step}-${i}`, name: 'read_knowledge', arguments: {},
+          })),
+        }
+      }
+      if (step === batches + 1) return {
+        text: '', stopReason: 'toolUse',
+        toolCalls: [{ id: 'finish', name: 'finish_intake', arguments: { summary: '患者自述耳鸣两天。' } }],
+      }
+      return { text: '已整理您的情况。', stopReason: 'stop', toolCalls: [] }
+    })
+    const visit = await createTriagedCase(runtime, password)
+    const page = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+    const view = previsitTaskViewSchema.parse(await (await page.send({ action: 'message', revision: 0, text: '耳鸣两天' })).json())
+    expect(view.organized).toBe(true)
+    expect(view.latestTurn?.wrapUp).toBe(true)
+    expect(offered[batches]).toContain('finish_intake')
+    expect(offered[batches]).not.toContain('read_knowledge')
+    expect(offered[batches + 1]).toEqual([])
+  })
+
+  it('A06 超预算（12 步与 24 次工具调用）和重启恢复均安全降级或延续会话', async context => {
     const root = mkdtempSync(join(tmpdir(), 'previsit-budget-'))
     context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
     let mode: 'loop' | 'tooManyTools' | 'ok' = 'loop'
@@ -342,7 +376,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
       if (mode === 'tooManyTools') {
         return {
           text: '', stopReason: 'toolUse',
-          toolCalls: Array.from({ length: 13 }, (_, idx) => ({ id: `t-${idx}`, name: 'read_knowledge', arguments: {} })),
+          toolCalls: Array.from({ length: 25 }, (_, idx) => ({ id: `t-${idx}`, name: 'read_knowledge', arguments: {} })),
         }
       }
       if (input.stepIndex === 1) {
@@ -362,6 +396,15 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     const v2 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: v1.revision, text: '还有点闷' })).json())
     expect(v2.organized).toBe(false)
     expect(v2.messages).toHaveLength(2)
+
+    const admin = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const detail = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${visit.registration.registrationId}`, {
+      headers: { cookie: admin },
+    })
+    expect(previsitMonitorSessionDetailSchema.parse(await detail.json()).turns).toMatchObject([
+      { fallbackReason: 'step_budget_before_terminal', stepsUsed: 11, toolCallsUsed: 11 },
+      { fallbackReason: 'tool_call_budget_exceeded', stepsUsed: 1, toolCallsUsed: 0 },
+    ])
 
     // 服务重启后模型恢复，继续可写任务
     await runtime.close()
@@ -743,6 +786,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     // 2) 无处方时工具清单自动隐藏 ask_medication；并行暂存第一条报错不连坐第二条；已有 factId 错填进 candidateId 自动兼容
     let offeredToolNames: string[] = []
     let turn1FactId = ''
+    let rejectedPriorCondition = false
     let parallelResults: Array<{ toolName: string; isError?: boolean; content: string }> = []
     const { runtime } = await openRuntime(context, async input => {
       offeredToolNames = input.tools.map(tool => tool.name)
@@ -762,7 +806,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
               },
               {
                 id: 'p-ok', name: 'stage_visit_fact',
-                arguments: { concept: 'symptom.chest-discomfort', status: 'present', quote: '胸闷' },
+                arguments: { concept: 'symptom.chest-discomfort', status: 'present', quote: '胸闷', confidence: 0.99 },
               },
             ],
           }
@@ -819,8 +863,19 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
           ],
         }
       }
+      // 未核验的既往病名不能借通用病史控件回显，改用中性提法并保留已暂存的修订。
+      if (input.stepIndex === 2) {
+        rejectedPriorCondition = input.messages.some(m => m.role === 'toolResult' && m.toolCallId === 'rev-ask' && m.isError)
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: [{ id: 'safe-history', name: 'ask_multi_choice', arguments: {
+            topic: 'history.chronic', title: '既往慢病史',
+            options: [{ label: '血压偏高' }, { label: '血糖偏高' }, { label: '都没有', exclusive: true, role: 'deny' }],
+          } }],
+        }
+      }
       return {
-        text: '您刚才提到胸闷是几天前开始的，我已经记下了。想帮医生确认一下您以前有没有诊断过高血压、糖尿病这些基础慢病？',
+        text: '您刚才提到胸闷是几天前开始的，我已经记下了。想帮医生确认一下您以前有没有血压或血糖偏高的情况？',
         stopReason: 'stop',
         toolCalls: [],
       }
@@ -838,6 +893,8 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
 
     const v2 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: v1.revision, text: '几天前' })).json())
     expect(turn1FactId).toBeTruthy()
+    expect(rejectedPriorCondition).toBe(true)
+    expect(JSON.stringify(v2.latestTurn)).not.toContain('糖尿病')
     const updatedChest = v2.visitFacts.facts.find(f => f.factId === turn1FactId)
     expect(updatedChest?.q.onset).toBe('几天前')
     expect(v2.latestTurn?.widget?.kind).toBe('multi_choice')

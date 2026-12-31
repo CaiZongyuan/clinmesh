@@ -1972,10 +1972,10 @@ export class AmbientTriggerService {
       timeline.push({
         id: `previsit-summary:${caseId}`,
         at: handoff.handedAt,
-        actorKind: handoff.reviewed ? 'patient' : 'system',
+        actorKind: handoff.reviewed && !handoff.simulation ? 'patient' : 'system',
         actorLabel: '诊前预问诊',
         category: 'previsit',
-        title: handoff.reviewed ? '患者核对后交出' : '接诊时交出 · 患者未核对',
+        title: handoff.simulation ? '模拟自述 · 待医生核实' : handoff.reviewed ? '患者核对后交出' : '接诊时交出 · 患者未核对',
         body: handoff.summary || handoff.chiefComplaint || '未知',
       })
     } else {

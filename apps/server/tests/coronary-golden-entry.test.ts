@@ -25,11 +25,14 @@ it(mode === 'restart' ? '管理员重新体验后挂号和分诊队列排除旧�
   : '管理员只准备冠心病门诊，登记员带出专病号，正式接诊才采用冠心病包', async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const calls: unknown[] = []
+  let offline = false
   const runtime = await createTestClinMeshRuntime({
+    previsitSimulationMode: 'dialogue',
     ...((mode === 'model' || mode === 'invalid') && { consultationModel: 'controlled-intake' }),
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
+          if (offline) throw new Error('模拟服务商不可用')
           if (input.schemaName === 'previsit_intake') return coronaryTurn(input, changeSubject)
           if (mode !== 'model' && mode !== 'invalid') throw new Error('仅预问诊可用')
           if (input.schemaName === 'doctor_recommendations') {
@@ -282,9 +285,11 @@ it(mode === 'restart' ? '管理员重新体验后挂号和分诊队列排除旧�
   expect(aiResponse.status).toBe(200)
   const aiPack = authoredCasePackPrepareResponseSchema.parse(await aiResponse.json()).data
   const aiCaseId = aiPack.cases.find(entry => entry.draftId === ai.draftId)!.case!.caseId
+  offline = mode === 'offline'
   const aiReceipt = await register((await queue()).items.find(item => item.caseId === aiCaseId)!)
   expect(aiReceipt.status, await aiReceipt.clone().text()).toBe(200)
   const simulated = commandResponseSchema(startSyntheticCaseResultSchema).parse(await aiReceipt.json()).data
+  await runtime.caseSimulation.waitForPrevisit?.(aiCaseId)
   const assigned = await post('/api/his/v1/encounters/' + simulated.encounterId + '/actions/record-triage',
     await signIn(runtime, 'triage@demo.clinmesh.local'), {
       expectedVersions: { [`Encounter/${simulated.encounterId}`]: '1', [`Task/${simulated.queueTaskId}`]: '1' },
@@ -326,6 +331,7 @@ it('两例冠心病黄金案例身份、病史、角色卡与外院 CTA 彼此�
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-two-cases-'))
   const previsitCalls: unknown[] = []
   const runtime = await createTestClinMeshRuntime({
+    previsitSimulationMode: 'dialogue',
     consultationModel: 'controlled-intake',
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
@@ -498,6 +504,7 @@ it('两例冠心病黄金案例身份、病史、角色卡与外院 CTA 彼此�
   }, runB2.runId)
   expect(respB2.status, await respB2.clone().text()).toBe(200)
   const preparedB2 = authoredCasePackPrepareResponseSchema.parse(await respB2.json()).data
+  await runtime.caseSimulation.waitForPrevisit?.(preparedB2.cases[0]!.case!.caseId)
   // previsitMode='ai' runs simulated previsit and omits patientEntryPath
   expect(preparedB2.handoff?.patientEntryPath).toBeUndefined()
   expect(previsitCalls.length).toBeGreaterThanOrEqual(1)

@@ -191,7 +191,7 @@ export async function runStructuredTurn(harness: Harness, providers: ClinMeshPro
   let invocationError: unknown
   let hasInvocationError = false
   const config = providers.resolveTurnConfig(ambient ? 'assistant' : 'patient', ambient ? { [LLM_RUNTIME_HEADERS.modelId]: input.model } : {
-    [LLM_RUNTIME_HEADERS.modelId]: 'gpt-5.6-luna',
+    [LLM_RUNTIME_HEADERS.modelId]: input.model,
     [LLM_RUNTIME_HEADERS.reasoningEffort]: 'medium',
   }, {
     injectedInvocation: () => pending ??= input.invoke().catch(error => {
@@ -253,14 +253,17 @@ export async function runStructuredTurn(harness: Harness, providers: ClinMeshPro
   }
 }
 
+const MAX_PREVISIT_STEPS = 12
+const MAX_PREVISIT_TOOL_CALLS = 24
+
 export async function runMultiStepPrevisitTurn(
   harness: Harness,
   provider: PrevisitMultiStepProvider,
   input: PrevisitMultiStepTurnInput,
 ): Promise<PrevisitMultiStepTurnOutcome> {
   const ctx = BACKGROUND_CONTEXT
-  const maxSteps = Math.max(1, Math.min(input.maxSteps ?? 6, 6))
-  const maxToolCalls = Math.max(1, Math.min(input.maxToolCalls ?? 12, 12))
+  const maxSteps = Math.max(1, Math.min(input.maxSteps ?? MAX_PREVISIT_STEPS, MAX_PREVISIT_STEPS))
+  const maxToolCalls = Math.max(1, Math.min(input.maxToolCalls ?? MAX_PREVISIT_TOOL_CALLS, MAX_PREVISIT_TOOL_CALLS))
   const current = (await harness.snapshot(index, ctx))?.tasks[input.taskKey]
   const conversation = current
     ? await harness.conversation(current, ctx)
@@ -341,7 +344,19 @@ export async function runMultiStepPrevisitTurn(
     if (!terminal && stepIndex === maxSteps - 1) {
       return finalize({ status: 'budget_exhausted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'step_budget_before_terminal' })
     }
-    const selectionOnly = !terminal && hasTerminalTools && (retrySelection || stepIndex === maxSteps - 2)
+    const stepsLeft = maxSteps - stepIndex
+    const callsLeft = maxToolCalls - toolCallsUsed
+    if (!terminal && callsLeft === 0) {
+      return finalize({ status: 'budget_exhausted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'tool_call_budget_exceeded' })
+    }
+    // 留一次终结工具调用和一步最终回复。剩余预算紧张时先处理已取得的事实。
+    const selectionOnly = !terminal && hasTerminalTools && (retrySelection || stepsLeft === 2 || callsLeft === 1)
+    const nearLimit = !terminal && (stepsLeft <= 3 || callsLeft <= 3)
+    const instructions = nearLimit
+      ? input.instructions + (selectionOnly
+          ? '\n本步只调用一个已开放的终结工具。信息足够时提交收尾摘要，否则只选一个重要的下一问。'
+          : `\n本轮剩 ${stepsLeft} 步、${callsLeft} 次工具调用。优先暂存本轮明确事实，停止额外检索，留一次终结工具调用及一步最终回复。不要猜测未核实内容。`)
+      : input.instructions
     const offeredTools = terminal
       ? []
       : selectionOnly
@@ -376,7 +391,7 @@ export async function runMultiStepPrevisitTurn(
     try {
       stepResult = await provider.runStep({
         stepIndex: stepIndex + 1,
-        instructions: input.instructions,
+        instructions,
         messages: [...messages],
         tools: offeredTools,
         signal: input.signal,
@@ -486,10 +501,18 @@ export async function runMultiStepPrevisitTurn(
         return finalize({ status: 'invalid_format', stepsUsed, toolCallsUsed, previewEmitted, reason: 'invalid_tool_call_id' })
       }
       seenCallIds.add(call.id)
+      const isTerminalCall = toolByName.get(call.name)?.terminal === true
+      // 同批次的多次查询也可能占满预算。未执行的请求仍须返回配对回执。
+      if (hasTerminalTools && !isTerminalCall && toolCallsUsed === maxToolCalls - 1) {
+        messages.push({
+          role: 'toolResult', toolCallId: call.id, toolName: call.name, isError: true,
+          content: JSON.stringify({ error: '本次工具未执行，最后一个名额仅供终结工具使用。请勿把未提交内容视为已确认事实。' }),
+        })
+        continue
+      }
       toolCallsUsed += 1
       toolsUsed.push(call.name)
       const offered = offeredTools.some(tool => tool.name === call.name)
-      const isTerminalCall = toolByName.get(call.name)?.terminal === true
       const execResult: PrevisitMultiStepToolExecutionResult = badOrder
         ? { result: { error: '请先执行查询或暂存工具，再在最后选择一个作答工具。' }, error: true }
         : !offered

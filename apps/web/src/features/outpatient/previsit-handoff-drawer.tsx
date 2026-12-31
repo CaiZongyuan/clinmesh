@@ -114,7 +114,9 @@ export default function PrevisitHandoffDrawer({
   const handedTime = (zh ? '交接 ' : 'Handoff ') + formatClinicalTime(handoff.handedAt, locale, now)
   const respondent = formatRespondent(handoff, zh)
   const highlights = degraded ? null : summarizeFirstLayerHighlights(displayFacts, handoff, zh)
-  const methodLabel = handoff.method === 'reception'
+  const methodLabel = handoff.simulation
+    ? (zh ? '模拟自述' : 'Simulated history')
+    : handoff.method === 'reception'
     ? (zh ? '接诊时交出' : 'Handed off at consultation')
     : (zh ? '患者提交' : 'Submitted by patient')
   const label = zh ? '诊前交接' : 'Previsit handoff'
@@ -463,7 +465,9 @@ export default function PrevisitHandoffDrawer({
         {suspectedRisksSection}
         <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-[13px] text-warning">
           <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
-          <span>{zh ? '本次预问诊未经智能整理，以下为患者原话' : 'Not organized by AI. Raw patient messages below.'}</span>
+          <span>{handoff.simulation
+            ? (zh ? 'AI 整理未完成，以下为模拟自述，请核实。' : 'AI summary incomplete. Verify the simulated history below.')
+            : (zh ? '本次预问诊未经智能整理，以下为患者原话' : 'Not organized by AI. Raw patient messages below.')}</span>
         </div>
 
         <div className="divide-y divide-border/70 px-3.5 py-1.5">
@@ -475,7 +479,7 @@ export default function PrevisitHandoffDrawer({
               <span className="pt-0.5 text-xs tabular-nums text-muted-foreground">
                 {formatClinicalTime(message.at, locale, now)}
               </span>
-              <span className="min-w-0 wrap-anywhere text-foreground">{message.text}</span>
+              <span className="min-w-0 whitespace-pre-line wrap-anywhere text-foreground">{message.text}</span>
             </div>
           ))}
         </div>
@@ -504,7 +508,11 @@ export default function PrevisitHandoffDrawer({
         <span className="text-xs text-muted-foreground tabular-nums">
           {handedTime} {methodLabel}
         </span>
-        {handoff.reviewed ? (
+        {handoff.simulation ? (
+          <Badge variant="warning" className="px-1.5 py-0 text-[11px] font-normal">
+            {zh ? '待医生核实' : 'Needs clinician review'}
+          </Badge>
+        ) : handoff.reviewed ? (
           <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
             {zh ? '患者已核对' : 'Reviewed'}
           </Badge>
@@ -593,7 +601,7 @@ export default function PrevisitHandoffDrawer({
         {zh ? '主诉：' : 'Chief complaint: '}{handoff.chiefComplaint ?? (zh ? '未整理' : 'Not summarized')}
       </p>
       {handoff.summary && handoff.summary !== handoff.chiefComplaint ? (
-        <p className="px-3.5 pb-1 text-[13.5px] wrap-anywhere">{handoff.summary}</p>
+        <p className="px-3.5 pb-1 text-[13.5px] whitespace-pre-line wrap-anywhere">{handoff.summary}</p>
       ) : null}
 
       {highlights && (highlights.keyHistoryMedAllergy.length > 0 || highlights.pendingVerificationItems.length > 0) ? (

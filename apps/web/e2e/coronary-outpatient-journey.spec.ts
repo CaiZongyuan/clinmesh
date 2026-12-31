@@ -229,7 +229,13 @@ function clinicServer(webRoot: string, patientRoot?: string, adviceControl: { fa
         if (input.schemaName === 'previsit_patient') return { content: JSON.stringify({ reply: '胸骨中上段压迫发闷约五分钟，阿托伐他汀已经停了。' }), model: input.model }
         if (input.schemaName === 'patient_dialogue_reply') return { content: JSON.stringify({ reply: '我父亲52岁时得过心梗。' }), model: input.model }
         if (input.schemaName === 'previsit_intake') {
-          const payload = z.object({ text: z.string() }).parse(input.userPayload)
+          const payload = z.object({ text: z.string(), task: z.string().optional() }).parse(input.userPayload)
+          if (payload.task === 'summary') {
+            const quote = payload.text.includes('胸口发紧') ? '胸口发紧' : '胸口发闷'
+            return { model: input.model, content: JSON.stringify({
+              facts: [{ concept: 'symptom.chest-discomfort', status: 'present', quote }],
+            }) }
+          }
           const turn = coronaryTurn(input)
           return { model: input.model, content: JSON.stringify({
             ...JSON.parse(turn.content),

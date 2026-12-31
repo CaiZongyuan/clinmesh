@@ -1,3 +1,4 @@
+import { hasPatientQuote } from './candidates.ts'
 import { change, currentState, omitNulls } from '../../infrastructure/ai/visit-fact-output.ts'
 import { failureReason, schemaFailure, transient, type FallbackReason } from './fallback.ts'
 import type { RegistrationKnowledge } from './knowledge.ts'
@@ -129,7 +130,7 @@ const customEvent = eventHeader.extend({
   concept: change.shape.concept.describe('仅限词表外的新基础键。已有词表键必须选其专用分支，名称填 null，不得借用其他概念的限定。'),
   conceptName: change.shape.conceptName.unwrap(), ...eventPeriods(change.shape.q),
 })
-const eventEnvelope = eventHeader.extend({
+const eventEnvelope = eventHeader.strip().extend({
   conceptName: change.shape.conceptName.nullable(), subject: change.shape.subject.nullable(),
   history: z.json(), now: z.json(),
 })
@@ -226,7 +227,7 @@ export const jsonSchema = z.toJSONSchema(wireSchema, {
   },
 })
 
-const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject', 'unknownReason']), change.extend({
+const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject', 'unknownReason']), change.strip().extend({
   clearQ: z.array(change.shape.q.keyof()).max(Object.keys(change.shape.q.shape).length).optional(),
   q: z.preprocess(value => {
     const fields = omitNulls(value, Object.keys(change.shape.q.shape))
@@ -280,7 +281,7 @@ export function decodeChanges(entries: unknown[],
       entry = { ...entry, factId: fact.factId }
     }
     const parsed = decodedChange.safeParse(entry)
-    if (parsed.success && text.includes(parsed.data.quote)) {
+    if (parsed.success && hasPatientQuote(text, parsed.data.quote)) {
       const { clearQ: cleared = [], ...fact } = parsed.data
       let previous = facts.find(item => item.factId === fact.factId)
       if (previous && (previous.concept + '.now' === fact.concept || fact.concept + '.now' === previous.concept)) {
@@ -336,7 +337,16 @@ const envelope = z.preprocess(
   }),
 )
 
+type SimulationPhase = 'declined' | 'limit'
+
+export function forcedSimulationClosure(phase: SimulationPhase | undefined) {
+  if (phase === 'declined') return 'declined'
+  if (phase === 'limit') return 'low-yield'
+  return undefined
+}
+
 export interface TurnContext extends RegistrationKnowledge, Partial<Pick<PrevisitIntake, 'doctor' | 'visit' | 'visible'>> {
+  simulationPhase?: SimulationPhase | undefined
   signal?: AbortSignal | undefined
   forbiddenTerms?: readonly string[]
   records?: readonly PrevisitRecord[]
@@ -419,7 +429,13 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const prescription = context.visible?.prescriptions?.length || context.records?.some(record => record.type === 'prescription')
     ? ['处方核对原则：仅有总体用药描述而未明确对照具体清单时，保留用药缺口，展示清单核对实际使用情况，不能宣称已逐项确认。']
     : []
-  const systemPrompt = [framework, ...(context.layers ?? []), ...followUp, ...prescription].join('\n')
+  const forcedClosure = forcedSimulationClosure(context.simulationPhase)
+  const prompts = [framework, ...(context.layers ?? []), ...followUp, ...prescription]
+  if (forcedClosure) {
+    prompts.push('本轮仅整理最后的补充并总结交接，保留未核实项，不再提问。gap 和 card 填 null，guides 留空。'
+      + (forcedClosure === 'declined' ? '患者要求结束，closure 填 declined。' : '已到自动问诊上限，closure 填 low-yield。'))
+  }
+  const systemPrompt = prompts.join('\n')
   const registration = context.registration ?? view.registration
   // 只分隔原话，不在服务端推断任何事实。下标不跨轮复用。
   const quotes = [text]
@@ -444,8 +460,9 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout
   // 持久会话会把提供方异常转为工具中断，调用边界先提取安全类别。
   let failure: FallbackReason | undefined
+  const model = 'gpt-5.6-luna'
   const complete = () => provider.completeJson({
-    model: 'gpt-5.6-luna', reasoningEffort: 'medium', maxAttempts: 1, schemaName: 'previsit_intake',
+    model, reasoningEffort: 'medium', maxAttempts: 1, schemaName: 'previsit_intake',
     signal, systemPrompt, userPayload, jsonSchema,
     validate: value => {
       const parsed = envelope.safeParse(value)
@@ -472,7 +489,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   }
   try {
     const content = await runtime.executePrevisitTurn({
-      taskKey, requestId, instructions: systemPrompt, payload: JSON.stringify(userPayload), signal, invoke,
+      model, taskKey, requestId, instructions: systemPrompt, payload: JSON.stringify(userPayload), signal, invoke,
     })
     if (!content.trim()) return { ...result, rejected: ['unavailable'], fallbackReason: { category: 'empty' } }
     const raw = envelope.parse(JSON.parse(content))
@@ -513,7 +530,8 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       return undefined
     }
     const output = modelSchema.parse({
-      ...raw, summary: safeField(raw.summary), chiefComplaint: safeField(raw.chiefComplaint), departmentMismatch: safeField(raw.departmentMismatch),
+      ...raw, closure: forcedClosure ?? raw.closure,
+      summary: safeField(raw.summary), chiefComplaint: safeField(raw.chiefComplaint), departmentMismatch: safeField(raw.departmentMismatch),
       changes, clues, questions, card, guides, reply: validReply ? raw.reply : '这个问题请医生当面判断。',
       gap: raw.gap && unsafe(raw.gap, terms) ? null : raw.gap,
     })

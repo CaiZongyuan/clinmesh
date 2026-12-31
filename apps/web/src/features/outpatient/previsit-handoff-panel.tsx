@@ -349,7 +349,8 @@ export function usePrevisitReferenceState({
           }}
           drafts={importableDrafts}
           fieldStates={editorBridge.fieldStates}
-          reviewedByPatient={Boolean(handoff?.reviewed)}
+          simulated={Boolean(handoff?.simulation)}
+          reviewedByPatient={Boolean(handoff?.reviewed && !handoff.simulation)}
           pending={importPending}
           error={importError}
           zh={zh}
@@ -565,7 +566,9 @@ export function usePrevisitReferenceState({
   if (supplements.length > 0) {
     triggerBadges.push({ text: zh ? `追加补充 ${supplements.length}` : `Supplements ${supplements.length}`, variant: 'info' })
   }
-  if (!handoff.reviewed) {
+  if (handoff.simulation) {
+    triggerBadges.push({ text: zh ? '模拟自述' : 'Simulated history', variant: 'info' })
+  } else if (!handoff.reviewed) {
     triggerBadges.push({ text: zh ? '患者未核对' : 'Unreviewed', variant: 'warning' })
   }
   if (pendingDocuments.length > 0) {

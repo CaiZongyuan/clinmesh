@@ -5,6 +5,7 @@ export const processingSchema = z.strictObject({
   candidates: z.int().nonnegative(),
   accepted: z.int().nonnegative(),
   rejected: z.array(z.enum([
+    'tool-name', 'tool-arguments', 'response-schema', 'stop-reason', 'conflict', 'subject', 'evidence',
     'fact-index', 'scoped-denial-revision', 'quote', 'change-schema', 'write-schema', 'fact-id', 'unchanged', 'limit', 'opening',
   ])),
   schemaFailures: z.array(z.strictObject({

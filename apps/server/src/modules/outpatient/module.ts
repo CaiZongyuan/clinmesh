@@ -110,6 +110,7 @@ import {
 } from './ports.ts'
 
 export interface CreateOutpatientModuleOptions {
+  readonly previsitSimulationMode?: 'summary' | 'dialogue'
   /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
   readonly outpatient?: OutpatientPort | undefined
   readonly now?: (() => Date) | undefined
@@ -718,24 +719,15 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           }
           const binding = { ...target, patientId: visit.patientId }
           let followup: (() => Promise<void>) | undefined
-          patientChannel.withSimulatedPrevisit(actor, binding, (raw, recorder, uploader, session) => {
+          patientChannel.withSimulatedPrevisit(actor, binding, (_raw, _recorder, uploader, session) => {
             const card = patientPersona(session)
             if (!card) throw new WorkflowError('WORKFLOW_CONFLICT', '当前患者角色卡不可用')
-            const runLoop = intake.simulate(raw, recorder, session, card)
+            const runLoop = options.previsitSimulationMode === 'dialogue'
+              ? intake.simulate(session, card)
+              : intake.prepareFeedback(session, card)
             evidence.submitMaterial?.(uploader, session)
-            if (runLoop) followup = async () => {
-              await runLoop(execute => {
-                try {
-                  patientChannel.withSimulatedPrevisit(actor, binding, (patient, system, _uploader, current) => {
-                    execute(patient, system, current)
-                  }, session.sessionId)
-                  return true
-                } catch {
-                  // 医生已抢先接诊或会话已绑定时优雅中止，保留既有原话。
-                  return false
-                }
-              })
-            }
+            followup = () => runLoop(execute => patientChannel.withSimulatedPrevisit(actor, binding,
+              (patient, _system, _uploader, current) => execute(patient, current), session.sessionId))
           })
           return followup
         }
@@ -1319,7 +1311,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       return {
         link(linkContext) {
-          if (intake) previsitTasks()?.bindPatientTurn(intake.recordPatientTurn)
+          if (intake) previsitTasks()?.bindPatientTurn(intake.recordPatientTurn, intake.recordSubmission)
           previsitTasks()?.bindHospitalRecords(session => {
             if (!session.verified || !session.revisit) return []
             const visit = cases.previsitRegistration(session)
@@ -1331,7 +1323,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               pharmacy: linkContext.ports.tryResolve(PHARMACY_PORT),
             })
           })
-          previsitTasks()?.bindWaitingRoom(session => {
+          previsitTasks()?.bindWaitingRoom((session, text) => {
             const visit = cases.previsitRegistration(session, true)
             if (!visit || visit.patientId !== session.patientId) return
             const display = displayContext(session, visit)
@@ -1342,6 +1334,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             const received = !['awaiting-doctor', 'awaiting-triage'].includes(visit.caseStatus)
             return {
               registration: display.registration, departmentCode: display.departmentCode, clinicCode: display.clinicCode,
+              ...(intake && text !== undefined && { forbiddenTerms: intake.forbiddenTerms(session, visit, text) }),
               revisit: visit.revisit, waiting: {
                 doctor, voiceAllowed: display.voiceAllowed, phase: received ? 'received' : 'waiting',
                 ticketNumber: display.queue?.ticketNumber,

@@ -149,8 +149,8 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     const { report, jsonPath } = await runAcceptanceSuite({ ...args, ...options })
     expect(report).toMatchObject({ totalSelectedCases: 2, passedCases: 0, failedCaseId: 'E2E-02', failedAttempt: 1 })
     expect(calls.map(call => call.schema)).toEqual([
-      'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
-      'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
+      'previsit_intake', 'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
+      'previsit_intake', 'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
     ])
     for (const call of calls) expect(call).toMatchObject({ model: 'gpt-5.6-luna', reasoning: 'medium' })
     const first = report.cases.find(item => item.caseId === 'E2E-01')!.attempts.at(0)!
@@ -177,15 +177,15 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     const { report } = await runAcceptanceSuite({
       ...parseAcceptanceArgs(['--group=E2E', '--case=E2E-02', '--runs=1']), ...options,
     })
-    expect(calls[2]).toMatchObject({
+    expect(calls[3]).toMatchObject({
       schema: 'previsit_patient_review',
       payload: { role: { symptomExperience: expect.stringContaining('没有向左肩放射痛、大汗或明显气促') }, question, reply: candidate },
     })
     if (verdict !== 'supported') {
-      expect(calls[3]).toMatchObject({ schema: 'previsit_patient', payload: { feedback: verdict, question } })
-      expect(calls[4]).toMatchObject({ schema: 'previsit_patient_review', payload: { reply: expected, question } })
+      expect(calls[4]).toMatchObject({ schema: 'previsit_patient', payload: { feedback: verdict, question } })
+      expect(calls[5]).toMatchObject({ schema: 'previsit_patient_review', payload: { reply: expected, question } })
     }
-    expect(calls[verdict === 'supported' ? 3 : 5]?.payload.text).toBe(expected)
+    expect(calls[verdict === 'supported' ? 4 : 6]?.payload.text).toBe(expected)
     expect(report.cases[0]?.attempts[0]?.diagnostics.handoff).toMatchObject({
       messages: [expect.anything(), { text: expected }],
       simulation: [{ source: 'preset', status: 'success' }, { source: 'model', status: 'success' }],
@@ -200,7 +200,7 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
       ...parseAcceptanceArgs(['--group=E2E', '--case=E2E-02', '--runs=1']), ...options,
     })
     expect(calls.map(call => call.schema)).toEqual([
-      'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_patient', 'previsit_patient_review',
+      'previsit_intake', 'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_patient', 'previsit_patient_review',
     ])
     const attempt = report.cases[0]!.attempts[0]!
     expect(attempt.passed).toBe(false)
@@ -215,7 +215,7 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     const { options, calls } = await stub(context, 403)
     const { report } = await runAcceptanceSuite({ ...options, group: 'E2E' })
     expect(report).toMatchObject({ stoppedOnFailure: true, failedCaseId: 'E2E-01', failedAttempt: 1, runsPerCase: 3 })
-    expect(calls.map(call => call.schema)).toEqual(['previsit_intake'])
+    expect(calls.map(call => call.schema)).toEqual(['previsit_intake', 'previsit_intake'])
     expect(report.cases[0]!.attempts[0]!.diagnostics.turns[0]!.fallbackReason).toEqual({ category: 'http', httpStatus: 403 })
     expect(JSON.stringify(report)).not.toContain('敏感响应文本')
     expect(report.cases.find(item => item.caseId === 'E2E-01')?.attempts.at(0)?.diagnostics.handoff).toMatchObject({

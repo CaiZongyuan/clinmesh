@@ -3,15 +3,28 @@ import { z } from 'zod'
 import { ChatCompletionRequestControlError, ChatCompletionsError } from '../../infrastructure/ai/openai-chat-completions.ts'
 
 const fieldSchema = previsitTurnSchema.keyof().or(z.enum(['clues', 'collections']))
+const budgetReasonSchema = z.enum(['step_budget_before_terminal', 'step_budget_exceeded', 'tool_call_budget_exceeded'])
 export const fallbackReasonSchema = z.strictObject({
   category: z.enum(['unconfigured', 'http', 'timeout', 'cancelled', 'connection', 'transport', 'control', 'schema',
     'invalid-json', 'invalid-response', 'empty', 'size-limit', 'provider', 'agent']),
+  budget: z.strictObject({
+    reason: budgetReasonSchema,
+    stepsUsed: z.int().nonnegative(),
+    toolCallsUsed: z.int().nonnegative(),
+  }).optional(),
   httpStatus: z.int().min(100).max(599).optional(),
   field: fieldSchema.optional(),
   index: z.int().nonnegative().optional(),
   issue: z.enum(z.ZodIssueCode).optional(),
 })
 export type FallbackReason = z.infer<typeof fallbackReasonSchema>
+
+export function budgetFailure({ reason, stepsUsed, toolCallsUsed }: {
+  reason: string; stepsUsed: number; toolCallsUsed: number
+}): FallbackReason {
+  const code = budgetReasonSchema.safeParse(reason)
+  return { category: 'agent', ...(code.success && { budget: { reason: code.data, stepsUsed, toolCallsUsed } }) }
+}
 
 // 错误消息、未知属性名和模型返回值均不可信，只保留合同中的固定字段及数组下标。
 export function schemaFailure(error: z.ZodError): FallbackReason {

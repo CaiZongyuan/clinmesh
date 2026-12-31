@@ -317,12 +317,19 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   let blockedSignal: AbortSignal | undefined
 
   const runtime = await createTestClinMeshRuntime({
+    previsitSimulationMode: 'dialogue',
     consultationModel: 'controlled-intake',
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
         const name = input.schemaName === 'previsit_patient' && Object.hasOwn(input.userPayload as object, 'reply')
           ? 'previsit_patient_review' : input.schemaName
+        if (name === 'previsit_intake' && (input.userPayload as { text: string }).text === '') {
+          return { model: input.model, content: JSON.stringify({
+            reply: '请说说最主要的不适。', intents: [], changes: [], guides: [], card: null, needsOnsite: false,
+            gap: null, closure: null,
+          }) }
+        }
         requests.push({ name, schema: input.jsonSchema })
         if (!blockNextTurn && input.schemaName === 'previsit_patient') {
           const attempt = beginChatCompletionUsage(input, {
@@ -400,7 +407,7 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   })
   const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
 
-  // Part 1: Full 3-round Virtual Patient <-> Previsit Assistant convergence (2-4 rounds)
+  // 预置开场和两次模型补答，第三轮由助手主动收尾。
   const aiSelection = {
     draftId: 'chest-a' as const,
     version: '2026-12-15.r1' as const,
@@ -417,6 +424,7 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   expect(prep1.status, await prep1.clone().text()).toBe(200)
   const prepared1 = authoredCasePackPrepareResponseSchema.parse(await prep1.json())
   expect(prepared1.previsitEntryPath).toBeUndefined()
+  await runtime.caseSimulation.waitForPrevisit?.(prepared1.data.cases[0]!.case!.caseId)
 
   const statements = [...prepareSql.mock.calls, ...execSql.mock.calls].map(([sql]) => sql)
   prepareSql.mockRestore()
@@ -433,6 +441,7 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   `).all() as { record_json: string }[]
   expect(ledger).toHaveLength(4)
   const records = ledger.map(row => JSON.parse(row.record_json))
+  expect(records.map(record => record.requestedModel)).toEqual(Array(4).fill('controlled-intake'))
   for (const [answer, review] of [[records[0], records[1]], [records[2], records[3]]]) {
     expect(answer).toMatchObject({
       status: 'succeeded', context: {
@@ -473,8 +482,6 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
     { turn: 3, source: 'model', status: 'success' },
   ])
   expect(summary1.sessions).toHaveLength(1)
-  expect(summary1.sessions[0]!.rounds).toBeGreaterThanOrEqual(2)
-  expect(summary1.sessions[0]!.rounds).toBeLessThanOrEqual(4)
   expect(summary1.sessions[0]!.rounds).toBe(3)
   expect(summary1.sessions[0]!.summary).not.toContain('不可用')
   expect(summary1.sessions[0]!.sources.map(s => s.quote).join(' ')).toContain('阿托伐他汀')
@@ -509,6 +516,7 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
     expect(summary2.handoff).toMatchObject({
       method: 'reception', reviewed: false, version: 1, messages: [], visitFacts: { version: 0, facts: [] },
       simulation: [{ turn: 1, source: 'preset', status: 'aborted' }],
+      unorganizedMessages: [{ turn: 1, text: expect.stringContaining('两个星期') }],
     })
     expect(assistantCalls).toBe(3)
     expect(patientCalls).toBe(2)

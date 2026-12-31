@@ -23,6 +23,7 @@ import {
   type PrevisitTaskView,
 } from '@clinmesh/contracts/previsit-task'
 import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type PrevisitMultiStepProgressEvent, type UnitOfWork } from '../../../kernel/index.ts'
+import { summarizePrevisit } from '../quick-summary.ts'
 import { suggestMultiStep } from '../multi-step.ts'
 import { previsitTopicTrackingSchema } from '../skills.ts'
 import type { ClinicalEvidencePort, DiseasePackDeclarationReadPort, VisitFactsPort } from '../../clinical-evidence/ports.ts'
@@ -116,13 +117,17 @@ function intakeContext(intake: PrevisitIntake): TurnContext {
   }
 }
 
-export class PrevisitTasks implements PrevisitTaskPort {
+export class PrevisitTasks implements Omit<PrevisitTaskPort, 'prepareAction'> {
   constructor(private unit: UnitOfWork, private evidence: ClinicalEvidencePort,
     private declarations: DiseasePackDeclarationReadPort, private facts: VisitFactsPort,
     private runtime: () => KernelModelExecutionPort | undefined) {}
 
   patientTurn?: Parameters<PrevisitTaskPort['bindPatientTurn']>[0]
-  bindPatientTurn: PrevisitTaskPort['bindPatientTurn'] = record => { this.patientTurn = record }
+  patientSubmitted?: Parameters<PrevisitTaskPort['bindPatientTurn']>[1]
+  bindPatientTurn: PrevisitTaskPort['bindPatientTurn'] = (record, submitted) => {
+    this.patientTurn = record
+    this.patientSubmitted = submitted
+  }
   private hospitalRecords?: Parameters<PrevisitTaskPort['bindHospitalRecords']>[0]
   bindHospitalRecords: PrevisitTaskPort['bindHospitalRecords'] = read => { this.hospitalRecords = read }
   private waitingRoom?: Parameters<PrevisitTaskPort['bindWaitingRoom']>[0]
@@ -400,7 +405,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       }
     }
     const { records = [], collections = [], intake, tracking } = task.content
-    const waiting = this.waitingRoom?.(session)
+    const waiting = this.waitingRoom?.(session, text)
     const resolvedContext = context ? { ...waiting, ...context } : waiting
     const registration = resolvedContext?.registration ?? view.registration
     const revisit = resolvedContext?.revisit ?? intake?.visit === 'return'
@@ -431,6 +436,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       ? (text
           ? suggestMultiStep(runtime!, this.declarations, session, view, text, effectiveRespondent, {
               ...trusted,
+              simulationPhase: resolvedContext?.simulationPhase,
               signal,
               registration,
               departmentCode: resolvedContext?.departmentCode,
@@ -461,6 +467,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
             }))
       : suggest(runtime, session, view, text, effectiveRespondent, {
           ...trusted,
+          simulationPhase: resolvedContext?.simulationPhase,
           signal,
           registration,
           visit: revisit ? 'return' : 'first',
@@ -497,9 +504,25 @@ export class PrevisitTasks implements PrevisitTaskPort {
     }
   }
 
-  begin(session: PatientChannelSession, simulated: boolean) {
+  summarize(session: PatientChannelSession, view: PrevisitTaskView, text: string, signal: AbortSignal) {
+    const records = [
+      ...this.find(session)?.content.records ?? [],
+      ...this.hospitalRecords?.(session) ?? [],
+      ...this.evidence.submittedMaterials?.(session) ?? [],
+    ]
+    // 仅提供可见资料的目录，不传结果、正文、处方明细或内部标识。
+    const materials = records.flatMap(item => {
+      if (item.type !== 'document' || item.category === 'irrelevant' || item.category === 'unrecognized') return []
+      if (item.origin === 'hospital' && !session.verified) return []
+      return [{ name: item.name, date: item.date, origin: item.origin }]
+    })
+    return summarizePrevisit(this.runtime(), session, view, text, materials, signal)
+  }
+
+  begin(session: PatientChannelSession, simulated: boolean, brief?: { chiefComplaint: string; summary: string }) {
     this.update(session, { visitId: session.scopeId, patientId: session.patientId }, content => {
       if (simulated) content.simulation = []
+      if (brief) content.organization = { ...brief, questions: [] }
     })
   }
 
@@ -600,6 +623,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
         }
         result = {
           ...reply,
+          ...(content.simulation && !turns.length && content.organization?.summary && !reply.summary
+            ? { summary: content.organization.summary.slice(0, 2000), chiefComplaint: content.organization.chiefComplaint } : {}),
           ...(suggestion.presentation && { presentation: suggestion.presentation }),
           ...(suggestion.widget !== undefined ? { widget: suggestion.widget } : {}),
           mode: 'model',
@@ -761,6 +786,16 @@ export class PrevisitTasks implements PrevisitTaskPort {
       }
       // 未提交的尝试只有状态，不产生患者原话或事实。与交接回执一次冻结。
       const simulation = task.content.simulation
+      // 自动确认前也使用患者页的核对控件，交接后不再提示重复提交。
+      const last = task.content.turns.at(-1)
+      if (simulation && method === 'patient' && last && !last.needsOnsite && (last.closure || last.mode === 'raw')) {
+        delete last.presentation
+        last.reply = last.mode === 'raw' ? '本轮未能完成整理，已保留您的原话。' : '已记录您提供的情况，将交给接诊医生。'
+        last.gap = null
+        last.guides = []
+        last.card = null
+        last.widget = null
+      }
       if (simulation && (method === 'reception' || patientFailed)) {
         const turn = task.content.messages.length + 1
         simulation.push({ turn, source: turn === 1 ? 'preset' : 'model', status: patientFailed ? 'degraded' : 'aborted' })

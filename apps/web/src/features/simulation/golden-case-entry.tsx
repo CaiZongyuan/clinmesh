@@ -669,6 +669,11 @@ function CaseSelection({
                     </Button>
                   ))}
                 </div>
+                {previsitMode === 'ai' && (
+                  <p className="text-xs text-muted-foreground">
+                    {zh ? '跳过问答，挂号后在医生站查看诊前交接。' : 'Skip the interview. Review the handoff in the doctor workspace.'}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -818,7 +823,7 @@ function CaseSelection({
         {!terminal && (started || ready) ? (
           <Badge role="status" variant="secondary">{started ? (zh ? '已挂号' : 'Registered') : (zh ? '已就绪' : 'Ready')}</Badge>
         ) : null}
-        {(previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
+        {previsitMode === 'human' && started && !terminal && progress?.registrationId && renderPrevisit
           ? renderPrevisit(progress.registrationId) : null}
 
         {blockedPrevisit ? (

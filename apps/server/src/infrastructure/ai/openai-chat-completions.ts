@@ -228,6 +228,8 @@ function openAIOutcome(response: Response, value: unknown): ModelUsageOutcome {
 }
 
 export interface JsonChatCompletionInput {
+  /** 显式支持分批结果的调用方只接收同名工具参数，合并后仍走 validate。 */
+  combineToolArguments?: (packets: readonly string[]) => unknown
   usageContext?: ModelUsageContext
   usageRecorder?: ModelUsageRecorder
   usageKind?: Parameters<ModelUsageRecorder['begin']>[0]['kind']
@@ -313,7 +315,7 @@ async function readBoundedResponse(response: Response, maximumBytes: number): Pr
   return new TextDecoder().decode(bytes)
 }
 
-function singleJsonCodeBlock(value: string): string | undefined {
+export function singleJsonCodeBlock(value: string): string | undefined {
   const document = fromMarkdown(value)
   if (document.children.length !== 1) return undefined
   const node = document.children[0]
@@ -593,14 +595,10 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       }
       const structuredJsonContent = (path: string, parsed: z.infer<typeof providerResponseSchema>) => {
         const message = parsed.choices[0]!.message
-        const candidates = [
-          message.tool_calls?.find(
-            call => call.function.name === input.schemaName,
-          )?.function.arguments,
-          typeof message.content === 'string' && message.content.length > 0
-            ? message.content
-            : undefined,
-        ]
+        const matching = message.tool_calls?.filter(call => call.function.name === input.schemaName)
+        const candidates = input.combineToolArguments && message.tool_calls?.length
+          ? [JSON.stringify(input.combineToolArguments(matching?.map(call => call.function.arguments) ?? []))]
+          : [matching?.[0]?.function.arguments, message.content || undefined]
         for (const candidate of candidates) {
           if (candidate === undefined) continue
           const normalized = singleJsonCodeBlock(candidate) ?? candidate

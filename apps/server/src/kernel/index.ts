@@ -246,6 +246,7 @@ export {
   type PrevisitMultiStepMessage,
   type PrevisitMultiStepProgressEvent,
   type PrevisitMultiStepProvider,
+  type PrevisitPatientBinding,
   type PrevisitMultiStepStepInput,
   type PrevisitMultiStepStepResult,
   type PrevisitMultiStepToolCall,

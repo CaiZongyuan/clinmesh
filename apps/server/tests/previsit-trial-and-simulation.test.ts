@@ -21,7 +21,9 @@ import {
   beginChatCompletionUsage,
   settleChatCompletionUsage,
 } from '../src/infrastructure/ai/openai-chat-completions.ts'
-import type { PrevisitMultiStepProvider } from '../src/kernel/index.ts'
+import { KERNEL_MODEL_EXECUTION_PORT, type PrevisitMultiStepProvider } from '../src/kernel/index.ts'
+import { CASE_SIMULATION_PORT } from '../src/modules/case-simulation/ports.ts'
+import { PREVISIT_TASK_PORT } from '../src/modules/previsit/ports.ts'
 import { PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
 import { PREVISIT_TRIAL_MONITOR_PORT } from '../src/modules/previsit/infra/ephemeral-tasks.ts'
 import { signIn } from './fixtures/imaging-scenario.ts'
@@ -530,6 +532,176 @@ describe('A08 独立试诊池、多标签页隔离与零正式库写入', () => 
   })
 })
 
+async function prepareGoldenVisit(
+  runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>, cookie: string, previsitMode: 'ai' | 'human',
+) {
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+  const response = await runtime.app.request('/api/sim/v1/synthetic-cases/golden-pack/prepare', {
+    method: 'POST', headers: commandHeaders(cookie),
+    body: JSON.stringify({ input: { expectedEpoch: actor.epoch, journey: 'coronary-outpatient', restart: true, selection: {
+      draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), previsitMode, participation: 'ai', handoff: 'automatic',
+    } } }),
+  })
+  const result = authoredCasePackPrepareResponseSchema.parse(await response.json())
+  await runtime.moduleHost.ports.resolve(CASE_SIMULATION_PORT).waitForPrevisit?.(result.data.cases[0]!.case!.caseId)
+  const queue = doctorQueueSchema.parse(await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting', { headers: { cookie } })).json())
+  const visit = queue.items.find(item => item.caseId === result.data.handoff?.outpatientCaseId)!
+  const scope = { visitId: result.data.handoff!.registrationId!, patientId: visit.patient.id }
+  return { result, scope }
+}
+
+describe('黄金案例直接生成诊前反馈', () => {
+  it('医生无需等待模型即可接诊，先交出可披露资料并拒绝迟到的改写', async context => {
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let signal: AbortSignal | undefined
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-direct-race-'),
+      previsitMultiStepProvider: {
+        async runStep(input) {
+          signal = input.signal
+          await blocked
+          return { stopReason: 'stop', toolCalls: [], text: '{"facts":[]}' }
+        },
+      },
+    })
+    context.onTestFinished(async () => { release(); await runtime.close() })
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const request = runtime.app.request('/api/sim/v1/synthetic-cases/golden-pack/prepare', {
+      method: 'POST', headers: commandHeaders(cookie),
+      body: JSON.stringify({ input: { expectedEpoch: actor.epoch, journey: 'coronary-outpatient', selection: {
+        draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(),
+        previsitMode: 'ai', participation: 'ai', handoff: 'automatic',
+      } } }),
+    })
+    const response = await Promise.race([request, new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('病例入口阻塞于模型')), 5000).unref()
+    })])
+    const { data } = authoredCasePackPrepareResponseSchema.parse(await response.json())
+    const queue = doctorQueueSchema.parse(await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting', { headers: { cookie } })).json())
+    const visit = queue.items.find(item => item.caseId === data.handoff?.outpatientCaseId)!
+    const start = await runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/actions/start-first-visit`, {
+      method: 'POST', headers: commandHeaders(cookie),
+      body: JSON.stringify({ input: {}, expectedVersions: {
+        [`Encounter/${visit.encounterId}`]: visit.encounterVersion, [`Task/${visit.taskId}`]: visit.taskVersion,
+      } }),
+    })
+    expect(start.status).toBe(200)
+    expect(signal?.aborted).toBe(true)
+    const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+    const scope = { visitId: data.handoff!.registrationId!, patientId: visit.patient.id }
+    const before = tasks.handoff(actor, scope)
+    expect(before).toMatchObject({ method: 'reception', reviewed: false,
+      chiefComplaint: expect.stringContaining('胸口发紧'), summary: expect.stringContaining('高血压'),
+      unorganizedMessages: [{ text: expect.stringContaining('阿托伐他汀') }] })
+    release()
+    await runtime.caseSimulation.waitForPrevisit?.(data.cases[0]!.case!.caseId)
+    expect(tasks.handoff(actor, scope)).toEqual(before)
+  }, 30_000)
+
+  it('没有模型时依然交出可追溯自述，不伪造事实或继续对话', async context => {
+    const runtime = await createTestClinMeshRuntime(baseOptions(context, 'previsit-source-only-'))
+    context.onTestFinished(() => runtime.close())
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const { scope } = await prepareGoldenVisit(runtime, cookie, 'ai')
+    const handoff = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT).handoff(actor, scope)
+    expect(handoff).toMatchObject({
+      organized: false, messages: [{ text: expect.stringContaining('高血压') }],
+      visitFacts: { facts: [] }, simulation: [{ source: 'preset', status: 'degraded' }],
+    })
+  })
+
+
+  it.for(['invalid', 'timeout'] as const)('单次整理失败保留自述且不重复请求：%s', async (mode, context) => {
+    let calls = 0
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-once-fallback-'),
+      previsitMultiStepProvider: {
+        async runStep() {
+          calls++
+          if (mode === 'timeout') return new Promise<never>(() => {})
+          return { stopReason: 'stop', toolCalls: [], text: 'invalid' }
+        },
+      },
+    })
+    context.onTestFinished(() => runtime.close())
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    if (mode === 'timeout') {
+      const port = runtime.moduleHost.ports.resolve(KERNEL_MODEL_EXECUTION_PORT)
+      const timer = vi.spyOn(port, 'createGenerationSignal').mockImplementation(() => AbortSignal.timeout(25))
+      context.onTestFinished(() => { timer.mockRestore() })
+    }
+    const { scope } = await prepareGoldenVisit(runtime, cookie, 'ai')
+    const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+    expect(calls).toBe(1)
+    expect(tasks.handoff(actor, scope)).toMatchObject({
+      organized: false, summary: expect.stringContaining('高血压'), visitFacts: { facts: [] },
+    })
+    expect(tasks.turnDiagnostics(actor, scope).fallbacks.get(1)?.category).toBe(mode === 'timeout' ? 'timeout' : 'invalid-json')
+  })
+
+  it('一次调用整理可披露自述，交接事实逐条引用原文，不启动患者代理', async context => {
+    const calls: string[] = []
+    let payload = ''
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-summary-'),
+      previsitMultiStepProvider: {
+        async runStep(input) {
+          calls.push(...input.tools.map(tool => tool.name))
+          payload = JSON.stringify(input.messages)
+          return {
+            text: '', stopReason: 'stop',
+            toolCalls: [{ id: 'summary', name: 'submit_previsit_summary', arguments: {
+              facts: [
+                { concept: 'symptom.chest-discomfort', status: 'present', quote: '胸口发紧', subject: 'self', extra: 'ignored' },
+                { concept: 'history.hypertension', status: 'positive', quote: '有六年高血压史' },
+                { concept: 'history.diabetes', status: 'present', quote: '高血压', subject: 'father' },
+                { concept: 'secret.testfield', status: 'present', quote: '胸口发紧' },
+              ],
+            } }, { id: 'other', name: 'untrusted_tool', arguments: {} },
+            { id: 'summary-2', name: 'submit_previsit_summary', arguments: {
+              facts: [
+                { concept: 'history.hypertension', status: 'present', quote: '有六年高血压史' },
+                { concept: 'symptom.syncope', status: 'absent', quote: '没有大汗或晕厥' },
+                { concept: 'history.diabetes', status: 'present', quote: '伪造病史' },
+              ],
+            } }],
+          }
+        },
+      },
+    })
+    context.onTestFinished(() => runtime.close())
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const { result, scope } = await prepareGoldenVisit(runtime, cookie, 'ai')
+    expect(result.previsitEntryPath).toBeUndefined()
+    expect(calls).toEqual(['submit_previsit_summary'])
+    expect(payload).toContain('有六年高血压史')
+    expect(payload).toContain('external')
+    expect(payload).not.toMatch(/recognitionJson|reportItems|stenosis|documentId/)
+    expect(payload).toContain('阿托伐他汀')
+    expect(payload).not.toMatch(/caseTruth|hiddenDiagnosis|answerPoints|混合斑块|重度狭窄|左前降支近段|patientId|sessionId|recordId/i)
+    const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+    const handoff = tasks.handoff(actor, scope)!
+    expect(handoff).toMatchObject({ organized: true, chiefComplaint: expect.stringContaining('胸口发紧'),
+      summary: expect.stringContaining('胸骨中上段'), simulation: [{ source: 'preset', status: 'success' }] })
+    expect(handoff.messages).toHaveLength(1)
+    expect(handoff.visitFacts.facts.map(f => f.concept)).toEqual(['symptom.chest-discomfort', 'history.hypertension', 'symptom.syncope'])
+    for (const fact of handoff.visitFacts.facts) expect(handoff.messages[0]!.text).toContain(fact.sources[0]!.quote)
+    expect(tasks.simulationTurns(actor, scope)[0]).toMatchObject({ closure: 'clear', gap: null })
+    const stats = tasks.turnDiagnostics(actor, scope).processing.get(1)
+    expect(stats).toMatchObject({ candidates: 7, accepted: 3 })
+    expect(stats?.rejected).toContain('quote')
+    expect(stats?.schemaFailures?.flatMap(row => row.issues.map(issue => issue.path))).toEqual(expect.arrayContaining([
+      ['facts', 1, 'status'], ['facts', 2, 'subject'], ['facts', 3, 'concept'],
+    ]))
+    expect(JSON.stringify(stats)).not.toMatch(/secret.testfield|伪造病史|untrusted_tool/)
+  }, 30_000)
+})
+
 describe('A09 黄金案例双模式统一入口、多步模拟与零 Case Truth 泄漏', () => {
   it('仅配置 previsitMultiStepProvider 也可推进 AI 模拟并支持 human / ai 双模式完成问诊与重开', async context => {
     const multiStepPayloads: string[] = []
@@ -540,6 +712,7 @@ describe('A09 黄金案例双模式统一入口、多步模拟与零 Case Truth 
       reply: '已记录您的情况，请问还有什么补充？',
     })
     const runtime = await createTestClinMeshRuntime({
+      previsitSimulationMode: 'dialogue',
       ...baseOptions(context, 'previsit-sim-multistep-only-'),
       previsitMultiStepProvider: multiStepProvider,
     })
@@ -568,6 +741,7 @@ describe('A09 黄金案例双模式统一入口、多步模拟与零 Case Truth 
     expect(aiPrep.status, await aiPrep.clone().text()).toBe(200)
     const aiData = authoredCasePackPrepareResponseSchema.parse(await aiPrep.json())
     expect(aiData.previsitEntryPath).toBeUndefined()
+    await runtime.caseSimulation.waitForPrevisit?.(aiData.data.cases[0]!.case!.caseId)
     expect(multiStepPayloads.length).toBeGreaterThanOrEqual(1)
     expect(multiStepPayloads.join('\n')).not.toMatch(/caseTruth|hiddenDiagnosis|answerPoints|混合斑块|重度狭窄|左前降支近段/i)
 
@@ -607,6 +781,171 @@ describe('A09 黄金案例双模式统一入口、多步模拟与零 Case Truth 
     expect(humanData.previsitEntryPath).toMatch(/^\/p\/previsit#/)
   }, 30_000)
 
+  it('自动问诊在预览中断后保留已受理原话，不提交候选事实或重复发问', async context => {
+    let calls = 0
+    const runtime = await createTestClinMeshRuntime({
+      previsitSimulationMode: 'dialogue',
+      ...baseOptions(context, 'previsit-interrupt-'),
+      previsitMultiStepProvider: {
+        async runStep(input) {
+          calls++
+          if (input.tools.length) return {
+            text: '', stopReason: 'toolUse',
+            toolCalls: [{ id: 'q', name: 'ask_free_text', arguments: { topic: 'history' } }],
+          }
+          input.onTextDelta?.('已经记录。')
+          return { text: '', stopReason: 'error', toolCalls: [] }
+        },
+      },
+    })
+    context.onTestFinished(() => runtime.close())
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const { scope } = await prepareGoldenVisit(runtime, cookie, 'ai')
+    const handoff = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT).handoff(actor, scope)
+    expect(calls).toBe(2)
+    expect(handoff).toMatchObject({
+      organized: false, messages: [], visitFacts: { facts: [] },
+      unorganizedMessages: [{ turn: 1, text: expect.stringContaining('三个星期') }],
+      simulation: [{ turn: 1, source: 'preset', status: 'degraded' }],
+    })
+  })
+
+  it('正式 H5 与 AI 患者共用完整提问、选项、任务提交和交接', async context => {
+    const prompts: string[] = []
+    const patientInputs: unknown[] = []
+    const question = '关于既往病史，' + '请根据自己的情况作答。'.repeat(22) + '以前有血压偏高吗？'
+    const answer = '我以前确诊过高血压。'
+    const runtime = await createTestClinMeshRuntime({
+      previsitSimulationMode: 'dialogue',
+      ...baseOptions(context, 'previsit-shared-'),
+      previsitMultiStepProvider: {
+        async runStep(input) {
+          const finish = input.messages[0]?.role === 'user' && JSON.parse(input.messages[0].content).text === answer
+          if (!input.tools.length) return { text: finish ? '已记录。' : question, toolCalls: [], stopReason: 'stop' }
+          prompts.push(input.instructions)
+          const tool = finish ? { name: 'finish_intake', arguments: { summary: '已记录患者自述。' } }
+            : { name: 'ask_single_choice', arguments: {
+                title: '既往病史', topic: 'history.chronic', options: [{ label: '有' }, { label: '没有' }],
+              } }
+          const toolCalls = [{ id: randomUUID(), ...tool }]
+          if (finish) return { text: '', stopReason: 'toolUse', toolCalls: [{
+            id: randomUUID(), name: 'stage_visit_fact',
+            arguments: { subject: 'self', concept: 'history.hypertension', status: 'present', time: null, quote: answer },
+          }, ...toolCalls] }
+          return { text: '', toolCalls, stopReason: 'toolUse' }
+        },
+      },
+      chatCompletionsProvider: {
+        supportsUsageAccounting: true,
+        async completeJson(input) {
+          patientInputs.push(input.userPayload)
+          const review = Object.hasOwn(input.userPayload as object, 'reply')
+          return { model: input.model, content: JSON.stringify(review ? { verdict: 'supported' } : { reply: answer, done: false }) }
+        },
+      },
+    })
+    context.onTestFinished(() => runtime.close())
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+    const ai = await prepareGoldenVisit(runtime, cookie, 'ai')
+    const handoff = tasks.handoff(actor, ai.scope)!
+    expect(patientInputs[0]).toMatchObject({ question, widget: { kind: 'single_choice', title: '既往病史' } })
+    expect(patientInputs).toHaveLength(2)
+    expect(handoff.messages.map(m => m.text)).toEqual([expect.any(String), answer])
+    const human = await prepareGoldenVisit(runtime, cookie, 'human')
+    const exchange = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST', headers: jsonHeaders, body: JSON.stringify({ entryToken: human.result.previsitEntryPath!.split('#')[1] }),
+    })
+    const headers = { ...jsonHeaders, cookie: cookiePair(exchange.headers.get('set-cookie')!), 'x-patient-page': exchange.headers.get('x-patient-page')! }
+    const path = '/api/patient-channel/previsit/task'
+    let view = previsitTaskViewSchema.parse(await (await runtime.app.request(path, { headers })).json())
+    async function send(input: object) {
+      const res = await runtime.app.request(path, { method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() },
+        body: JSON.stringify({ ...input, revision: view.revision, expectedFactsVersion: view.visitFacts.version }) })
+      view = previsitTaskViewSchema.parse(await res.json())
+    }
+    await send({ action: 'open' })
+    await send({ action: 'message', text: handoff.messages[0]!.text })
+    expect(patientInputs[0]).toMatchObject({ question: view.latestTurn!.reply, widget: view.latestTurn!.widget })
+    await send({ action: 'message', text: answer })
+    expect(view.latestTurn?.wrapUp).toBe(true)
+    await send({ action: 'submit' })
+    expect(prompts.slice(0, 2)).toEqual(prompts.slice(2))
+    const manual = tasks.handoff(actor, human.scope)!
+    expect(manual.messages.map(m => m.text)).toEqual(handoff.messages.map(m => m.text))
+    for (const result of [handoff, manual]) {
+      expect(result.visitFacts.facts).toMatchObject([{
+        concept: 'history.hypertension', status: 'present', sources: [{ turn: 2, quote: answer }],
+      }])
+    }
+    expect(manual).toMatchObject({ method: handoff.method, reviewed: handoff.reviewed, summary: handoff.summary })
+  }, 30_000)
+
+  it.for([
+    { reason: '助手主动收尾', rounds: 2, closure: 'clear' },
+    { reason: '助手主动收尾', rounds: 6, closure: 'clear' },
+    { reason: '患者要求结束', rounds: 2, closure: 'declined' },
+    { reason: '达到安全上限', rounds: 16, closure: 'low-yield' },
+  ] as const)('自动预问诊按实际对话收尾：$reason，第 $rounds 轮', { timeout: 30_000 }, async ({ reason, rounds, closure }, context) => {
+    let round = 0
+    let answers = 0
+    let finish = false
+    const terminals: string[][] = []
+    const runtime = await createTestClinMeshRuntime({
+      previsitSimulationMode: 'dialogue',
+      ...baseOptions(context, 'previsit-autoclose-'),
+      previsitMultiStepProvider: {
+        async runStep(input) {
+          if (!input.tools.length) {
+            return { text: finish ? '请再补充过敏史。' : '请问还有什么补充？', toolCalls: [], stopReason: 'stop' }
+          }
+          round++
+          terminals.push(input.tools.filter(tool => tool.terminal).map(tool => tool.name))
+          finish = (reason === '助手主动收尾' && round === rounds) || !input.tools.some(tool => tool.name === 'ask_free_text')
+          const call = finish
+            ? { name: 'finish_intake', arguments: { summary: '已整理最后一轮补充。' } }
+            : { name: 'ask_free_text', arguments: { topic: 'history' } }
+          return { text: '', toolCalls: [{ id: randomUUID(), ...call }], stopReason: 'toolUse' }
+        },
+      },
+      chatCompletionsProvider: {
+        supportsUsageAccounting: true,
+        async completeJson(input) {
+          const review = Object.hasOwn(input.userPayload as object, 'reply')
+          const output = review ? { verdict: 'supported' }
+            : { reply: '第' + (++answers) + '次补充，具体情况记不清了。', done: reason === '患者要求结束' }
+          return { model: input.model, content: JSON.stringify(output) }
+        },
+      },
+    })
+    context.onTestFinished(() => runtime.close())
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const response = await runtime.app.request('/api/sim/v1/synthetic-cases/golden-pack/prepare', {
+      method: 'POST', headers: commandHeaders(cookie),
+      body: JSON.stringify({ input: { expectedEpoch: actor.epoch, journey: 'coronary-outpatient', selection: {
+        draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(),
+        previsitMode: 'ai', participation: 'ai', handoff: 'automatic',
+      } } }),
+    })
+    const { data } = authoredCasePackPrepareResponseSchema.parse(await response.json())
+    await runtime.moduleHost.ports.resolve(CASE_SIMULATION_PORT).waitForPrevisit?.(data.cases[0]!.case!.caseId)
+    const queue = doctorQueueSchema.parse(await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting', { headers: { cookie } })).json())
+    const visit = queue.items.find(item => item.caseId === data.handoff?.outpatientCaseId)!
+    expect(visit.previsitProgress).toEqual({ handedOff: true, rounds })
+    expect(answers).toBe(rounds - 1)
+    const scope = { visitId: data.handoff!.registrationId!, patientId: visit.patient.id }
+    const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+    expect(tasks.handoff(actor, scope)).toMatchObject({ organized: true, summary: '已整理最后一轮补充。' })
+    const last = tasks.simulationTurns(actor, scope).at(-1)!
+    expect(last).toMatchObject({ closure, gap: null, widget: null, card: null, guides: [] })
+    expect(last.reply).not.toMatch(/[?？]|请再补充/)
+    if (reason === '助手主动收尾') expect(terminals.at(-1)).toContain('ask_free_text')
+    else expect(terminals.at(-1)).toEqual(['finish_intake'])
+  })
+
   it('医生提前接诊立即中止在途多步 AI 模拟并锁定未核对交接，且模拟患者与模型绝不接触 Case Truth', async context => {
     let markStarted!: () => void
     const started = new Promise<void>(resolve => { markStarted = resolve })
@@ -643,6 +982,7 @@ describe('A09 黄金案例双模式统一入口、多步模拟与零 Case Truth 
     }
 
     const runtime = await createTestClinMeshRuntime({
+      previsitSimulationMode: 'dialogue',
       ...baseOptions(context, 'previsit-sim-abort-'),
       previsitMultiStepProvider: multiStepProvider,
       chatCompletionsProvider: {

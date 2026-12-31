@@ -11,6 +11,7 @@ import {
   documentRecognitionResponseSchema,
   previsitTrialIssueResponseSchema,
 } from '@clinmesh/contracts/patient-channel'
+import { scenarioStateSchema } from '@clinmesh/contracts/his'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import {
   previsitMonitorSessionDetailSchema,
@@ -19,7 +20,8 @@ import {
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import { voiceSttServerMessageSchema, type VoiceSttServerMessage } from '@clinmesh/contracts/voice'
 import { readServerConfig } from '../src/config.ts'
-import { createPrevisitMultiStepRuntimeProvider } from '../src/infrastructure/ai/previsit-multistep-model.ts'
+import { KERNEL_MODEL_EXECUTION_PORT } from '../src/kernel/index.ts'
+import { bindCustomPrevisitPatient, createPrevisitMultiStepRuntimeProvider } from '../src/infrastructure/ai/previsit-multistep-model.ts'
 import {
   createPrevisitVisionRecognizer,
   parseAndMapVisionReply,
@@ -98,6 +100,72 @@ describe('预问诊四项核心运行态接线', () => {
       { worldMode: 'live' },
     )
     expect(liveOn.previsitTrialEntry).toBe(true)
+  })
+
+  it('患者补答继承问诊模型，切换预问诊独立配置后下一轮使用新模型', async context => {
+    const runtime = await createTestClinMeshRuntime({
+      ...createBaseOptions(context, 'cm-wiring-patient-'),
+      ai: {
+        apiKey: 'synthetic-only', baseUrl: 'https://example.invalid/v1', consultationModel: 'glm-5.3-flash',
+        briefModel: 'other-brief', investigationModel: 'other-investigation', maxResponseBytes: 1048576, timeoutMs: 5000,
+      },
+    })
+    context.onTestFinished(() => runtime.close())
+    const admin = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+    const scenario = await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: admin } })
+    const { workspaceId } = scenarioStateSchema.parse(await scenario.json())
+    const port = runtime.moduleHost.ports.resolve(KERNEL_MODEL_EXECUTION_PORT)
+    const first = port.bindPrevisitPatient?.(workspaceId)
+    expect(first?.model).toBe('glm-5.3-flash')
+    const response = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT', headers: commandHeaders(admin),
+      body: JSON.stringify({ services: { intake: { mode: 'custom', provider: 'mock', modelId: 'mock-intake-v1' } } }),
+    })
+    expect(response.status).toBe(200)
+    expect(port.bindPrevisitPatient?.(workspaceId)?.model).toBe('mock-intake-v1')
+    expect(first?.model).toBe('glm-5.3-flash')
+  })
+
+  it('独立配置的补答和核验使用同一端点和模型，计入患者额度', async () => {
+    const statuses: string[] = []
+    const attempts: unknown[] = []
+    const requests: unknown[] = []
+    const patient = bindCustomPrevisitPatient({
+      mode: 'live', provider: 'openai-compatible', modelId: 'glm-5.3-flash',
+      baseUrl: 'https://example.invalid/v1', apiKey: 'synthetic-only',
+      timeoutMs: 5000, maxResponseBytes: 1048576, isServerDefault: false,
+    }, {
+      usage: {
+        run: async (_, signal, fn) => fn(signal!),
+        begin: input => String(attempts.push(input)),
+        settle: (_, outcome) => { statuses.push(outcome.status) },
+      },
+      fetchImpl: async (url, init) => {
+        requests.push({ url: String(url), model: JSON.parse(String(init?.body)).model })
+        const content = requests.length === 1 ? '{"reply":"不清楚","done":true}' : '{"verdict":"supported"}'
+        return sseResponse([{
+          id: 'synthetic', model: 'glm-5.3-flash',
+          choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }],
+        }])
+      },
+    })
+    const execute = (phase: 'answer' | 'review') => patient.execute({
+      phase, systemPrompt: 'synthetic', userPayload: {}, jsonSchema: { type: 'object' },
+      signal: AbortSignal.timeout(5000), validate: value => !!value && typeof value === 'object' && (phase === 'answer' ? 'reply' : 'verdict') in value,
+      usageContext: {
+        workspaceId: 'workspace-demo', epoch: 'epoch-1', actorId: 'system:patient-channel',
+        taskId: 'synthetic', stage: 'previsit', trigger: 'automatic', sources: [],
+      },
+    })
+    for (const phase of ['answer', 'review'] as const) {
+      const content = await execute(phase)
+      expect(JSON.parse(content)).toEqual(phase === 'answer' ? { reply: '不清楚', done: true } : { verdict: 'supported' })
+    }
+    expect(requests).toEqual(Array(2).fill({ url: 'https://example.invalid/v1/chat/completions', model: 'glm-5.3-flash' }))
+    expect(attempts).toMatchObject(Array(2).fill({ feature: 'previsit_patient', model: 'glm-5.3-flash' }))
+    // 第三次仍返回核验结果，不能把它当作有效补答。
+    await expect(execute('answer')).rejects.toThrow('预问诊患者模型未返回有效结果')
+    expect(statuses).toEqual(['succeeded', 'succeeded', 'failed'])
   })
 
   it('未注入测试桩时默认装配多步适配器，切换 intake=mock 即可真实走 multi-step 并写入监控 Trace', async context => {

@@ -155,11 +155,16 @@ export type PrevisitMultiStepTurnOutcome =
       readonly reason: string
     }
 
-export interface KernelModelExecutionPort {
-  /** 仅在可计量时提供。调用方传入本轮共用的截止与中止信号。 */
-  executeStructuredOnce?(input: Pick<JsonChatCompletionInput, 'model' | 'reasoningEffort' | 'schemaName' | 'systemPrompt' | 'userPayload' | 'jsonSchema'>
+export interface PrevisitPatientBinding {
+  readonly model: string
+  execute(input: { phase: 'answer' | 'review' } & Pick<JsonChatCompletionInput, 'systemPrompt' | 'userPayload' | 'jsonSchema'>
     & Required<Pick<JsonChatCompletionInput, 'usageContext' | 'signal' | 'validate'>>): Promise<string>
-  executePrevisitTurn?(input: { agent?: 'patient' | 'assistant'; taskKey: string; requestId: string; instructions: string; payload: string; signal: AbortSignal; invoke: () => Promise<string> }): Promise<string>
+}
+
+export interface KernelModelExecutionPort {
+  /** 每轮固定同一预问诊配置，补答与核验共用。凭据仅保留在运行时。 */
+  bindPrevisitPatient?(workspaceId: string): PrevisitPatientBinding | undefined
+  executePrevisitTurn?(input: { model: string; agent?: 'patient' | 'assistant'; taskKey: string; requestId: string; instructions: string; payload: string; signal: AbortSignal; invoke: () => Promise<string> }): Promise<string>
   readonly previsitMultiStepProvider?: PrevisitMultiStepProvider | undefined
   executePrevisitMultiStepTurn?(input: PrevisitMultiStepTurnInput): Promise<PrevisitMultiStepTurnOutcome>
   /** Returns whether `model_task_step` has an in-flight/unknown step for `taskId`. */
