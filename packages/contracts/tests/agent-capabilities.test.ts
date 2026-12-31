@@ -262,6 +262,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'agent-action.approve',
       'agent-action.reject',
       'medical-spatial.study-session.create',
+      'medical-spatial.study-research-handoff.create',
     ] as const
     const humanOnlyBlacklistedReadIds = [
       'evidence.document.list',

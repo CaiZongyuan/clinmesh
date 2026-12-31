@@ -5,6 +5,7 @@ import type {
   MedicalSpatialRenewLeaseResponse,
   MedicalSpatialSessionResponse,
   MedicalSpatialStatusResponse,
+  MedicalSpatialStudyResearchHandoffResponse,
 } from '@clinmesh/contracts/medical-spatial'
 import {
   createPortToken,
@@ -87,6 +88,8 @@ export interface MedicalSpatialStudyImportInput {
   readonly origin: string
   readonly workspaceId: string
   readonly projectId: string
+  readonly projectName?: string | undefined
+  readonly volumeName?: string | undefined
   readonly sessionToken: string
   readonly studyCacheKey: string
   readonly dicomFiles: readonly VerifiedCtDicomFile[]
@@ -113,6 +116,12 @@ export interface MedicalSpatialPort {
     readonly parentOrigin: string
     readonly studyId: string
   }): Promise<MedicalSpatialSessionResponse>
+  handoffClinicalStudyToResearch(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+    readonly title?: string | undefined
+  }): Promise<MedicalSpatialStudyResearchHandoffResponse>
   renewLease(input: {
     readonly actor: ActorContext
     readonly leaseId: string

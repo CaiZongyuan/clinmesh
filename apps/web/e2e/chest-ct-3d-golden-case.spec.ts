@@ -157,10 +157,33 @@ test('门诊医生一键点击周明远黄金病例，自动直达「检验」�
       expect(axialBox!.height).toBeGreaterThan(200)
       const renderedSliceAttr = await page.getByTestId('mpr-viewport-axial').getAttribute('data-rendered-slice')
       expect(Number(renderedSliceAttr)).toBeGreaterThanOrEqual(0)
+
+      // 确认首帧显示后正常放行同诊已阅记录（待查看 -> 已查看待复核）
+      await expect(reportRegion).toContainText('已查看待复核', { timeout: 20_000 })
+
+      // 点击阅片栏「AI / 3D 重建」一键桥接至 /imaging 三维影像工作台并直达「AI 自动分割」面板
+      const handoffBtn = page.getByTestId('imaging-viewer-open-workbench-btn')
+      await expect(handoffBtn).toBeVisible({ timeout: 10_000 })
+      const handoffPromise = page.waitForResponse(
+        resp => /\/api\/medical-spatial\/v1\/studies\/[^/]+\/research-handoff$/.test(new URL(resp.url()).pathname)
+          && resp.request().method() === 'POST',
+        { timeout: 90_000 },
+      )
+      await handoffBtn.click()
+      const handoffResp = await handoffPromise
+      const handoffRaw = await handoffResp.text()
+      expect(handoffResp.status(), handoffRaw).toBe(200)
+      expect(containsLocalFilesystemPath(handoffRaw)).toBe(false)
+      expect(handoffRaw).not.toContain('lidc-idri')
+
+      await expect(page).toHaveURL(/\/imaging/, { timeout: 20_000 })
+      await expect(page.getByTestId('medical-spatial-native-workbench')).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByTestId('ms-open-ai-seg-btn')).toBeVisible({ timeout: 30_000 })
+    } else {
+      // 确认首帧显示后正常放行同诊已阅记录（待查看 -> 已查看待复核）
+      await expect(reportRegion).toContainText('已查看待复核', { timeout: 20_000 })
     }
 
-    // 确认首帧显示后正常放行同诊已阅记录（待查看 -> 已查看待复核）
-    await expect(reportRegion).toContainText('已查看待复核', { timeout: 20_000 })
     expect(pageErrors).toEqual([])
   } finally {
     await server.close()

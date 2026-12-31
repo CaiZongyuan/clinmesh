@@ -148,6 +148,18 @@ const medicalSpatialMetadata: HisOperationCliMetadata[] = [
     version: 1,
     worlds: ['sandbox', 'live'],
   },
+  {
+    id: 'medical-spatial.study-research-handoff.create',
+    cliPath: ['medical-spatial', 'study-research-handoff', 'create'],
+    identities: ['human'],
+    roles: ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse'],
+    mode: 'command',
+    risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '人类临床医生/护士本人操作：将已授权胸部 CT 一键桥接至本工作区三维影像工作台做 AI 分割与 3D 表面重建（严禁任何 Agent Grant 调用）',
+    version: 1,
+    worlds: ['sandbox', 'live'],
+  },
 ]
 const encounterReviewMetadata: HisOperationCliMetadata[] = [
   {
@@ -4347,6 +4359,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'service.complete': 'clinmesh-doctor',
   'service.order': 'clinmesh-doctor',
   'medical-spatial.study-session.create': 'clinmesh-doctor',
+  'medical-spatial.study-research-handoff.create': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
   'triage.record': 'clinmesh-triage',
 }
@@ -4853,6 +4866,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'fhir.resource.search': 'fhir-interop',
   // medical-spatial
   'medical-spatial.study-session.create': 'medical-spatial',
+  'medical-spatial.study-research-handoff.create': 'medical-spatial',
 }
 
 function ownerModuleFor(operationId: string): OperationOwnerModule {
@@ -5145,6 +5159,7 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'inpatient.dispense.return',
   'outpatient.case.direct-intake',
   'medical-spatial.study-session.create',
+  'medical-spatial.study-research-handoff.create',
 ])
 
 export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {

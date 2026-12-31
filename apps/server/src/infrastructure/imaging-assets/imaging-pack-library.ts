@@ -29,6 +29,11 @@ export class ImagingPackLibrary<Asset extends ImagingPackAsset, Catalog extends 
   readonly #catalogDirectory: string | undefined
   #catalog: { catalog: Catalog; fingerprint: string } | undefined
   readonly #opened = new Map<string, { fingerprint: string; opened: Promise<Opened | undefined>; output: unknown }>()
+  readonly #verifiedRetainedSources = new Map<string, {
+    fingerprint: string
+    output: unknown
+    verified: Promise<ReadonlyArray<{ readonly bytes: number; readonly fileName: string; readonly filePath: string; readonly sha256: string }> | undefined>
+  }>()
 
   constructor(input: {
     adapter: ImagingIngestAdapter<Asset, Catalog, Opened>
@@ -79,6 +84,7 @@ export class ImagingPackLibrary<Asset extends ImagingPackAsset, Catalog extends 
   /**
    * 逐字节核对本地 `.data/<pack>/sources/<assetId>/<seriesIndex>/<sopInstanceUid>.dcm` 保留源实例，
    * 全部存在且字节数与 SHA-256 均与清单一致时返回按安装顺序排列的源文件路径；否则返回 undefined。
+   * 已通过核对的结果按 `(ino, size, mtimeNs, ctimeNs)` 文件指纹缓存；任意文件变动立即重新逐字节核对。
    */
   async verifyRetainedSourceFiles(
     asset: Asset,
@@ -88,33 +94,112 @@ export class ImagingPackLibrary<Asset extends ImagingPackAsset, Catalog extends 
     const series = asset.source.series[seriesIndex]
     const instances = series?.instances
     if (instances === undefined || instances.length === 0) return undefined
-    if (!await this.verified(asset)) return undefined
+
+    const installedFingerprint = await installedImagingPackFingerprint({
+      adapter: this.#adapter,
+      asset,
+      assetDirectory: this.#assetDirectory,
+    })
+    if (installedFingerprint === undefined) return undefined
 
     const retainedRoot = join(this.#assetDirectory, 'sources', asset.assetId, String(seriesIndex))
-    const verifiedFiles: Array<{ readonly bytes: number; readonly fileName: string; readonly filePath: string; readonly sha256: string }> = []
-    for (const [index, instance] of instances.entries()) {
-      const filePath = join(retainedRoot, `${instance.sopInstanceUid}.dcm`)
-      const hash = createHash('sha256')
-      let bytes = 0
-      try {
-        for await (const chunk of createReadStream(filePath) as AsyncIterable<Buffer>) {
-          hash.update(chunk)
-          bytes += chunk.byteLength
-        }
-      } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
-        throw error
-      }
-      const digest = hash.digest('hex')
-      if (bytes !== instance.bytes || digest !== instance.sha256) return undefined
-      verifiedFiles.push({
-        bytes,
-        fileName: `slice-${String(index + 1).padStart(4, '0')}.dcm`,
-        filePath,
-        sha256: digest,
-      })
+    const filePaths = instances.map(instance => join(retainedRoot, `${instance.sopInstanceUid}.dcm`))
+
+    let retainedFingerprint: string
+    try {
+      const stats = await Promise.all(filePaths.map(async (filePath) => {
+        const { ctimeNs, ino, mtimeNs, size } = await stat(filePath, { bigint: true })
+        return `${filePath}:${ino}:${size}:${mtimeNs}:${ctimeNs}`
+      }))
+      retainedFingerprint = stats.join('\n')
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+      throw error
     }
-    return verifiedFiles
+
+    const fingerprint = `${installedFingerprint}\n--\n${retainedFingerprint}`
+    const cacheKey = `${asset.assetId}:${seriesIndex}`
+    const cached = this.#verifiedRetainedSources.get(cacheKey)
+    if (
+      cached !== undefined
+      && cached.fingerprint === fingerprint
+      && isDeepStrictEqual(cached.output, asset.output)
+    ) {
+      return await cached.verified
+    }
+    this.#verifiedRetainedSources.delete(cacheKey)
+
+    const verificationPromise = (async () => {
+      if (!await this.verified(asset)) return undefined
+
+      const verifiedFiles = Array.from<{
+        readonly bytes: number
+        readonly fileName: string
+        readonly filePath: string
+        readonly sha256: string
+      }>({ length: instances.length })
+      const concurrency = Math.min(8, instances.length)
+      let nextIndex = 0
+      let failed = false
+
+      const worker = async () => {
+        while (!failed) {
+          const current = nextIndex
+          if (current >= instances.length) return
+          nextIndex += 1
+          const instance = instances[current]!
+          const filePath = filePaths[current]!
+          const hash = createHash('sha256')
+          let bytes = 0
+          try {
+            for await (const chunk of createReadStream(filePath) as AsyncIterable<Buffer>) {
+              hash.update(chunk)
+              bytes += chunk.byteLength
+            }
+          } catch (error) {
+            if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+              failed = true
+              return
+            }
+            failed = true
+            throw error
+          }
+          const digest = hash.digest('hex')
+          if (bytes !== instance.bytes || digest !== instance.sha256) {
+            failed = true
+            return
+          }
+          verifiedFiles[current] = {
+            bytes,
+            fileName: `slice-${String(current + 1).padStart(4, '0')}.dcm`,
+            filePath,
+            sha256: digest,
+          }
+        }
+      }
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()))
+      if (failed) return undefined
+      return verifiedFiles
+    })()
+
+    this.#verifiedRetainedSources.set(cacheKey, {
+      fingerprint,
+      output: asset.output,
+      verified: verificationPromise,
+    })
+    try {
+      const result = await verificationPromise
+      if (result === undefined && this.#verifiedRetainedSources.get(cacheKey)?.verified === verificationPromise) {
+        this.#verifiedRetainedSources.delete(cacheKey)
+      }
+      return result
+    } catch (error) {
+      if (this.#verifiedRetainedSources.get(cacheKey)?.verified === verificationPromise) {
+        this.#verifiedRetainedSources.delete(cacheKey)
+      }
+      throw error
+    }
   }
 
   /**

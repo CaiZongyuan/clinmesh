@@ -4,6 +4,7 @@ import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
+  MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS,
   MEDICAL_SPATIAL_DEFAULT_CLINICAL_PROJECT_ID,
   MEDICAL_SPATIAL_DEFAULT_IDLE_GRACE_MS,
   MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS,
@@ -71,6 +72,7 @@ export interface ResolvedMedicalSpatialConfig {
   readonly clinicalProjectId: string
   readonly leaseTtlMs: number
   readonly idleGraceMs: number
+  readonly clinicalIdleGraceMs: number
   readonly maxLifetimeMs: number
   readonly maxSessions: number
 }
@@ -193,6 +195,7 @@ export function resolveMedicalSpatialRuntimeConfig(input: {
     clinicalProjectId: explicit.clinicalProjectId ?? MEDICAL_SPATIAL_DEFAULT_CLINICAL_PROJECT_ID,
     leaseTtlMs: explicit.leaseTtlMs ?? MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS,
     idleGraceMs: explicit.idleGraceMs ?? MEDICAL_SPATIAL_DEFAULT_IDLE_GRACE_MS,
+    clinicalIdleGraceMs: explicit.idleGraceMs ?? MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS,
     maxLifetimeMs: explicit.maxLifetimeMs ?? MEDICAL_SPATIAL_DEFAULT_MAX_LIFETIME_MS,
     maxSessions: explicit.maxSessions ?? MEDICAL_SPATIAL_DEFAULT_MAX_SESSIONS,
   }
@@ -428,7 +431,8 @@ async function launch(config) {
       throw new Error("Core server entry does not export ensureWorkspaceService");
     }
     const workerCmd = typeof config.workerCommand === "string" ? config.workerCommand.trim() : "";
-    const workerOptions = workerCmd
+    const enablePersistentWorker = !config.readOnly;
+    const workerOptions = enablePersistentWorker && workerCmd
       ? { commandSpec: { command: workerCmd, args: Array.isArray(config.workerArgs) ? [...config.workerArgs] : [] } }
       : undefined;
 
@@ -438,7 +442,7 @@ async function launch(config) {
       host: "127.0.0.1",
       port: 0,
       mode: "host-managed",
-      persistentWorker: true,
+      persistentWorker: enablePersistentWorker,
       ...(workerOptions ? { workerOptions } : {}),
       allowedEmbedOrigins: [],
       allowedImportRoots: [],
@@ -965,7 +969,7 @@ export async function importCtDicomFilesToCore(
       idempotencyKey: `clinmesh-proj-${input.studyCacheKey}`,
       input: {
         projectId: input.projectId,
-        name: 'Clinical CT Study (Read-Only)',
+        name: input.projectName ?? 'Clinical CT Study (Read-Only)',
       },
     })
   }
@@ -1026,7 +1030,7 @@ export async function importCtDicomFilesToCore(
         kind: 'uploadSession',
         uploadSessionId,
       },
-      name: 'Chest CT (Read-Only)',
+      name: input.volumeName ?? 'Chest CT (Read-Only)',
     },
   })
 

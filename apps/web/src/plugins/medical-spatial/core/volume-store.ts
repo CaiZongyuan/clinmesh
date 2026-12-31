@@ -49,16 +49,46 @@ function allocateTypedArray(dtype: VoxelDtype, length: number): TypedVolumeArray
   }
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([0x00ff]).buffer)[0] === 0xff
+
+function viewAlignedLittleEndianVoxels(
+  bytes: Uint8Array,
+  byteOffset: number,
+  voxelCount: number,
+  dtype: VoxelDtype,
+): TypedVolumeArray | null {
+  if (dtype === 'uint8') {
+    return bytes.subarray(byteOffset, byteOffset + voxelCount)
+  }
+  if (!IS_LITTLE_ENDIAN) return null
+  const bpv = bytesPerVoxel(dtype)
+  const absoluteOffset = bytes.byteOffset + byteOffset
+  if (absoluteOffset % bpv !== 0) return null
+  if (dtype === 'int16') return new Int16Array(bytes.buffer, absoluteOffset, voxelCount)
+  if (dtype === 'uint16') return new Uint16Array(bytes.buffer, absoluteOffset, voxelCount)
+  return new Float32Array(bytes.buffer, absoluteOffset, voxelCount)
+}
+
 export function decodeLittleEndianVoxels(
   bytes: Uint8Array,
   byteOffset: number,
   voxelCount: number,
   dtype: VoxelDtype,
 ): TypedVolumeArray {
-  if (dtype === 'uint8') {
-    return bytes.slice(byteOffset, byteOffset + voxelCount)
+  const alignedView = viewAlignedLittleEndianVoxels(bytes, byteOffset, voxelCount, dtype)
+  if (alignedView !== null) {
+    return alignedView.slice()
   }
-  const view = new DataView(bytes.buffer, bytes.byteOffset + byteOffset, voxelCount * bytesPerVoxel(dtype))
+  const bpv = bytesPerVoxel(dtype)
+  const byteLength = voxelCount * bpv
+  if (IS_LITTLE_ENDIAN) {
+    const alignedCopy = bytes.slice(byteOffset, byteOffset + byteLength)
+    if (dtype === 'int16') return new Int16Array(alignedCopy.buffer, 0, voxelCount)
+    if (dtype === 'uint16') return new Uint16Array(alignedCopy.buffer, 0, voxelCount)
+    return new Float32Array(alignedCopy.buffer, 0, voxelCount)
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset + byteOffset, byteLength)
   if (dtype === 'int16') {
     const out = new Int16Array(voxelCount)
     for (let i = 0; i < voxelCount; i += 1) out[i] = view.getInt16(i * 2, true)
@@ -72,6 +102,22 @@ export function decodeLittleEndianVoxels(
   const out = new Float32Array(voxelCount)
   for (let i = 0; i < voxelCount; i += 1) out[i] = view.getFloat32(i * 4, true)
   return out
+}
+
+function copyLittleEndianVoxelsInto(
+  dest: TypedVolumeArray,
+  destOffset: number,
+  bytes: Uint8Array,
+  byteOffset: number,
+  voxelCount: number,
+  dtype: VoxelDtype,
+): void {
+  const alignedView = viewAlignedLittleEndianVoxels(bytes, byteOffset, voxelCount, dtype)
+  if (alignedView !== null) {
+    dest.set(alignedView, destOffset)
+    return
+  }
+  dest.set(decodeLittleEndianVoxels(bytes, byteOffset, voxelCount, dtype), destOffset)
 }
 
 function isAbortLike(error: unknown): boolean {
@@ -110,6 +156,8 @@ export class NativeVolumeStore {
   readonly #masks3D = new Map<string, Uint8Array>()
   readonly #inFlightMasks = new Map<string, Promise<void>>()
   #cachedSnapshot: NativeVolumeStoreSnapshot | null = null
+  #pendingEmitTimer: number | null = null
+  #pendingEmitKind: 'raf' | 'timeout' | null = null
 
   constructor(options: {
     readonly client: MedicalSpatialCoreClient
@@ -136,10 +184,42 @@ export class NativeVolumeStore {
     }
   }
 
+  #cancelScheduledEmit(): void {
+    if (this.#pendingEmitTimer === null) return
+    if (this.#pendingEmitKind === 'raf' && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.#pendingEmitTimer)
+    } else {
+      clearTimeout(this.#pendingEmitTimer)
+    }
+    this.#pendingEmitTimer = null
+    this.#pendingEmitKind = null
+  }
+
   #emit(): void {
+    this.#cancelScheduledEmit()
     this.#cachedSnapshot = null
     for (const listener of this.#listeners) {
       listener()
+    }
+  }
+
+  #scheduleHydrationEmit(): void {
+    if (this.#disposed || this.#pendingEmitTimer !== null) return
+    const flush = () => {
+      this.#pendingEmitTimer = null
+      this.#pendingEmitKind = null
+      if (this.#disposed) return
+      this.#cachedSnapshot = null
+      for (const listener of this.#listeners) {
+        listener()
+      }
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      this.#pendingEmitKind = 'raf'
+      this.#pendingEmitTimer = requestAnimationFrame(flush)
+    } else {
+      this.#pendingEmitKind = 'timeout'
+      this.#pendingEmitTimer = setTimeout(flush, 16) as unknown as number
     }
   }
 
@@ -162,15 +242,18 @@ export class NativeVolumeStore {
     return this.#volumeData !== null && z >= 0 && z < this.#nz && this.#sliceLoaded[z] === 1
   }
 
-  #writeSlice(z: number, voxels: TypedVolumeArray, slope: number, intercept: number, dtype: VoxelDtype): void {
+  #writeSliceFromBytes(
+    z: number,
+    bytes: Uint8Array,
+    byteOffset: number,
+    slope: number,
+    intercept: number,
+    dtype: VoxelDtype,
+  ): void {
     if (this.#volumeData === null) {
       this.#volumeData = allocateTypedArray(dtype, this.#slicePixels * this.#nz)
     }
-    const offset = z * this.#slicePixels
-    const count = Math.min(this.#slicePixels, voxels.length)
-    for (let i = 0; i < count; i += 1) {
-      this.#volumeData[offset + i] = voxels[i]!
-    }
+    copyLittleEndianVoxelsInto(this.#volumeData, z * this.#slicePixels, bytes, byteOffset, this.#slicePixels, dtype)
     this.#sliceSlopes[z] = slope
     this.#sliceIntercepts[z] = intercept
     if (this.#sliceLoaded[z] === 0) {
@@ -202,6 +285,7 @@ export class NativeVolumeStore {
       this.#nz = nz
       this.#slicePixels = nx * ny
       this.#flipZ = desc.grid.voxelToWorld[10] >= 0
+      this.#volumeData = allocateTypedArray(desc.dtype, this.#slicePixels * nz)
       this.#sliceLoaded = new Uint8Array(nz)
       this.#sliceSlopes = new Float32Array(nz).fill(desc.defaultSlope)
       this.#sliceIntercepts = new Float32Array(nz).fill(desc.defaultIntercept)
@@ -218,10 +302,12 @@ export class NativeVolumeStore {
       this.#error = null
       this.#emit()
 
-      // Step 2: Stream remaining slices in 16-slice HTTP 206 Range chunks
-      const CHUNK = 16
+      // Step 2: Stream remaining slices concurrently in 32-slice HTTP 206 Range chunks,
+      // prioritizing chunks nearest the initial slice so immediate scrolling & center MPR sharpen first.
+      const CHUNK = 32
+      const CONCURRENCY = 4
+      const pendingChunks: Array<{ readonly startZ: number; readonly endZ: number; readonly distance: number }> = []
       for (let startZ = 0; startZ < nz; startZ += CHUNK) {
-        if (this.#disposed || signal.aborted) return
         const endZ = Math.min(nz, startZ + CHUNK)
         let missing = false
         for (let z = startZ; z < endZ; z += 1) {
@@ -231,10 +317,38 @@ export class NativeVolumeStore {
           }
         }
         if (!missing) continue
-        await this.#loadSliceRange(desc, startZ, endZ, sliceBytes, signal)
-        if (this.#disposed || signal.aborted) return
-        this.#emit()
+        const midZ = (startZ + endZ - 1) / 2
+        pendingChunks.push({ startZ, endZ, distance: Math.abs(midZ - firstZ) })
       }
+      pendingChunks.sort((a, b) => a.distance - b.distance)
+
+      let nextChunkIndex = 0
+      let firstError: unknown = null
+      const workerCount = Math.min(CONCURRENCY, pendingChunks.length)
+      const runWorker = async () => {
+        while (!this.#disposed && !signal.aborted && firstError === null) {
+          const index = nextChunkIndex
+          if (index >= pendingChunks.length) return
+          nextChunkIndex += 1
+          const chunk = pendingChunks[index]!
+          try {
+            await this.#loadSliceRange(desc, chunk.startZ, chunk.endZ, sliceBytes, signal)
+          } catch (err) {
+            if (firstError === null) firstError = err
+            return
+          }
+          if (this.#disposed || signal.aborted) return
+          this.#scheduleHydrationEmit()
+        }
+      }
+
+      if (workerCount > 0) {
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+      }
+      if (firstError !== null) {
+        throw firstError
+      }
+      if (this.#disposed || signal.aborted) return
 
       if (this.#hydratedCount >= nz) {
         this.#volumeReady = true
@@ -270,9 +384,15 @@ export class NativeVolumeStore {
     for (let idx = 0; idx < count; idx += 1) {
       const z = startZ + idx
       if (this.#sliceLoaded[z] === 1) continue
-      const slice = decodeLittleEndianVoxels(res.bytes, idx * sliceBytes, this.#slicePixels, desc.dtype)
       const rescale = desc.sliceRescale.get(z)
-      this.#writeSlice(z, slice, rescale?.slope ?? desc.defaultSlope, rescale?.intercept ?? desc.defaultIntercept, desc.dtype)
+      this.#writeSliceFromBytes(
+        z,
+        res.bytes,
+        idx * sliceBytes,
+        rescale?.slope ?? desc.defaultSlope,
+        rescale?.intercept ?? desc.defaultIntercept,
+        desc.dtype,
+      )
     }
   }
 
@@ -515,6 +635,7 @@ export class NativeVolumeStore {
 
   dispose(): void {
     this.#disposed = true
+    this.#cancelScheduledEmit()
     this.#abortController.abort()
     this.#listeners.clear()
     this.#masks3D.clear()

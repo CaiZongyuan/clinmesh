@@ -24,6 +24,7 @@ import {
   UploadIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MedicalSpatialWorkbenchHandoffTarget } from '../../../shell/medical-spatial-handoff.ts'
 import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
 import { NativeMprViewer } from '../components/native-mpr-viewer.tsx'
 import type {
@@ -50,6 +51,7 @@ import {
   SEGMENT_PALETTE_RGB,
   clampVoxel,
   describePlaneGeometry,
+  parseArtifactRefString,
   planePixelToWorldLPS,
   worldLPSToVoxel,
   type ArtifactRef,
@@ -79,6 +81,8 @@ export interface ResearchWorkbenchProps {
   readonly spatialSession: MedicalSpatialSessionResponse
   readonly client: MedicalSpatialCoreClient
   readonly readOnly: boolean
+  readonly pendingHandoff?: MedicalSpatialWorkbenchHandoffTarget | null | undefined
+  readonly onConsumeHandoff?: ((nonce: number) => void) | undefined
   readonly onDirtyChange?: ((dirty: boolean) => void) | undefined
 }
 
@@ -87,6 +91,8 @@ export function ResearchWorkbench({
   spatialSession,
   client,
   readOnly,
+  pendingHandoff = null,
+  onConsumeHandoff,
   onDirtyChange,
 }: ResearchWorkbenchProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -344,6 +350,48 @@ export function ResearchWorkbench({
     setMeasurements([])
     setActionBanner(null)
   }, [])
+
+  useEffect(() => {
+    if (pendingHandoff === null || readOnly) return
+    const parsedRef = parseArtifactRefString(pendingHandoff.volumeRef)
+    onConsumeHandoff?.(pendingHandoff.nonce)
+    if (parsedRef === null) return
+    const sameOpenStudy = openStudy !== null
+      && openStudy.projectId === pendingHandoff.projectId
+      && openStudy.volumeRef.id === parsedRef.id
+      && openStudy.volumeRef.revision === parsedRef.revision
+    const switchingStudy = openStudy === null
+      || openStudy.projectId !== pendingHandoff.projectId
+      || openStudy.volumeRef.id !== parsedRef.id
+    setSelectedProjectId(pendingHandoff.projectId)
+    if (switchingStudy) {
+      setActiveSegmentationRef(null)
+      setSurfaceQueue({})
+      setParsedSurfaces({})
+      setVolumeReport(null)
+      setMeasurements([])
+    }
+    if (!sameOpenStudy) {
+      setOpenStudy({
+        projectId: pendingHandoff.projectId,
+        volumeRef: parsedRef,
+        title: pendingHandoff.title,
+      })
+    }
+    setInspectorOpen(true)
+    setInspectorTab('segmentation')
+    setActionBanner({
+      kind: 'info',
+      message: zh
+        ? (pendingHandoff.alreadyImported
+            ? '已打开该临床胸部 CT 的三维科研副本：可继续在右侧点击「AI 自动分割」或切至「3D/几何」进行 3D 表面重建。'
+            : '已从临床报告桥接胸部 CT 副本：可在右侧点击「AI 自动分割」或切至「3D/几何」进行 3D 表面重建。')
+        : (pendingHandoff.alreadyImported
+            ? 'Opened existing research copy of this clinical chest CT. Continue AI auto-segmentation or 3D surface reconstruction on the right.'
+            : 'Bridged clinical chest CT into the research workbench. Run AI Auto-Seg or 3D/Geometry reconstruction on the right.'),
+    })
+    void refreshWorkspace(pendingHandoff.projectId)
+  }, [onConsumeHandoff, openStudy, pendingHandoff, readOnly, refreshWorkspace, zh])
 
   const handleExportProject = useCallback(async (projectId: string) => {
     if (!spatialSession.exportAllowed) {

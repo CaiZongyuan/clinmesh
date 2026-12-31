@@ -1319,6 +1319,8 @@ export interface HisOperationRuntimeDefinition {
 
 import {
   medicalSpatialSessionResponseSchema,
+  medicalSpatialStudyResearchHandoffOperationInputSchema,
+  medicalSpatialStudyResearchHandoffResponseSchema,
   medicalSpatialStudySessionOperationInputSchema,
 } from './medical-spatial.ts'
 import { ambientActions, ambientControls, ambientManualSegmentInputSchema, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
@@ -1342,6 +1344,19 @@ const rawOperationRuntimeDefinitions = [
     },
     input: medicalSpatialStudySessionOperationInputSchema,
     output: medicalSpatialSessionResponseSchema,
+  },
+  {
+    id: 'medical-spatial.study-research-handoff.create',
+    http: {
+      method: 'POST' as const,
+      path: '/api/medical-spatial/v1/studies/:studyId/research-handoff',
+      encodeBody: (raw: unknown) => {
+        const parsed = medicalSpatialStudyResearchHandoffOperationInputSchema.parse(raw)
+        return parsed.title === undefined ? {} : { title: parsed.title }
+      },
+    },
+    input: medicalSpatialStudyResearchHandoffOperationInputSchema,
+    output: medicalSpatialStudyResearchHandoffResponseSchema,
   },
   { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
   ...ambientActions.map(action => ({

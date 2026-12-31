@@ -5,6 +5,7 @@ export const MEDICAL_SPATIAL_CORE_PROXY_PREFIX = '/api/medical-spatial/v1/leases
 export const MEDICAL_SPATIAL_DEFAULT_LEASE_TTL_MS = 5 * 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_RENEW_INTERVAL_MS = 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_IDLE_GRACE_MS = 3_000
+export const MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS = 60_000
 export const MEDICAL_SPATIAL_DEFAULT_MAX_LIFETIME_MS = 60 * 60 * 1_000
 export const MEDICAL_SPATIAL_DEFAULT_MAX_SESSIONS = 4
 export const MEDICAL_SPATIAL_DEFAULT_RESEARCH_PROJECT_ID = 'research' as const
@@ -332,3 +333,26 @@ export const medicalSpatialStudySessionOperationInputSchema = z.object({
 }).strict()
 
 export type MedicalSpatialStudySessionOperationInput = z.infer<typeof medicalSpatialStudySessionOperationInputSchema>
+
+export const medicalSpatialStudyResearchHandoffRequestSchema = z.object({
+  title: z.string().trim().min(1).max(80).optional(),
+}).strict()
+
+export type MedicalSpatialStudyResearchHandoffRequest = z.infer<typeof medicalSpatialStudyResearchHandoffRequestSchema>
+
+export const medicalSpatialStudyResearchHandoffOperationInputSchema = z.object({
+  studyId: medicalSpatialSafeIdSchema,
+  title: z.string().trim().min(1).max(80).optional(),
+}).strict()
+
+export type MedicalSpatialStudyResearchHandoffOperationInput = z.infer<typeof medicalSpatialStudyResearchHandoffOperationInputSchema>
+
+export const medicalSpatialStudyResearchHandoffResponseSchema = z.object({
+  projectId: medicalSpatialProjectIdSchema,
+  projectName: z.string().min(1).max(120),
+  volumeRef: medicalSpatialPinnedRefSchema,
+  title: z.string().min(1).max(120),
+  alreadyImported: z.boolean(),
+}).strict()
+
+export type MedicalSpatialStudyResearchHandoffResponse = z.infer<typeof medicalSpatialStudyResearchHandoffResponseSchema>

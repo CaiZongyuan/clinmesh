@@ -1,5 +1,9 @@
 import type { MedicalSpatialPluginModule } from '../../shell/plugin-contracts.ts'
-import { probeMedicalSpatialClinicalAvailable } from './medical-spatial-api.ts'
+import {
+  handoffMedicalSpatialStudyToResearch,
+  probeMedicalSpatialClinicalAvailable,
+  probeMedicalSpatialClinicalStatus,
+} from './medical-spatial-api.ts'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
 import {
@@ -13,6 +17,8 @@ export const medicalSpatialPlugin: MedicalSpatialPluginModule = {
   MedicalSpatialEngineSettings,
   MedicalSpatialViewerPreferencesSettings,
   probeClinicalBridgeAvailable: probeMedicalSpatialClinicalAvailable,
+  probeClinicalBridgeStatus: probeMedicalSpatialClinicalStatus,
+  handoffClinicalStudyToWorkbench: handoffMedicalSpatialStudyToResearch,
 }
 
 export default medicalSpatialPlugin

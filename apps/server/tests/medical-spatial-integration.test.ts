@@ -11,11 +11,16 @@ import {
   issueImagingRequestResponseSchema,
 } from '@clinmesh/contracts/his'
 import {
+  authoredCasePackPrepareResponseSchema,
+  coronaryVersion,
+} from '@clinmesh/contracts/inpatient-pci-data'
+import {
   containsLocalFilesystemPath,
   medicalSpatialReleaseLeaseResponseSchema,
   medicalSpatialRenewLeaseResponseSchema,
   medicalSpatialSessionResponseSchema,
   medicalSpatialStatusResponseSchema,
+  medicalSpatialStudyResearchHandoffResponseSchema,
 } from '@clinmesh/contracts/medical-spatial'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -200,6 +205,11 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
         index: [{ ...lungCancer, resourceType: 'Condition' }],
         name: '肺部肿块患者',
       }),
+      caseBundle({
+        gender: 'male',
+        index: [{ ...lungCancer, resourceType: 'Condition' }],
+        name: '肺部肿块患者二号',
+      }),
     ])
     const runtime = await createTestClinMeshRuntime({
       authBaseUrl: ORIGIN,
@@ -334,6 +344,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       ['GET', '/api/medical-spatial/v1/status'],
       ['POST', '/api/medical-spatial/v1/sessions'],
       ['POST', '/api/medical-spatial/v1/studies/study-1/sessions'],
+      ['POST', '/api/medical-spatial/v1/studies/study-1/research-handoff'],
     ] as const) {
       const response = await runtime.app.request(path, {
         method,
@@ -413,25 +424,30 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(clientResp.status).toBe(200)
     const { agentClientId } = await clientResp.json() as { agentClientId: string }
 
-    // Attempting to include human-only medical-spatial.study-session.create in a grant fails closed
-    const forbiddenGrantResp = await runtime.app.request('/api/agent/v1/grants', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        cookie: adminCookie,
-        'idempotency-key': `ms-bad-grant-${randomUUID()}`,
-        origin: ORIGIN,
-        ...practitionerRoleHeader(adminCookie),
-      },
-      body: JSON.stringify({
-        agentClientId,
-        practitionerRoleId: adminCtx.actor.practitionerRoleId,
-        purpose: 'evaluation',
-        operationIds: ['medical-spatial.study-session.create'],
-        ttlSeconds: 300,
-      }),
-    })
-    expect(forbiddenGrantResp.status).toBe(403)
+    // Attempting to include human-only medical-spatial study operations in a grant fails closed
+    for (const forbiddenOpId of [
+      'medical-spatial.study-session.create',
+      'medical-spatial.study-research-handoff.create',
+    ] as const) {
+      const forbiddenGrantResp = await runtime.app.request('/api/agent/v1/grants', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': `ms-bad-grant-${randomUUID()}`,
+          origin: ORIGIN,
+          ...practitionerRoleHeader(adminCookie),
+        },
+        body: JSON.stringify({
+          agentClientId,
+          practitionerRoleId: adminCtx.actor.practitionerRoleId,
+          purpose: 'evaluation',
+          operationIds: [forbiddenOpId],
+          ttlSeconds: 300,
+        }),
+      })
+      expect(forbiddenGrantResp.status, `Grant with ${forbiddenOpId} must be rejected`).toBe(403)
+    }
 
     // Valid read grant still cannot access any /api/medical-spatial/v1/* endpoint
     const validGrantResp = await runtime.app.request('/api/agent/v1/grants', {
@@ -458,6 +474,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       ['GET', '/api/medical-spatial/v1/status'],
       ['POST', '/api/medical-spatial/v1/sessions'],
       ['POST', '/api/medical-spatial/v1/studies/study-1/sessions'],
+      ['POST', '/api/medical-spatial/v1/studies/study-1/research-handoff'],
     ] as const) {
       const resp = await runtime.app.request(path, {
         method,
@@ -859,6 +876,214 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       headers: headersWithRole(doctorAfterReset),
     })
     expect(crossEpochResp.status).toBe(404)
+  })
+
+  it('reuses content-addressed read-only clinical CT cache across epoch resets, cleans up staging/, and still enforces cross-epoch studyId isolation', async () => {
+    let createdStagingDir: string | undefined
+    const {
+      administrator,
+      doctor,
+      importCalls,
+      recorder,
+      runtime,
+      studyId,
+    } = await bootClinicalImagingRuntime({
+      onImport: async (input) => {
+        // Simulate Core leaving temporary upload slices in workspace/staging/ during import.
+        const wsDir = recorder.acquireCalls.at(-1)?.workspaceDir
+        if (wsDir !== undefined) {
+          createdStagingDir = join(wsDir, 'staging')
+          await mkdir(createdStagingDir, { recursive: true })
+          await writeFile(join(createdStagingDir, 'slice-0001.dcm'), Buffer.from('staged-bytes'))
+        }
+        return { projectId: input.projectId, volumeRef: 'vol_cached_ct@1' }
+      },
+    })
+
+    // First study triggers cold import and cleans up temporary staging/ directory after close
+    const firstResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/sessions`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(firstResp.status).toBe(201)
+    expect(importCalls).toHaveLength(1)
+    expect(createdStagingDir).toBeDefined()
+    expect(existsSync(createdStagingDir!)).toBe(false)
+
+    // Reset sandbox into a new Epoch and issue a fresh chest CT study referencing the exact same verified DICOM bytes
+    expect((await runtime.app.request(
+      '/api/sim/v1/scenario-runs/scenario-run-1/actions/reset',
+      mutation(administrator, {}),
+    )).status).toBe(200)
+
+    const doctorAfterReset = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    // Old epoch studyId is still strictly rejected (404)
+    const oldStudyResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/sessions`, {
+      method: 'POST',
+      headers: headersWithRole(doctorAfterReset),
+    })
+    expect(oldStudyResp.status).toBe(404)
+
+    // Create a brand-new patient + chest CT study in epoch-2 via one-click chest-ct-3d golden case
+    const goldenPrepareResp = await runtime.app.request(
+      '/api/sim/v1/synthetic-cases/golden-pack/prepare',
+      mutation(doctorAfterReset, {
+        input: {
+          expectedEpoch: 'epoch-2',
+          journey: 'coronary-outpatient',
+          selection: {
+            draftId: 'chest-ct-3d',
+            handoff: 'automatic',
+            participation: 'human',
+            previsitMode: 'human',
+            runId: randomUUID(),
+            version: coronaryVersion,
+          },
+        },
+      }),
+    )
+    expect(goldenPrepareResp.status, await goldenPrepareResp.clone().text()).toBe(200)
+    const goldenPrepared = authoredCasePackPrepareResponseSchema.parse(await goldenPrepareResp.json()).data
+    const newCaseId = goldenPrepared.handoff?.outpatientCaseId
+    expect(newCaseId).toBeTruthy()
+    const reportedDetail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${newCaseId}`,
+      { headers: headersWithRole(doctorAfterReset, false) },
+    )).json())
+    const newStudyId = reportedDetail.imagingRequests?.requests[0]?.report?.studyId
+    expect(newStudyId).toBeTruthy()
+    expect(newStudyId).not.toBe(studyId)
+
+    // Opening 3D MPR on the new Epoch's new studyId hits the content-addressed read-only cache (zero re-import!)
+    const secondEpochResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${newStudyId}/sessions`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctorAfterReset), 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(secondEpochResp.status).toBe(201)
+    const secondEpochSession = medicalSpatialSessionResponseSchema.parse(await secondEpochResp.json())
+    expect(secondEpochSession.readOnly).toBe(true)
+    expect(secondEpochSession.volumeRef).toBe('vol_cached_ct@1')
+    expect(importCalls).toHaveLength(1)
+  })
+
+  it('hands off authorized clinical chest CT into the research workbench idempotently with 0 SQLite writes and enforces deployment policy & role boundaries', async () => {
+    const probe = new SqlitePerformanceProbe()
+    const {
+      administrator,
+      doctor,
+      importCalls,
+      recorder,
+      runtime,
+      studyId,
+    } = await bootClinicalImagingRuntime({ performanceObserver: probe })
+
+    probe.reset()
+    const firstResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/research-handoff`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '临床胸部 CT（AI / 3D 重建）' }),
+    })
+    expect(firstResp.status).toBe(200)
+    expect(firstResp.headers.get('cache-control')).toBe('no-store')
+    const firstRaw = await firstResp.text()
+    expect(firstRaw).not.toContain(MASS_CT)
+    expect(containsLocalFilesystemPath(firstRaw)).toBe(false)
+    const firstHandoff = medicalSpatialStudyResearchHandoffResponseSchema.parse(JSON.parse(firstRaw))
+    expect(firstHandoff).toMatchObject({
+      projectName: '临床胸部 CT（AI / 3D 重建）',
+      volumeRef: 'vol_ct_bridge_001@1',
+      title: '临床胸部 CT（AI / 3D 重建）',
+      alreadyImported: false,
+    })
+    expect(firstHandoff.projectId).toMatch(/^ct-[a-f0-9]{12}$/)
+    expect(probe.snapshot().writeCount).toBe(0)
+    expect(importCalls).toHaveLength(1)
+    expect(importCalls[0]?.projectName).toBe('临床胸部 CT（AI / 3D 重建）')
+    // Must acquire writable research workspace lease and release WITHOUT closing the shared research Core
+    expect(recorder.acquireCalls).toHaveLength(1)
+    expect(recorder.acquireCalls[0]).toMatchObject({ readOnly: false, headless: true, allowAllProjects: true })
+    expect(recorder.releaseCalls).toHaveLength(1)
+    expect(recorder.closeCalls).toHaveLength(0)
+
+    // Second handoff for same studyId hits research handoff metadata -> instant idempotent hit
+    const secondResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/research-handoff`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(secondResp.status).toBe(200)
+    const secondHandoff = medicalSpatialStudyResearchHandoffResponseSchema.parse(await secondResp.json())
+    expect(secondHandoff).toMatchObject({
+      projectId: firstHandoff.projectId,
+      volumeRef: firstHandoff.volumeRef,
+      alreadyImported: true,
+    })
+    expect(importCalls).toHaveLength(1)
+
+    // Unauthorized role -> 403
+    const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local')
+    const deniedRole = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/research-handoff`, {
+      method: 'POST',
+      headers: headersWithRole(registrar),
+    })
+    expect(deniedRole.status).toBe(403)
+
+    // Disabling pluginWriteBusinessDb blocks research handoff with 403 DEPLOYMENT_POLICY_DISABLED
+    expect((await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: administrator,
+        'idempotency-key': `ms-handoff-policy-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(administrator),
+      },
+      body: JSON.stringify({ pluginWriteBusinessDb: false }),
+    })).status).toBe(200)
+
+    const policyBlocked = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/research-handoff`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(policyBlocked.status).toBe(403)
+    expect(apiErrorSchema.parse(await policyBlocked.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+
+    // Re-enable pluginWriteBusinessDb and reset Epoch -> old studyId returns 404 on research-handoff
+    expect((await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: administrator,
+        'idempotency-key': `ms-handoff-policy-restore-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(administrator),
+      },
+      body: JSON.stringify({ pluginWriteBusinessDb: true }),
+    })).status).toBe(200)
+    expect((await runtime.app.request(
+      '/api/sim/v1/scenario-runs/scenario-run-1/actions/reset',
+      mutation(administrator, {}),
+    )).status).toBe(200)
+    const doctorAfterReset = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const crossEpochHandoff = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/research-handoff`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctorAfterReset), 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(crossEpochHandoff.status).toBe(404)
+
+    // Non-CT study (chest-radiograph) -> 409 IMAGING_STUDY_UNAVAILABLE
+    const xr = await bootClinicalImagingRuntime({ examCode: 'chest-radiograph' })
+    const xrResp = await xr.runtime.app.request(`/api/medical-spatial/v1/studies/${xr.studyId}/research-handoff`, {
+      method: 'POST',
+      headers: headersWithRole(xr.doctor),
+    })
+    expect(xrResp.status).toBe(409)
+    expect(apiErrorSchema.parse(await xrResp.json()).error.code).toBe('IMAGING_STUDY_UNAVAILABLE')
   })
 
   it('rejects non-CT studies (chest-radiograph) with 409 and rejects CT bridge when Python worker is missing', async () => {

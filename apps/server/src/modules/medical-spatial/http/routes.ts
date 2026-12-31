@@ -4,6 +4,7 @@ import {
   medicalSpatialCreateSessionRequestSchema,
   medicalSpatialCreateStudySessionRequestSchema,
   medicalSpatialSafeIdSchema,
+  medicalSpatialStudyResearchHandoffRequestSchema,
   sanitizeMedicalSpatialPublicMessage,
 } from '@clinmesh/contracts/medical-spatial'
 import { Hono, type Context } from 'hono'
@@ -181,29 +182,38 @@ export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono
     }
   })
 
+  const resolveClinicalStudyActorAndOrigin = async (
+    context: Context,
+    operationId: 'medical-spatial.study-session.create' | 'medical-spatial.study-research-handoff.create',
+    nonHumanMessage: string,
+  ): Promise<{ readonly actor: ActorContext; readonly parentOrigin: string; readonly studyId: string }> => {
+    identity.assertTrustedMutation(context.req.raw.headers)
+    // Explicitly resolve via HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS catalog entry + strict human check.
+    const actor = await identity.resolveActorContext(
+      context.req.raw.headers,
+      operationId,
+      { requirePractitionerRoleHeader: true },
+    )
+    if (actor.actorKind !== undefined && actor.actorKind !== 'human') {
+      throw new MedicalSpatialError('OPERATION_IDENTITY_NOT_ALLOWED', nonHumanMessage, 403)
+    }
+    const studyId = medicalSpatialSafeIdSchema.parse(context.req.param('studyId'))
+    const parentOrigin = extractRequestOrigin(context.req.raw.headers)
+    if (parentOrigin === undefined) {
+      throw new MedicalSpatialError('UNTRUSTED_ORIGIN', '缺少有效的请求 Origin 头。', 403)
+    }
+    return { actor, parentOrigin, studyId }
+  }
+
   router.post('/api/medical-spatial/v1/studies/:studyId/sessions', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      // Explicitly resolve via HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS catalog entry + strict human check.
-      const actor = await identity.resolveActorContext(
-        context.req.raw.headers,
+      const { actor, parentOrigin, studyId } = await resolveClinicalStudyActorAndOrigin(
+        context,
         'medical-spatial.study-session.create',
-        { requirePractitionerRoleHeader: true },
+        '临床三维 MPR 阅片会话仅允许人类职工访问，禁止智能体调用。',
       )
-      if (actor.actorKind !== undefined && actor.actorKind !== 'human') {
-        throw new MedicalSpatialError(
-          'OPERATION_IDENTITY_NOT_ALLOWED',
-          '临床三维 MPR 阅片会话仅允许人类职工访问，禁止智能体调用。',
-          403,
-        )
-      }
-      const studyId = medicalSpatialSafeIdSchema.parse(context.req.param('studyId'))
       medicalSpatialCreateStudySessionRequestSchema.parse(await readOptionalJsonBody(context))
-      const parentOrigin = extractRequestOrigin(context.req.raw.headers)
-      if (parentOrigin === undefined) {
-        throw new MedicalSpatialError('UNTRUSTED_ORIGIN', '缺少有效的请求 Origin 头。', 403)
-      }
       const session = await medicalSpatial.createClinicalStudySession({
         actor,
         parentOrigin,
@@ -212,6 +222,27 @@ export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono
       return context.json(session, 201)
     } catch (error) {
       return medicalSpatialErrorResponse(context, error, 'The clinical imaging study identifier is invalid')
+    }
+  })
+
+  router.post('/api/medical-spatial/v1/studies/:studyId/research-handoff', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const { actor, parentOrigin, studyId } = await resolveClinicalStudyActorAndOrigin(
+        context,
+        'medical-spatial.study-research-handoff.create',
+        '临床影像桥接至三维科研工作台仅允许人类职工访问，禁止智能体调用。',
+      )
+      const body = medicalSpatialStudyResearchHandoffRequestSchema.parse(await readOptionalJsonBody(context))
+      const handoff = await medicalSpatial.handoffClinicalStudyToResearch({
+        actor,
+        parentOrigin,
+        studyId,
+        ...(body.title === undefined ? {} : { title: body.title }),
+      })
+      return context.json(handoff, 200)
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The clinical research handoff request is invalid')
     }
   })
 

@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   MEDICAL_SPATIAL_DEFAULT_RENEW_INTERVAL_MS,
   buildMedicalSpatialCoreProxyBasePath,
+  containsLocalFilesystemPath,
   isAllowedMedicalSpatialCoreProxyPath,
   isMedicalSpatialCoreExportPath,
   isMedicalSpatialLoopbackOrigin,
@@ -15,6 +17,7 @@ import {
   medicalSpatialRenewLeaseResponseSchema,
   medicalSpatialSessionResponseSchema,
   medicalSpatialStatusResponseSchema,
+  medicalSpatialStudyResearchHandoffResponseSchema,
   sanitizeMedicalSpatialPublicMessage,
   type MedicalSpatialCreateSessionRequest,
   type MedicalSpatialReleaseLeaseResponse,
@@ -22,6 +25,7 @@ import {
   type MedicalSpatialRuntimeConfig,
   type MedicalSpatialSessionResponse,
   type MedicalSpatialStatusResponse,
+  type MedicalSpatialStudyResearchHandoffResponse,
 } from '@clinmesh/contracts/medical-spatial'
 import { z } from 'zod'
 import type {
@@ -53,6 +57,7 @@ import {
 } from './runtime-adapter.ts'
 
 const BRIDGE_META_FILENAME = 'bridge-meta.json'
+const RESEARCH_HANDOFF_DIRNAME = 'handoffs'
 
 const persistedBridgeMetaSchema = z.object({
   studyCacheKey: z.string().min(1),
@@ -61,11 +66,28 @@ const persistedBridgeMetaSchema = z.object({
   importedAt: z.iso.datetime({ offset: true }),
 }).strict()
 
+const persistedResearchHandoffMetaSchema = z.object({
+  studyCacheKey: z.string().min(1),
+  projectId: medicalSpatialProjectIdSchema,
+  projectName: z.string().min(1).max(120),
+  volumeRef: medicalSpatialPinnedRefSchema,
+  title: z.string().min(1).max(120),
+  importedAt: z.iso.datetime({ offset: true }),
+}).strict()
+
 interface CachedClinicalStudy {
   readonly studyCacheKey: string
   readonly studyWorkspaceDir: string
   readonly projectId: string
   readonly volumeRef: string
+}
+
+interface CachedResearchHandoff {
+  readonly studyCacheKey: string
+  readonly projectId: string
+  readonly projectName: string
+  readonly volumeRef: string
+  readonly title: string
 }
 
 interface TrackedLease {
@@ -145,6 +167,8 @@ export class MedicalSpatialService implements MedicalSpatialPort {
   readonly #leases = new Map<string, TrackedLease>()
   readonly #clinicalStudyCache = new Map<string, CachedClinicalStudy>()
   readonly #inFlightStudyImports = new Map<string, Promise<CachedClinicalStudy>>()
+  readonly #researchHandoffCache = new Map<string, CachedResearchHandoff>()
+  readonly #inFlightResearchHandoffs = new Map<string, Promise<CachedResearchHandoff>>()
   #closed = false
 
   constructor(options: MedicalSpatialServiceOptions = {}) {
@@ -230,7 +254,11 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     return trimmed
   }
 
-  async #getRuntime(runtimeKey: string, projectId: string): Promise<MedicalSpatialStudioRuntime> {
+  async #getRuntime(
+    runtimeKey: string,
+    projectId: string,
+    idleGraceMs = this.#config.idleGraceMs,
+  ): Promise<MedicalSpatialStudioRuntime> {
     this.#assertOpen()
     const existing = this.#runtimes.get(runtimeKey)
     if (existing !== undefined) return existing
@@ -243,7 +271,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
         ...(this.#config.workerArgs === undefined ? {} : { workerArgs: this.#config.workerArgs }),
         projectId,
         leaseTtlMs: this.#config.leaseTtlMs,
-        idleGraceMs: this.#config.idleGraceMs,
+        idleGraceMs,
         maxLifetimeMs: this.#config.maxLifetimeMs,
         maxSessions: this.#config.maxSessions,
       }))
@@ -269,10 +297,11 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     readonly allowAllProjects: boolean
     readonly actor: ActorContext
     readonly studyId?: string | undefined
+    readonly idleGraceMs?: number | undefined
     readonly failureFallbackMessage: string
     readonly nonLoopbackMessage: string
   }): Promise<Awaited<ReturnType<MedicalSpatialStudioRuntime['acquire']>>> {
-    const runtime = await this.#getRuntime(input.runtimeKey, input.projectId)
+    const runtime = await this.#getRuntime(input.runtimeKey, input.projectId, input.idleGraceMs)
     let lease: Awaited<ReturnType<MedicalSpatialStudioRuntime['acquire']>>
     try {
       lease = await runtime.acquire({
@@ -472,6 +501,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
         headless: true,
         seedFixture: 'none',
       })
+      let importedSucceeded = false
       try {
         const imported = await this.#studyImporter({
           origin: importLease.origin,
@@ -499,11 +529,16 @@ export class MedicalSpatialService implements MedicalSpatialPort {
           volumeRef: meta.volumeRef,
         }
         this.#clinicalStudyCache.set(input.studyCacheKey, cached)
+        importedSucceeded = true
         return cached
       } finally {
         // Always release and shut down the server-internal writable headless instance before issuing readOnly browser leases.
         input.runtime.release(input.studyWorkspaceDir, importLease.leaseId)
         await input.runtime.close(input.studyWorkspaceDir)
+        if (importedSucceeded) {
+          // Remove redundant temporary upload staging slices (~200 MB per chest CT) after Core has persisted the volume.
+          await rm(join(input.studyWorkspaceDir, 'staging'), { recursive: true, force: true }).catch(() => undefined)
+        }
       }
     })().finally(() => {
       this.#inFlightStudyImports.delete(input.studyCacheKey)
@@ -511,6 +546,40 @@ export class MedicalSpatialService implements MedicalSpatialPort {
 
     this.#inFlightStudyImports.set(input.studyCacheKey, importPromise)
     return importPromise
+  }
+
+  #assertClinicalBridgeReady(input: {
+    readonly missingDiagnosticsMessage: string
+    readonly unavailableFallbackMessage: string
+    readonly missingPythonFallbackMessage: string
+  }): NonNullable<DiagnosticsPort['resolveVerifiedCtDicomSource']> {
+    const resolveSource = this.#diagnostics?.resolveVerifiedCtDicomSource
+    if (resolveSource === undefined) {
+      throw new MedicalSpatialError(
+        'MEDICAL_SPATIAL_UNAVAILABLE',
+        input.missingDiagnosticsMessage,
+        503,
+        'SIDECAR_UNAVAILABLE',
+      )
+    }
+    const diagnosis = this.#diagnose()
+    if (!diagnosis.available) {
+      throw new MedicalSpatialError(
+        'MEDICAL_SPATIAL_UNAVAILABLE',
+        diagnosis.degradedMessage ?? input.unavailableFallbackMessage,
+        503,
+        diagnosis.degradedReasonCode ?? 'SIDECAR_UNAVAILABLE',
+      )
+    }
+    if (!diagnosis.pythonWorkerAvailable) {
+      throw new MedicalSpatialError(
+        'MEDICAL_SPATIAL_UNAVAILABLE',
+        diagnosis.degradedMessage ?? input.missingPythonFallbackMessage,
+        503,
+        'PYTHON_WORKER_MISSING',
+      )
+    }
+    return resolveSource.bind(this.#diagnostics)
   }
 
   async createClinicalStudySession(input: {
@@ -524,6 +593,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
 
     const parentOrigin = this.#assertTrustedParentOrigin(input.parentOrigin)
 
+    // 1. Verify diagnostics bridge attachment + run full ClinMesh clinical authorization and DICOM SHA-256 verification first.
     if (this.#diagnostics?.resolveVerifiedCtDicomSource === undefined) {
       throw new MedicalSpatialError(
         'MEDICAL_SPATIAL_UNAVAILABLE',
@@ -532,37 +602,30 @@ export class MedicalSpatialService implements MedicalSpatialPort {
         'SIDECAR_UNAVAILABLE',
       )
     }
-
-    // 1. Always run full ClinMesh clinical authorization (role, Workspace/Epoch, ACCESS_JUDGMENT_PORT, CT modality, DICOM SHA-256 verification) first.
     const verifiedSource = await this.#diagnostics.resolveVerifiedCtDicomSource(input.actor, input.studyId)
 
     // 2. Verify sidecar runtime + Python Spatial Worker availability before attempting CT bridge import.
-    const diagnosis = this.#diagnose()
-    if (!diagnosis.available) {
-      throw new MedicalSpatialError(
-        'MEDICAL_SPATIAL_UNAVAILABLE',
-        diagnosis.degradedMessage ?? 'Medical Spatial 外部运行时未就绪，请使用 2D 常规阅片。',
-        503,
-        diagnosis.degradedReasonCode ?? 'SIDECAR_UNAVAILABLE',
-      )
-    }
-    if (!diagnosis.pythonWorkerAvailable) {
-      throw new MedicalSpatialError(
-        'MEDICAL_SPATIAL_UNAVAILABLE',
-        diagnosis.degradedMessage ?? 'Python 3.12 Spatial Worker 不可用，三维 CT 重建已降级，请使用 2D 常规阅片。',
-        503,
-        'PYTHON_WORKER_MISSING',
-      )
-    }
+    this.#assertClinicalBridgeReady({
+      missingDiagnosticsMessage: '当前运行时未挂载诊断影像桥接服务，请改用 2D 常规阅片。',
+      unavailableFallbackMessage: 'Medical Spatial 外部运行时未就绪，请使用 2D 常规阅片。',
+      missingPythonFallbackMessage: 'Python 3.12 Spatial Worker 不可用，三维 CT 重建已降级，请使用 2D 常规阅片。',
+    })
 
+    // Cache strictly read-only, metadata-free clinical volume workspaces by verified content digest so
+    // sandbox resets, golden-case restarts, and new studies referencing identical verified DICOM bytes
+    // reuse the decoded volume immediately while preserving full per-request authorization above.
     const studyCacheKey = createHash('sha256')
-      .update(`${input.actor.workspaceId}\0${input.actor.epoch}\0${input.studyId}\0${verifiedSource.assetOutputHash}`)
+      .update(`clinical-readonly-v1\0${verifiedSource.assetOutputHash}`)
       .digest('hex')
       .slice(0, 32)
     const studyWorkspaceDir = join(this.#config.workspaceDir, 'clinical-studies', studyCacheKey)
 
     const clinicalRuntimeKey = `clinical:${this.#config.clinicalProjectId}`
-    const runtime = await this.#getRuntime(clinicalRuntimeKey, this.#config.clinicalProjectId)
+    const runtime = await this.#getRuntime(
+      clinicalRuntimeKey,
+      this.#config.clinicalProjectId,
+      this.#config.clinicalIdleGraceMs,
+    )
     const cachedStudy = await this.#ensureClinicalStudyImported({
       studyCacheKey,
       studyWorkspaceDir,
@@ -581,6 +644,7 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       allowAllProjects: false,
       actor: input.actor,
       studyId: input.studyId,
+      idleGraceMs: this.#config.clinicalIdleGraceMs,
       failureFallbackMessage: '三维 MPR 只读阅片启动失败，请切回 2D 常规阅片。',
       nonLoopbackMessage: '侧车返回了非本机回环地址，已拒绝建立只读阅片会话。',
     })
@@ -599,6 +663,196 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       pythonWorkerAvailable: true,
       degradedReasonCode: null,
       degradedMessage: null,
+    })
+  }
+
+  async #readCachedResearchHandoff(
+    studyCacheKey: string,
+    researchWorkspaceDir: string,
+    metaFilePath: string,
+  ): Promise<CachedResearchHandoff | undefined> {
+    if (!this.#hasInjectedRuntimeFactory && !existsSync(join(researchWorkspaceDir, 'core.sqlite'))) {
+      this.#researchHandoffCache.delete(studyCacheKey)
+      return undefined
+    }
+    const inMemory = this.#researchHandoffCache.get(studyCacheKey)
+    if (inMemory !== undefined) return inMemory
+    try {
+      const raw = await readFile(metaFilePath, 'utf8')
+      const parsed = persistedResearchHandoffMetaSchema.safeParse(JSON.parse(raw))
+      if (!parsed.success || parsed.data.studyCacheKey !== studyCacheKey) return undefined
+      const cached: CachedResearchHandoff = {
+        studyCacheKey,
+        projectId: parsed.data.projectId,
+        projectName: parsed.data.projectName,
+        volumeRef: parsed.data.volumeRef,
+        title: parsed.data.title,
+      }
+      this.#researchHandoffCache.set(studyCacheKey, cached)
+      return cached
+    } catch {
+      return undefined
+    }
+  }
+
+  #invalidateResearchHandoffProject(workspaceDir: string, projectId: string): void {
+    for (const [key, entry] of this.#researchHandoffCache) {
+      if (entry.projectId === projectId) {
+        this.#researchHandoffCache.delete(key)
+      }
+    }
+    const metaPath = join(workspaceDir, RESEARCH_HANDOFF_DIRNAME, `${projectId}.json`)
+    void rm(metaPath, { force: true }).catch(() => undefined)
+  }
+
+  async handoffClinicalStudyToResearch(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+    readonly title?: string | undefined
+  }): Promise<MedicalSpatialStudyResearchHandoffResponse> {
+    this.#assertOpen()
+    this.#assertHumanActor(input.actor)
+    this.#pruneExpiredLeases()
+
+    const parentOrigin = this.#assertTrustedParentOrigin(input.parentOrigin)
+    assertMedicalSpatialWriteOutAllowed(
+      { operation: 'research.clinical-handoff', roleCode: input.actor.roleCode },
+      this.#deploymentPolicy,
+    )
+
+    if (this.#diagnostics?.resolveVerifiedCtDicomSource === undefined) {
+      throw new MedicalSpatialError(
+        'MEDICAL_SPATIAL_UNAVAILABLE',
+        '当前运行时未挂载诊断影像桥接服务，无法导入三维工作台。',
+        503,
+        'SIDECAR_UNAVAILABLE',
+      )
+    }
+
+    // 1. Always enforce full ClinMesh clinical authorization, Workspace/Epoch scope, ACCESS_JUDGMENT_PORT, CT modality, and DICOM SHA-256 verification.
+    const verifiedSource = await this.#diagnostics.resolveVerifiedCtDicomSource(input.actor, input.studyId)
+
+    // 2. Verify sidecar runtime + Python Spatial Worker availability before importing into the research workspace.
+    this.#assertClinicalBridgeReady({
+      missingDiagnosticsMessage: '当前运行时未挂载诊断影像桥接服务，无法导入三维工作台。',
+      unavailableFallbackMessage: 'Medical Spatial 外部运行时未就绪，无法打开三维工作台。',
+      missingPythonFallbackMessage: 'Python 3.12 Spatial Worker 不可用，无法在三维工作台重建 CT 体数据。',
+    })
+
+    const researchWorkspaceDir = join(
+      this.#config.workspaceDir,
+      'research',
+      sanitizeSegment(input.actor.workspaceId),
+      sanitizeSegment(input.actor.epoch),
+    )
+    const projectId = `ct-${createHash('sha256')
+      .update(`${input.actor.workspaceId}\0${input.actor.epoch}\0${input.studyId}`)
+      .digest('hex')
+      .slice(0, 12)}`
+    const studyCacheKey = createHash('sha256')
+      .update(`research-handoff-v1\0${input.actor.workspaceId}\0${input.actor.epoch}\0${input.studyId}\0${verifiedSource.assetOutputHash}`)
+      .digest('hex')
+      .slice(0, 32)
+    const handoffMetaDir = join(researchWorkspaceDir, RESEARCH_HANDOFF_DIRNAME)
+    const handoffMetaPath = join(handoffMetaDir, `${projectId}.json`)
+
+    const existing = await this.#readCachedResearchHandoff(studyCacheKey, researchWorkspaceDir, handoffMetaPath)
+    if (existing !== undefined) {
+      return medicalSpatialStudyResearchHandoffResponseSchema.parse({
+        projectId: existing.projectId,
+        projectName: existing.projectName,
+        volumeRef: existing.volumeRef,
+        title: existing.title,
+        alreadyImported: true,
+      })
+    }
+
+    const rawTitle = input.title?.trim() ?? ''
+    const safeTitle = rawTitle.length > 0 && !containsLocalFilesystemPath(rawTitle)
+      ? rawTitle.slice(0, 80)
+      : '临床胸部 CT（研究副本）'
+
+    const inFlight = this.#inFlightResearchHandoffs.get(studyCacheKey)
+    if (inFlight !== undefined) {
+      const resolved = await inFlight
+      return medicalSpatialStudyResearchHandoffResponseSchema.parse({
+        projectId: resolved.projectId,
+        projectName: resolved.projectName,
+        volumeRef: resolved.volumeRef,
+        title: resolved.title,
+        alreadyImported: true,
+      })
+    }
+
+    const runtimeKey = `research:${this.#config.projectId}`
+
+    const handoffPromise = (async (): Promise<CachedResearchHandoff> => {
+      const runtime = await this.#getRuntime(runtimeKey, this.#config.projectId)
+      await mkdir(researchWorkspaceDir, { recursive: true })
+      const handoffLease = await runtime.acquire({
+        workspaceDir: researchWorkspaceDir,
+        parentOrigin,
+        readOnly: false,
+        headless: true,
+        allowAllProjects: true,
+        seedFixture: 'none',
+      })
+      try {
+        if (!isMedicalSpatialLoopbackOrigin(handoffLease.origin)) {
+          throw new MedicalSpatialError(
+            'MEDICAL_SPATIAL_UNAVAILABLE',
+            '侧车返回了非本机回环地址，已拒绝桥接临床影像。',
+            503,
+            'SIDECAR_UNAVAILABLE',
+          )
+        }
+        const imported = await this.#studyImporter({
+          origin: handoffLease.origin,
+          workspaceId: handoffLease.workspaceId,
+          projectId,
+          projectName: safeTitle,
+          volumeName: safeTitle,
+          sessionToken: handoffLease.sessionToken,
+          studyCacheKey,
+          dicomFiles: verifiedSource.dicomFiles,
+        })
+        const meta = persistedResearchHandoffMetaSchema.parse({
+          studyCacheKey,
+          projectId: imported.projectId,
+          projectName: safeTitle,
+          volumeRef: imported.volumeRef,
+          title: safeTitle,
+          importedAt: this.#now().toISOString(),
+        })
+        await mkdir(handoffMetaDir, { recursive: true })
+        await writeFile(handoffMetaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+        const cached: CachedResearchHandoff = {
+          studyCacheKey,
+          projectId: meta.projectId,
+          projectName: meta.projectName,
+          volumeRef: meta.volumeRef,
+          title: meta.title,
+        }
+        this.#researchHandoffCache.set(studyCacheKey, cached)
+        return cached
+      } finally {
+        // Release only the temporary server-internal handoff lease without closing the shared research Core,
+        // preserving any active keep-alive `/imaging` session and keeping Core warm for immediate navigation.
+        runtime.release(researchWorkspaceDir, handoffLease.leaseId)
+      }
+    })().finally(() => {
+      this.#inFlightResearchHandoffs.delete(studyCacheKey)
+    })
+
+    this.#inFlightResearchHandoffs.set(studyCacheKey, handoffPromise)
+    const created = await handoffPromise
+    return medicalSpatialStudyResearchHandoffResponseSchema.parse({
+      projectId: created.projectId,
+      projectName: created.projectName,
+      volumeRef: created.volumeRef,
+      title: created.title,
+      alreadyImported: false,
     })
   }
 
@@ -743,6 +997,32 @@ export class MedicalSpatialService implements MedicalSpatialPort {
       )
     }
 
+    if (
+      !tracked.readOnly
+      && input.method === 'POST'
+      && input.corePath === '/v1/operations/project.delete'
+      && upstream.ok
+      && input.body !== undefined
+      && input.body !== null
+    ) {
+      try {
+        const parsedBody = JSON.parse(Buffer.from(input.body).toString('utf8')) as {
+          readonly projectId?: unknown
+          readonly input?: { readonly projectId?: unknown }
+        }
+        const deletedId = typeof parsedBody.projectId === 'string'
+          ? parsedBody.projectId
+          : typeof parsedBody.input?.projectId === 'string'
+            ? parsedBody.input.projectId
+            : undefined
+        if (deletedId !== undefined && medicalSpatialProjectIdSchema.safeParse(deletedId).success) {
+          this.#invalidateResearchHandoffProject(tracked.workspaceDir, deletedId)
+        }
+      } catch {
+        // Ignore unparseable delete bodies; Core already executed the request.
+      }
+    }
+
     const responseHeaders = new Headers()
     responseHeaders.set('Cache-Control', 'private, no-store')
     for (const name of FORWARDED_CORE_RESPONSE_HEADERS) {
@@ -799,6 +1079,8 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     this.#leases.clear()
     this.#clinicalStudyCache.clear()
     this.#inFlightStudyImports.clear()
+    this.#researchHandoffCache.clear()
+    this.#inFlightResearchHandoffs.clear()
 
     const resolvedPromises = await Promise.all(
       [...this.#runtimePromises.values()].map(promise => promise.catch(() => undefined)),

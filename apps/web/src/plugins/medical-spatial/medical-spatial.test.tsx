@@ -6,6 +6,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
+import {
+  clearPendingMedicalSpatialHandoff,
+  getMedicalSpatialSessionScopeKey,
+  openMedicalSpatialWorkbenchWithHandoff,
+  syncMedicalSpatialHandoffHost,
+} from '../../shell/medical-spatial-handoff.ts'
 import { runSignOutCleanups } from '../../shell/sign-out-cleanup.ts'
 import {
   WorkspaceHeaderActionsSlot,
@@ -24,6 +30,7 @@ import {
 import { parseMsbgBinarySurface } from './core/msbg-surface.ts'
 import { createBlankNiftiMaskBytes } from './core/blank-mask.ts'
 import { MedicalSpatialCoreClient } from './core/core-client.ts'
+import { NativeVolumeStore, decodeLittleEndianVoxels } from './core/volume-store.ts'
 import { SequentialMutationQueue } from './core/stroke-queue.ts'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
@@ -1309,5 +1316,265 @@ describe('Medical Spatial native web plugin (M1)', () => {
       client.stageUploadFile('up-1', 'slice-forbidden.dcm', payload, 'proj-1'),
     ).rejects.toThrow('Read-only lease')
     expect(forbiddenCalls).toBe(1)
+  })
+
+  it('decodes aligned and unaligned little-endian voxels accurately and hydrates multi-chunk volumes concurrently', async () => {
+    const raw = new Uint8Array(1 + 4 * 2) // odd offset 1 to exercise unaligned path
+    const view = new DataView(raw.buffer, 1, 8)
+    view.setInt16(0, -1000, true)
+    view.setInt16(2, -50, true)
+    view.setInt16(4, 42, true)
+    view.setInt16(6, 1200, true)
+    expect(Array.from(decodeLittleEndianVoxels(raw, 1, 4, 'int16'))).toEqual([-1000, -50, 42, 1200])
+
+    const aligned = raw.slice(1)
+    expect(Array.from(decodeLittleEndianVoxels(aligned, 0, 4, 'int16'))).toEqual([-1000, -50, 42, 1200])
+
+    // Multi-chunk 40-slice volume exercises 32-slice concurrent hydration (>1 chunk)
+    const nz = 40
+    const volumeBytes = makeSyntheticVolumeAsset(2, 2, nz)
+    let rangeRequestCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/artifacts/')) {
+        return new Response(JSON.stringify(makeArtifactRevisionEnvelope('asset-vol-40', 2, 2, nz)), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/v1/assets/asset-vol-40')) {
+        rangeRequestCount += 1
+        const headers = new Headers(init?.headers)
+        return sliceRangeResponse(volumeBytes, headers.get('range'))
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-vol40/core',
+      workspaceId: 'ws-ms-1',
+    })
+    const store = new NativeVolumeStore({
+      client,
+      projectId: 'clinical-study',
+      volumeRef: { id: 'vol-ct-1', revision: 1 },
+    })
+    await store.startHydration(0.5)
+    const snap = store.getSnapshot()
+    expect(snap.firstSliceReady).toBe(true)
+    expect(snap.volumeReady).toBe(true)
+    expect(snap.hydratedSlices).toBe(nz)
+    expect(rangeRequestCount).toBe(3) // 1 initial middle slice + 2 chunks (32 + 8)
+    expect(store.sampleHuAtVoxel(0, 0, 0)).toBe(-600)
+    expect(store.sampleHuAtVoxel(1, 1, nz - 1)).toBe(-600 + 40 + 20 + (nz - 1) * 50)
+    store.dispose()
+  })
+
+  it('shows cold-load hint when clinical 3D session takes longer than 1.5s', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}))
+      render(
+        <MedicalSpatialClinicalViewer
+          locale="zh-CN"
+          scopeKey="ws:ep:role:case-1"
+          studyId="study-slow"
+        />,
+      )
+      expect(screen.getByTestId('medical-spatial-clinical-loading')).toBeTruthy()
+      expect(screen.queryByTestId('medical-spatial-clinical-cold-hint')).toBeNull()
+
+      await act(async () => {
+        vi.advanceTimersByTime(1_600)
+      })
+      expect(screen.getByTestId('medical-spatial-clinical-cold-hint').textContent).toContain('首次加载需重建三维体数据')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bridges clinical chest CT to /imaging workbench via toolbar button when writeAllowed is true and auto-opens the volume', async () => {
+    clearPendingMedicalSpatialHandoff()
+    const session = makeSessionContext()
+    const scopeKey = getMedicalSpatialSessionScopeKey(session)
+    const navigateSpy = vi.fn()
+    syncMedicalSpatialHandoffHost(scopeKey, navigateSpy)
+
+    const handoffSpy = vi.fn(async () => ({
+      projectId: 'ct-abc123def456',
+      projectName: '临床胸部 CT（AI / 3D 重建）',
+      volumeRef: 'vol-ct-1@1',
+      title: '临床胸部 CT（AI / 3D 重建）',
+      alreadyImported: false,
+    }))
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+
+    const ctStudy: ImagingStudyView = {
+      available: true,
+      examCode: 'chest-ct-plain',
+      studyId: 'study-ct-handoff',
+      series: [{
+        kind: 'frame-stack',
+        modality: 'CT',
+        pixelFormat: 'int16',
+        valueUnit: 'hu',
+        frames: [{
+          blocks: [{ length: 8, rowCount: 2, rowStart: 0 }],
+          columns: 2,
+          pixelSpacingMm: [1, 1],
+          rows: 2,
+        }],
+      } as ImagingSeriesView],
+    }
+
+    // 1. When writeAllowed is false, AI / 3D Rebuild button stays hidden while 3D MPR switch remains visible
+    const readOnlyRender = render(
+      <QueryClientProvider client={queryClient}>
+        <PluginRegistryProvider
+          enabledModules={['imaging-viewer', 'medical-spatial']}
+          pluginLoaders={{
+            'medical-spatial': async () => ({
+              MedicalSpatialWorkbench,
+              MedicalSpatialClinicalViewer,
+              probeClinicalBridgeAvailable: async () => true,
+              probeClinicalBridgeStatus: async () => ({ clinicalBridgeAvailable: true, writeAllowed: false }),
+              handoffClinicalStudyToWorkbench: handoffSpy,
+            }),
+          }}
+        >
+          <ImagingViewer
+            clinicalContext={{ scopeKey: 'ws-demo:epoch-1:pr-doc-1:case-ro' }}
+            locale="zh-CN"
+            source={{
+              study: ctStudy,
+              loadBlock: async () => new Uint8Array(8),
+            }}
+          />
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('imaging-viewer-mode-switcher')).toBeTruthy()
+    })
+    expect(screen.queryByTestId('imaging-viewer-open-workbench-btn')).toBeNull()
+    readOnlyRender.unmount()
+
+    // 2. When writeAllowed is true, clicking "AI / 3D 重建" calls handoff and triggers /imaging navigation
+    const writableRender = render(
+      <QueryClientProvider client={queryClient}>
+        <PluginRegistryProvider
+          enabledModules={['imaging-viewer', 'medical-spatial']}
+          pluginLoaders={{
+            'medical-spatial': async () => ({
+              MedicalSpatialWorkbench,
+              MedicalSpatialClinicalViewer,
+              probeClinicalBridgeAvailable: async () => true,
+              probeClinicalBridgeStatus: async () => ({ clinicalBridgeAvailable: true, writeAllowed: true }),
+              handoffClinicalStudyToWorkbench: handoffSpy,
+            }),
+          }}
+        >
+          <ImagingViewer
+            clinicalContext={{ scopeKey: 'ws-demo:epoch-1:pr-doc-1:case-rw' }}
+            locale="zh-CN"
+            source={{
+              study: ctStudy,
+              loadBlock: async () => new Uint8Array(8),
+            }}
+          />
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    )
+    const handoffBtn = await screen.findByTestId('imaging-viewer-open-workbench-btn')
+    fireEvent.click(handoffBtn)
+    await waitFor(() => {
+      expect(handoffSpy).toHaveBeenCalledWith('study-ct-handoff', expect.objectContaining({ title: '临床胸部 CT（AI / 3D 重建）' }))
+      expect(navigateSpy).toHaveBeenCalledTimes(1)
+    })
+    writableRender.unmount()
+
+    // 3. Mounting MedicalSpatialWorkbench for the same session auto-launches writable session and opens the bridged study
+    const volBytes = makeSyntheticVolumeAsset(2, 2, 2)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/medical-spatial/v1/status')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          state: 'ready',
+          available: true,
+          clinicalBridgeAvailable: true,
+          pythonWorkerAvailable: true,
+          pythonWorkerStatus: 'ready',
+          degradedReasonCode: null,
+          degradedMessage: null,
+          writeAllowed: true,
+          exportAllowed: true,
+          assistantEnabled: false,
+          activeLeaseCount: 1,
+          allowedEmbedOrigins: [],
+          workspaceIsolation: 'zone-2-medical-spatial',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/sessions')) {
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: 'lease-handoff', readOnly: false })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/core/v1/health')) {
+        return new Response(JSON.stringify({ ok: true, data: { status: 'ok' } }), { status: 200 })
+      }
+      if (url.includes('/core/v1/operations/project.list')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { items: [{ projectId: 'ct-abc123def456', name: '临床胸部 CT（AI / 3D 重建）' }] },
+        }), { status: 200 })
+      }
+      if (url.includes('/core/v1/operations/project.inspect')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            project: { projectId: 'ct-abc123def456', name: '临床胸部 CT（AI / 3D 重建）' },
+            artifacts: [{
+              artifact: { id: 'vol-ct-1', kind: 'volume', name: '临床胸部 CT（AI / 3D 重建）' },
+              pinnedRef: { id: 'vol-ct-1', revision: 1 },
+              latestRevision: 1,
+            }],
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/artifacts/')) {
+        return new Response(JSON.stringify(makeArtifactRevisionEnvelope('asset-handoff', 2, 2, 2)), { status: 200 })
+      }
+      if (url.includes('/v1/assets/asset-handoff')) {
+        return sliceRangeResponse(volBytes, new Headers(init?.headers).get('range'))
+      }
+      return new Response(JSON.stringify({ ok: true, data: { items: [] } }), { status: 200 })
+    })
+
+    const wbRender = render(
+      <QueryClientProvider client={queryClient}>
+        <MedicalSpatialWorkbench locale="zh-CN" session={session} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('medical-spatial-native-workbench')).toBeTruthy()
+      expect(screen.getByTestId('ms-open-ai-seg-btn')).toBeTruthy()
+    })
+    wbRender.unmount()
+
+    // 4. Sign-out cleanup clears any pending handoff target so cross-session leakage cannot occur
+    openMedicalSpatialWorkbenchWithHandoff({
+      projectId: 'ct-stale',
+      volumeRef: 'vol-stale@1',
+      title: 'Stale CT',
+      alreadyImported: false,
+      sessionScopeKey: scopeKey,
+    })
+    runSignOutCleanups()
+    syncMedicalSpatialHandoffHost(null, null)
   })
 })

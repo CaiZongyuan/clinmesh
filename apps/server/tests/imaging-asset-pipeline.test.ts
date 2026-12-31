@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runImagingAssetsCli } from '../src/imaging-assets-cli.ts'
 import { ImagingAssetLibrary } from '../src/infrastructure/imaging-assets/imaging-asset-library.ts'
 import {
@@ -754,5 +754,47 @@ describe('imaging asset pipeline', () => {
         status: 'failed',
       }],
     })
+  })
+
+  it('caches verifyRetainedSourceFiles by file fingerprint and invalidates immediately when a retained DICOM slice is tampered', async () => {
+    const { catalogDirectory, root } = await workspace()
+    const assetDirectory = join(root, 'assets')
+    await recordImagingAssets({
+      assetDirectory,
+      catalogDirectory,
+      sourceClient: sourceClient(new Map([
+        [ctSeries, ctInstances()],
+        [radiographSeries, radiographInstances()],
+      ])),
+    })
+
+    const library = new ImagingAssetLibrary({ assetDirectory, catalogDirectory })
+    const catalog = await library.catalog()
+    const ctAsset = catalog?.assets.find(item => item.assetId === 'synthetic-ct')
+    expect(ctAsset).toBeDefined()
+
+    const verifiedSpy = vi.spyOn(library, 'verified')
+
+    const first = await library.verifyRetainedSourceFiles(ctAsset!, 0)
+    expect(first).toHaveLength(3)
+    expect(verifiedSpy).toHaveBeenCalledTimes(1)
+
+    // Unchanged files hit the (ino, size, mtimeNs, ctimeNs) fingerprint cache without re-running full SHA-256 verification
+    const second = await library.verifyRetainedSourceFiles(ctAsset!, 0)
+    expect(second).toEqual(first)
+    expect(verifiedSpy).toHaveBeenCalledTimes(1)
+
+    // Tampering with a retained .dcm slice immediately changes the fingerprint and fails verification
+    const slicePath = first![0]!.filePath
+    const originalBytes = await readFile(slicePath)
+    await writeFile(slicePath, Buffer.from('corrupted-dicom-slice'))
+    expect(await library.verifyRetainedSourceFiles(ctAsset!, 0)).toBeUndefined()
+    expect(verifiedSpy).toHaveBeenCalledTimes(2)
+
+    // Restoring the exact bytes re-verifies and succeeds again
+    await writeFile(slicePath, originalBytes)
+    const recovered = await library.verifyRetainedSourceFiles(ctAsset!, 0)
+    expect(recovered).toHaveLength(3)
+    expect(verifiedSpy).toHaveBeenCalledTimes(3)
   })
 })

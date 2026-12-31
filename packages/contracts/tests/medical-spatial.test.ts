@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS,
   buildMedicalSpatialCoreProxyBasePath,
   containsLocalFilesystemPath,
   containsMedicalSpatialSecret,
@@ -13,6 +14,8 @@ import {
   medicalSpatialRuntimeConfigSchema,
   medicalSpatialSessionResponseSchema,
   medicalSpatialStatusResponseSchema,
+  medicalSpatialStudyResearchHandoffRequestSchema,
+  medicalSpatialStudyResearchHandoffResponseSchema,
   medicalSpatialViewerPreferencesSchema,
   sanitizeMedicalSpatialPublicMessage,
 } from '../src/medical-spatial.ts'
@@ -27,7 +30,7 @@ describe('medical-spatial contracts', () => {
     }
   })
 
-  it('registers medical-spatial.study-session.create as human-only and excluded from all Agent Grants', () => {
+  it('registers medical-spatial.study-session.create and study-research-handoff.create as human-only and excluded from all Agent Grants', () => {
     expect(HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has('medical-spatial.study-session.create')).toBe(true)
     const op = getHisOperation('medical-spatial.study-session.create')
     expect(op.ownerModule).toBe('medical-spatial')
@@ -36,6 +39,24 @@ describe('medical-spatial contracts', () => {
       method: 'POST',
       path: '/api/medical-spatial/v1/studies/:studyId/sessions',
     })
+
+    expect(HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has('medical-spatial.study-research-handoff.create')).toBe(true)
+    const handoffOp = getHisOperation('medical-spatial.study-research-handoff.create')
+    expect(handoffOp.ownerModule).toBe('medical-spatial')
+    expect(handoffOp.identities).toEqual(['human'])
+    expect(handoffOp.http).toMatchObject({
+      method: 'POST',
+      path: '/api/medical-spatial/v1/studies/:studyId/research-handoff',
+    })
+    expect(MEDICAL_SPATIAL_DEFAULT_CLINICAL_IDLE_GRACE_MS).toBe(60_000)
+    expect(medicalSpatialStudyResearchHandoffRequestSchema.parse({ title: '临床胸部 CT' })).toEqual({ title: '临床胸部 CT' })
+    expect(medicalSpatialStudyResearchHandoffResponseSchema.parse({
+      projectId: 'ct-1234567890ab',
+      projectName: '临床胸部 CT',
+      volumeRef: 'vol-001@1',
+      title: '临床胸部 CT',
+      alreadyImported: false,
+    }).alreadyImported).toBe(false)
   })
 
   it('validates loopback sidecar origins and exact parent origins while rejecting wildcards', () => {
