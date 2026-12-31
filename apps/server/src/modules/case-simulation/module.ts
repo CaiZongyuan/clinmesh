@@ -14,6 +14,7 @@ import {
 } from '../../kernel/index.ts'
 import { CoronaryHandoff } from './application/coronary-handoff.ts'
 import { BILLING_PORT, BILLING_SIMULATOR_PORT, type BillingSimulatorPort } from '../billing/ports.ts'
+import { CDS_PORT, type CdsPort } from '../cds/ports.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
   type ClinicalEvidencePort,
@@ -73,6 +74,7 @@ import { compiledDsapExtraGoldenCasePack } from './domain/dsap-golden-case-pack.
 import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
 import { ImagingResultResolver } from './application/imaging-result-resolver.ts'
+import { InpatientMonitoringDemoService } from './application/inpatient-monitoring-demo-service.ts'
 import { InvestigationService, investigationFailure } from './application/investigation-service.ts'
 import { PathologyPreparationService } from './application/pathology-preparation-service.ts'
 import { PathologyResultResolver } from './application/pathology-result-resolver.ts'
@@ -121,6 +123,7 @@ export interface CreateCaseSimulationModuleOptions {
   readonly activeReferenceReleaseId?: string | undefined
   readonly createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory | undefined
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
+  readonly dispatchPending?: (() => Promise<void>) | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
   readonly imagingAssetDirectory?: string | undefined
   readonly imagingCatalogDirectory?: string | undefined
@@ -576,12 +579,25 @@ export function createCaseSimulationModule(
         snapshots: investigationResults,
       })
 
+      const inpatientMonitoringDemo = new InpatientMonitoringDemoService({
+        caseVisits,
+        commands,
+        dispatchPending: options.dispatchPending ?? (async () => undefined),
+        getCds: () => cdsRef,
+        getDiagnostics: () => diagnosticsRef,
+        getInpatient: () => (inpatientEnabled ? attachableInpatient.port : undefined),
+        getPharmacy: () => pharmacyRef,
+        identity,
+        scenarioData,
+      })
+
       const caseSimulation = new CaseSimulationService({
         caseVisits,
         examinationResults,
         imagingPreparation,
         imagingResults,
         inpatient: attachableInpatient.port,
+        inpatientMonitoringDemo,
         investigation,
         pathologyPreparation,
         pathologyResults,
@@ -737,6 +753,7 @@ export function createCaseSimulationModule(
       }))
 
       let diagnosticsRef: DiagnosticsPort | undefined
+      let cdsRef: CdsPort | undefined
       let unregisterPersonaWaitingReader: (() => void) | undefined
 
       return {
@@ -788,6 +805,9 @@ export function createCaseSimulationModule(
 
           diagnosticsRef = linkContext.isModuleEnabled('diagnostics')
             ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
+            : undefined
+          cdsRef = linkContext.isModuleEnabled('cds')
+            ? linkContext.ports.tryResolve(CDS_PORT)
             : undefined
           const handoffs = scenarioData.handoff?.repository
           if (handoffs && businessClock.mode === 'virtual') {
@@ -857,6 +877,7 @@ export function createCaseSimulationModule(
           attachableInpatient.detach()
           attachableAi.detach()
           pharmacyRef = undefined
+          cdsRef = undefined
           diagnosticsRef?.attachReportClock?.(undefined)
           diagnosticsRef = undefined
           scenarioData.attachAccessJudgment(undefined)

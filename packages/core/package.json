@@ -10,6 +10,7 @@
     "./inpatient-surgery-medications": "./src/inpatient-surgery-medications.ts",
     "./inpatient-surgery-notes": "./src/inpatient-surgery-notes.ts",
     "./inpatient-dose": "./src/inpatient-dose.ts",
+    "./inpatient-monitoring": "./src/inpatient-monitoring.ts",
     "./document-text": "./src/document-text.ts",
     "./imaging-display": "./src/imaging-display.ts",
     "./imaging-pyramid": "./src/imaging-pyramid.ts",

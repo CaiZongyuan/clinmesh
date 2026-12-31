@@ -533,13 +533,37 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
       'pathology-consultation',
     )
 
-    // 8. 住院写入口（转介、启动住院就诊、inpatient changeset）被明确拒绝
+    // 8. 住院写入口（转介、启动住院就诊、监护三写路由、inpatient changeset）被明确拒绝；读路由受岗位拦截不越权暴露
     await expectDemoProfileBlocked(
       await postJson(runtime, visit.doctorCookie, '/api/his/v1/inpatient/referrals', { input: {} }),
       'inpatient',
     )
     await expectDemoProfileBlocked(
+      await postJson(runtime, visit.doctorCookie, '/api/his/v1/inpatient/admissions/admission-1/monitoring/fluid-io', { input: {} }),
+      'inpatient',
+    )
+    await expectDemoProfileBlocked(
+      await postJson(runtime, visit.doctorCookie, '/api/his/v1/inpatient/admissions/admission-1/monitoring/glucose', { input: {} }),
+      'inpatient',
+    )
+    await expectDemoProfileBlocked(
+      await postJson(runtime, visit.doctorCookie, '/api/his/v1/inpatient/admissions/admission-1/monitoring/daily-care', { input: {} }),
+      'inpatient',
+    )
+    expect((await runtime.app.request('/api/his/v1/inpatient/ward-monitoring', {
+      headers: { cookie: visit.doctorCookie },
+    })).status).toBe(403)
+    expect((await runtime.app.request('/api/his/v1/inpatient/admissions/admission-1/monitoring', {
+      headers: { cookie: visit.doctorCookie },
+    })).status).toBe(403)
+    await expectDemoProfileBlocked(
       await postJson(runtime, visit.registrarCookie, '/api/his/v1/synthetic-cases/case-1/actions/start-inpatient-visit', { input: {} }),
+      'inpatient',
+    )
+    await expectDemoProfileBlocked(
+      await postJson(runtime, adminCookie, '/api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare', {
+        input: { expectedEpoch: 'epoch-1' },
+      }),
       'inpatient',
     )
     await expectDemoProfileBlocked(
@@ -626,5 +650,10 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
 
     const inpatientRes = await postJson(runtime, visit.doctorCookie, '/api/his/v1/inpatient/referrals', { input: {} })
     expect(inpatientRes.status).not.toBe(403)
+
+    const wardMonRes = await runtime.app.request('/api/his/v1/inpatient/ward-monitoring', {
+      headers: { cookie: adminCookie },
+    })
+    expect(wardMonRes.status, await wardMonRes.clone().text()).toBe(200)
   })
 })

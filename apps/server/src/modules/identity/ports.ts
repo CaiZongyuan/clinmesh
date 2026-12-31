@@ -307,6 +307,11 @@ export interface IdentityPort {
   getLaunchFrameAncestors?(): readonly string[]
   exchangeLaunchContext(input: LaunchContextExchangeInput): Promise<LaunchContextExchangeResult>
   purgeExpiredLaunchTickets?(): number
+  resolveActorDisplayName?(actorId: string): string | undefined
+  resolveSeededRoleActor?(
+    scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
+    roleCode: 'registrar' | 'pharmacist' | 'ward-nurse' | 'inpatient-doctor',
+  ): ActorContext | undefined
   attachAutoProposalVerifier?(verifier: AutoProposalVerifierPort): void
   attachDelegatedSessionVerifier?(verifier: DelegatedSessionVerifierPort | undefined): void
   hasActiveGrantProposeOperation?(

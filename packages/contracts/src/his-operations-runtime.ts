@@ -114,6 +114,15 @@ import {
   outpatientRiskAssessmentOperationInputSchema,
   outpatientRiskAssessmentResponseSchema,
 } from './clinical-scores.ts'
+import {
+  inpatientDailyCareInputSchema,
+  inpatientFluidIoInputSchema,
+  inpatientGlucoseInputSchema,
+  inpatientMonitoringBundleSchema,
+  inpatientMonitoringCommandResponseSchema,
+  inpatientWardMonitoringOverviewSchema,
+  inpatientWardMonitoringReadInputSchema,
+} from './inpatient-monitoring.ts'
 import { patientClinicalFactVerificationInputSchema } from './clinical-reported-fact.ts'
 import {
   clinicalFactLedgerSchema,
@@ -233,7 +242,7 @@ import { inpatientDrgPregroupResultSchema } from './inpatient-drg.ts'
 import { inpatientDrgSimulationSchema, inpatientDrgSimulationInputSchema, inpatientMaterialReservationListSchema,
   inpatientMaterialReservationCreateInputSchema, inpatientMaterialReservationReleaseInputSchema, inpatientMaterialReservationBatchInputSchema } from './inpatient-drg-simulation.ts'
 import { inpatientDrgPayerReviewListSchema, inpatientDrgPayerReviewCreateInputSchema, inpatientDrgPayerReviewPreviewSchema } from './inpatient-drg-payer.ts'
-import { inpatientPciDataSchema, inpatientPciDataPrepareRequestSchema, inpatientPciDataResponseSchema, pciCaseSourcePrepareRequestSchema, pciCaseSourceResponseSchema, authoredCasePackPrepareRequestSchema, authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema, startSyntheticInpatientCaseRequestSchema, startSyntheticInpatientCaseResponseSchema } from './inpatient-pci-data.ts'
+import { inpatientPciDataSchema, inpatientPciDataPrepareRequestSchema, inpatientPciDataResponseSchema, pciCaseSourcePrepareRequestSchema, pciCaseSourceResponseSchema, authoredCasePackPrepareRequestSchema, authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema, inpatientMonitoringDemoPrepareRequestSchema, inpatientMonitoringDemoPrepareResponseSchema, startSyntheticInpatientCaseRequestSchema, startSyntheticInpatientCaseResponseSchema } from './inpatient-pci-data.ts'
 import { inpatientAngiographyReportsSchema } from './inpatient-angiography.ts'
 import { doctorCaseHistoryInputSchema, doctorCaseHistoryDetailInputSchema, doctorCaseHistorySchema, doctorCaseHistoryDetailSchema } from './doctor-history.ts'
 import {
@@ -2908,6 +2917,12 @@ const rawOperationRuntimeDefinitions = [
     output: authoredCasePackPrepareResponseSchema,
   },
   {
+    id: 'admin.inpatient-monitoring-demo.prepare',
+    http: { method: 'POST', path: '/api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare', encodeBody: raw => ({ input: inpatientMonitoringDemoPrepareRequestSchema.shape.input.parse(raw) }) },
+    input: inpatientMonitoringDemoPrepareRequestSchema.shape.input,
+    output: inpatientMonitoringDemoPrepareResponseSchema,
+  },
+  {
     id: 'admin.disease-packs.enable',
     http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/:packId/enable', encodeBody: raw => {
       const { packId: _packId, ...body } = adminDiseasePackEnableInputSchema.parse(raw)
@@ -3060,6 +3075,16 @@ const rawOperationRuntimeDefinitions = [
   },
   admQuery('inpatient.clinical.read', '/clinical', inpatientFullClinicalSchema),
   admOp('inpatient.vital-signs.record', '/vital-signs', inpatientVitalSignsInputSchema, inpatientFullClinicalResponseSchema),
+  {
+    id: 'inpatient.ward-monitoring.read',
+    http: { method: 'GET', path: '/api/his/v1/inpatient/ward-monitoring' },
+    input: inpatientWardMonitoringReadInputSchema,
+    output: inpatientWardMonitoringOverviewSchema,
+  },
+  admQuery('inpatient.monitoring.read', '/monitoring', inpatientMonitoringBundleSchema),
+  admOp('inpatient.fluid-io.record', '/monitoring/fluid-io', inpatientFluidIoInputSchema, inpatientMonitoringCommandResponseSchema),
+  admOp('inpatient.glucose.record', '/monitoring/glucose', inpatientGlucoseInputSchema, inpatientMonitoringCommandResponseSchema),
+  admOp('inpatient.daily-care.record', '/monitoring/daily-care', inpatientDailyCareInputSchema, inpatientMonitoringCommandResponseSchema),
   {
     id: 'inpatient.risk-assessment.record',
     http: { method: 'PUT', path: '/api/his/v1/inpatient/admissions/:admissionId/risk-assessment', encodeBody: raw => { const { admissionId: _id, ...input } = inpatientRiskAssessmentInputSchema.parse(raw); return { input } } },

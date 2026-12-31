@@ -900,7 +900,7 @@ function CompactSpaceSheet({
       ? [{ id: 'research' as const, label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon }]
       : []),
     ...(medicalSpatialEnabled
-      ? [{ id: 'imaging' as const, label: zh ? '三维影像工作台' : '3D Imaging Workbench', icon: BoxIcon }]
+      ? [{ id: 'imaging' as const, label: zh ? '医疗三维影像工作台' : '3D Imaging Workbench', icon: BoxIcon }]
       : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
@@ -1096,6 +1096,7 @@ function SettingsNavigationSidebar({
 }
 
 const NARROW_RIGHT_RAIL_MEDIA_QUERY = '(max-width: 1023px)'
+const INPATIENT_NARROW_RIGHT_RAIL_MEDIA_QUERY = '(max-width: 1279px)'
 const COMPACT_RAIL_MEDIA_QUERY = '(max-width: 767px)'
 
 function useViewportMediaQuery(query: string): boolean {
@@ -1149,7 +1150,9 @@ export function WorkspaceShell({
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
   const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
-  const isNarrowRightRailViewport = useViewportMediaQuery(NARROW_RIGHT_RAIL_MEDIA_QUERY)
+  const isNarrowRightRailViewport = useViewportMediaQuery(
+    activeSection === 'inpatient' ? INPATIENT_NARROW_RIGHT_RAIL_MEDIA_QUERY : NARROW_RIGHT_RAIL_MEDIA_QUERY,
+  )
   const isCompactRailViewport = useViewportMediaQuery(COMPACT_RAIL_MEDIA_QUERY)
   const showHeaderUserMenu = isCompactRailViewport || appearance.railMode === 'hidden'
   const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
@@ -1170,7 +1173,9 @@ export function WorkspaceShell({
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
   }, [wideMode])
-  const doctorStation = activeSection === 'consultation' && session.actor.roleCode === 'outpatient-doctor'
+  const doctorStation =
+    (activeSection === 'consultation' && session.actor.roleCode === 'outpatient-doctor')
+    || (activeSection === 'inpatient' && session.actor.roleCode === 'inpatient-doctor')
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [assistantActivityLabel, setAssistantActivityLabel] = useState<string | null>(null)
   const [commandOpen, setCommandOpen] = useState(false)
@@ -1250,7 +1255,7 @@ export function WorkspaceShell({
   const railVisible = assistantOpen ?? (doctorStation && !isNarrowRightRailViewport)
   const showAdvicePane = doctorStation && railVisible && !chatSelected
   const showChatPane = clinicalMode && agentRuntimeEnabled && railVisible && (!doctorStation || chatSelected)
-  const railVisuallyOpen = railVisible && (!showAdvicePane || hasAdviceContent)
+  const railVisuallyOpen = railVisible && (showChatPane || (showAdvicePane && hasAdviceContent))
   const assistantRailControls = useMemo<AssistantRailControls>(() => ({
     open: railVisuallyOpen,
     mode: chatSelected ? 'chat' : 'advice',
@@ -1709,7 +1714,11 @@ export function WorkspaceShell({
                   ) : (
                     <div className="flex min-w-0 items-center gap-2 pl-1">
                       <ClinicalSparkles aria-hidden="true" className="size-4 shrink-0 text-info" />
-                      <span className="truncate text-sm font-semibold">{zh ? '临床助手' : 'Clinical assistant'}</span>
+                      <span className="truncate text-sm font-semibold">
+                        {agentRuntimeEnabled
+                          ? (zh ? '临床助手' : 'Clinical assistant')
+                          : (zh ? '诊疗建议' : 'Clinical advice')}
+                      </span>
                     </div>
                   )}
                   <div className="flex shrink-0 items-center gap-0.5">
@@ -1731,7 +1740,9 @@ export function WorkspaceShell({
                       )}
                     </Button>
                     <Button
-                      aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'}
+                      aria-label={agentRuntimeEnabled
+                        ? (zh ? '收起临床助手' : 'Collapse clinician assistant')
+                        : (zh ? '收起诊疗建议' : 'Collapse clinical advice')}
                       onClick={() => setAssistantOpen(false)}
                       size="icon-sm"
                       title={zh ? '收起右栏（独立工作）' : 'Close right rail'}

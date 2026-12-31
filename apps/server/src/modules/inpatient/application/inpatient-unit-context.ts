@@ -42,6 +42,7 @@ import {
   type InpatientDischargeEventList,
 } from '../domain/inpatient-rules.ts'
 import type { InpatientAdmissionRepository } from '../infra/inpatient-admission-repository.ts'
+import type { InpatientMonitoringRepository } from '../infra/inpatient-monitoring-repository.ts'
 import type { InpatientRecordRepository } from '../infra/inpatient-record-repository.ts'
 import type { InpatientSurgeryRepository } from '../infra/inpatient-surgery-repository.ts'
 import type {
@@ -58,6 +59,7 @@ export interface InpatientUnitContextDeps {
   readonly accessJudgment?: AccessJudgmentPort | undefined
   readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
   readonly admissionRepo: InpatientAdmissionRepository
+  readonly monitoringRepo: InpatientMonitoringRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
   readonly fhir: FhirRepository
@@ -93,6 +95,7 @@ export class InpatientUnitContext {
     return this.packSelection?.factsChanged(context, { kind: 'inpatient', id, patientId: this.admissionBinding(context, id).patientId }) ?? []
   }
   readonly admissionRepo: InpatientAdmissionRepository
+  readonly monitoringRepo: InpatientMonitoringRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
   readonly fhir: FhirRepository
@@ -120,6 +123,7 @@ export class InpatientUnitContext {
 
   constructor(deps: InpatientUnitContextDeps) {
     this.admissionRepo = deps.admissionRepo
+    this.monitoringRepo = deps.monitoringRepo
     this.surgeryRepo = deps.surgeryRepo
     this.recordRepo = deps.recordRepo
     this.fhir = deps.fhir

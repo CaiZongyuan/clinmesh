@@ -106,7 +106,7 @@ describe('Tier-2 agent action proposals & approval settings contracts', () => {
   it('derives Tier-2 proposable operations strictly from catalog while excluding high-risk-write, sign.cancel, meta ops, and human-only blacklisted ops', () => {
     const proposable = listTier2ProposableOperations()
     const ids = new Set(proposable.map(op => op.id))
-    expect(ids.size).toBe(22)
+    expect(ids.size).toBe(23)
     expect(ids.has('encounter.consultation.ask')).toBe(true)
     expect(ids.has('inbound.backfill.trigger')).toBe(true)
     expect(ids.has('inbound.dead-letter.retry')).toBe(true)

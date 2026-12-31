@@ -1618,4 +1618,11 @@ export class IdentityRepository {
     `).run(cutoffIso)
     return result.changes
   }
+
+  findActorDisplayName(actorId: string): string | undefined {
+    const row = z.object({ name: z.string().trim().min(1) }).optional().parse(
+      this.#database.driver.prepare('SELECT name FROM user WHERE id = ?').get(actorId),
+    )
+    return row?.name
+  }
 }

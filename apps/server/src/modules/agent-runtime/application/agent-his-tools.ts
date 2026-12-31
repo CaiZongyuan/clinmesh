@@ -8,6 +8,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { agentActionProposeResponseSchema } from '@clinmesh/contracts/agent-actions'
 import { diagnosisConfirmationSchema } from '@clinmesh/contracts/his'
+import { inpatientWardMonitoringOverviewSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { createHash, randomUUID } from 'node:crypto'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { bool, obj, opt, str } from '@earendil-works/pi-schema'
@@ -149,8 +150,10 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '4. 问诊追问在提供 `ask_patient` 时可直接代问，否则通过 `agent_action_propose` 提出 `encounter.consultation.ask`；医技重试通过 `agent_action_propose` 提出（字段取自 `doctor_case_get`）。',
   ].join('\n'),
   'inpatient-workflow': [
-    '# 住院草稿与提议',
-    '使用只读查询核查医嘱与出院资料，通过 clinical_changeset_propose 提出建议；正式操作由人处理。',
+    '# 住院查房、监护只读与草稿提议',
+    '1. 核查住院患者资料与监测趋势时，使用只读查询（`inpatient.ward-monitoring.read`、`inpatient.monitoring.read`、`inpatient.clinical.read`、`inpatient.investigation.read`、`inpatient.surgery.read` 等）读取紧凑摘要，切勿推断或泄露私有真值。',
+    '2. 需要提出住院诊断、医嘱或出院草稿时，使用 `clinical_changeset_propose` 走住院单轨待签批变更；切勿通过 UI 代填绕过单轨。',
+    '3. 所有住院高危写入（含 `inpatient.vital-signs.record`、`inpatient.fluid-io.record`、`inpatient.glucose.record`、`inpatient.daily-care.record` 及正式诊断/医嘱/手术/出院/病案写入）均须由临床人员本人确认后生效，禁止静默直写。',
   ].join('\n'),
   'frontend-ui-collab': [
     '# 前端工作台导航与未保存表单协同 Playbook',
@@ -532,6 +535,66 @@ function encodeQuery(input: Record<string, unknown>): URLSearchParams {
 export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
   if (raw === null || raw === undefined || typeof raw !== 'object') return raw
   const obj = raw as Record<string, unknown>
+
+  if (opId === 'inpatient.ward-monitoring.read') {
+    const parsed = inpatientWardMonitoringOverviewSchema.safeParse(raw)
+    if (!parsed.success) return raw
+    const overview = parsed.data
+    return {
+      beds: overview.beds.map((bed) => {
+        if (!bed.occupied) {
+          return {
+            bedId: bed.bedId,
+            bedName: bed.bedName,
+            occupied: false,
+            riskTier: bed.riskTier,
+            wardId: bed.wardId,
+          }
+        }
+        return {
+          admissionId: bed.admissionId,
+          bedId: bed.bedId,
+          bedName: bed.bedName,
+          currentNursingLevel: bed.currentNursingLevel,
+          hasStandbyPciDecision: bed.hasStandbyPciDecision,
+          latestMews: bed.latestMews,
+          latestVital: bed.latestVital,
+          occupied: true,
+          patientName: bed.patientName,
+          primaryDiagnosisDisplay: bed.primaryDiagnosisDisplay,
+          riskTier: bed.riskTier,
+          stayDay: bed.stayDay,
+          todayFluidBalance: bed.todayFluidBalance,
+          unacknowledgedEscalationCount: bed.unacknowledgedEscalationCount,
+          unacknowledgedReportCount: bed.unacknowledgedReportCount,
+          wardId: bed.wardId,
+          watchFlags: bed.watchFlags,
+        }
+      }),
+      generatedAt: overview.generatedAt,
+      summary: overview.summary,
+      wards: overview.wards,
+    }
+  }
+
+  if (opId === 'inpatient.monitoring.read') {
+    const vitals = Array.isArray(obj.vitalSignsHistory) ? obj.vitalSignsHistory : []
+    const fluidBalances = Array.isArray(obj.dailyFluidBalances) ? obj.dailyFluidBalances : []
+    const glucose = Array.isArray(obj.glucoseReadings) ? obj.glucoseReadings : []
+    const careEntries = Array.isArray(obj.dailyCareEntries) ? obj.dailyCareEntries : []
+    return {
+      admissionId: obj.admissionId,
+      businessDays: obj.businessDays,
+      clinicalEvents: obj.clinicalEvents,
+      dailyCareEntries: careEntries.slice(-6),
+      dailyFluidBalances: fluidBalances.slice(-4),
+      glucoseReadings: glucose.slice(-8),
+      readOnly: obj.readOnly,
+      summary: obj.summary,
+      vitalSignsCount: vitals.length,
+      vitalSignsHistory: vitals.slice(-8),
+    }
+  }
 
   if (opId === 'clinical-changeset.read') {
     if (obj.changeset === null || obj.changeset === undefined) {

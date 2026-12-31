@@ -74,9 +74,9 @@ const MAIN_SPACE_ITEMS: readonly RailItemDef[] = [
   },
   {
     id: 'imaging',
-    shortZh: '三维影像',
+    shortZh: '医疗影像',
     shortEn: '3D',
-    fullZh: '三维影像工作台',
+    fullZh: '医疗三维影像工作台',
     fullEn: '3D Imaging Workbench',
     shortcut: 'Alt+5',
     icon: BoxIcon,

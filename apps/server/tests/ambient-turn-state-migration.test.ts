@@ -63,7 +63,7 @@ describe('0204 ambient turn extraction & case pause state migration', () => {
 
     const result = applyMigrations(db)
     expect(result).toEqual({
-      applied: [MIGRATION_FILE],
+      applied: [MIGRATION_FILE, '0205_inpatient-daily-care-monitoring.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(db.diagnostics().integrity).toBe('ok')

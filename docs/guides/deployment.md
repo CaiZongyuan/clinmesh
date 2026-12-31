@@ -222,7 +222,7 @@ pnpm dev
 
 ### 专病病例包与固定 PCI 准备
 
-需先按[步骤 2](#2-配置开发或部署环境)切至 `CLINMESH_DEMO_PROFILE=full-hospital` 并重启 Server。管理端“模拟数据 → PCI 演示准备”与 `clinmesh admin authored-case-pack prepare` 提供零模型依赖的固定 PCI 病例与五例心肾专病 `Authored Case Pack` 准备，覆盖门诊、住院、手术与出院随访完整闭环（详见 [PCI 黄金病例演示](pci-demo.md)与[仿真、病例与素材](../architecture/simulation.md#103-场景定义)）。
+需先按[步骤 2](#2-配置开发或部署环境)切至 `CLINMESH_DEMO_PROFILE=full-hospital` 并重启 Server。管理端“模拟数据 → PCI 演示准备”与 `clinmesh admin authored-case-pack prepare` 提供零模型依赖的固定 PCI 病例与五例心肾专病 `Authored Case Pack` 准备，覆盖门诊、住院、手术与出院随访完整闭环（详见 [PCI 黄金病例演示](pci-demo.md)与[仿真、病例与素材](../architecture/simulation.md#103-场景定义)）。如需快速体验住院每日照料与健康监测、7 天趋势图、标准三测单与病区全景看板，可在空白病区点击同一页面的**“准备住院监护演示病例（3 床）”**（或运行 `clinmesh admin inpatient-monitoring-demo prepare`），系统将经真实命令与虚拟时钟自动占用默认病区全部 3 张床位（1床周秀兰、2床赵德明 7 天演变高危、3床林建国平稳恢复）；若需保留空床测试其他入院流程，请先重置演练或单独准备专病病例包。
 
 ### 影像素材
 

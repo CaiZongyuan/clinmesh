@@ -47,6 +47,13 @@ clinmesh command receipt get --operation-id admin.authored-case-pack.prepare --i
 
 传输结果未知时保留原键与原输入先查询 `admin.authored-case-pack.prepare` 回执。`AUTHORED_CASE_PACK_EPOCH_CONFLICT` 表示受信上下文的 `epoch` 已变化，刷新上下文核对当前轮次后再决定新意图；`AUTHORED_CASE_PACK_PERSONA_RUNNING`（409）表示仍有运行中或已选修订病例的排队生成任务，待原任务全部结束后沿原键与原输入恢复；历史未选用病例仅有排队任务时，准备会原子终止这些旧任务并记为 `failed / PERSONA_JOB_SUPERSEDED`，已人工修订或已消费病例保持原选用与绑定。
 
+在 `full-hospital` 空白病区演练住院每日照料与健康监测时，可通过受控入口 `admin.inpatient-monitoring-demo.prepare`（`POST /api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare`）一次性经真实业务命令与虚拟时钟准备 3 床梯度在院病例（1床周秀兰 FFR 阴性待同台决策与心率偏缓、2床赵德明 7 天连续演变高危 MEWS 4 伴少尿与正平衡、3床林建国术后平稳恢复），全程零外部模型调用、严格命中专病病例包 `Case Truth`；该操作仅允许在空白病区执行（若当前数据世代已有在院/已登记住院记录返回 `409 INPATIENT_MONITORING_DEMO_WARD_NOT_EMPTY`，`m1-outpatient` 下返回 `403 DEMO_PROFILE_CAPABILITY_DISABLED`），并占用默认病区全部 3 张床位。
+
+```bash
+clinmesh admin inpatient-monitoring-demo prepare --expected-epoch <epoch> --idempotency-key <key>
+clinmesh command receipt get --operation-id admin.inpatient-monitoring-demo.prepare --idempotency-key <key>
+```
+
 本院跨系统辅检来源（例如第二套 LIS 或院内本地检验批次）通过统一平台入口 `local-ingestion.batch.ingest`（`POST /api/his/v1/local-ingestion/batches`）批量接入，并强制执行批次完整性与跨系统认人隔离门槛。该命令在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'`、`identities: ['human']`、`worlds: ['sandbox', 'live']`（human mode CLI 须显式传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入且不传 `--yes`）。
 
 ```bash

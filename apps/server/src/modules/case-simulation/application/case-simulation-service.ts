@@ -2,6 +2,7 @@ import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type {
   authoredCasePackPrepareRequestSchema,
   goldenCasePackPrepareRequestSchema,
+  inpatientMonitoringDemoPrepareRequestSchema,
   pciCaseSourcePrepareRequestSchema,
   startSyntheticInpatientCaseRequestSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
@@ -20,6 +21,7 @@ import type { MaterializeCasePackRequest } from './case-pack-materializer-servic
 import type { ExaminationResultResolver } from './examination-result-resolver.ts'
 import type { ImagingPreparationService } from './imaging-preparation-service.ts'
 import type { ImagingResultResolver } from './imaging-result-resolver.ts'
+import type { InpatientMonitoringDemoService } from './inpatient-monitoring-demo-service.ts'
 import type { InvestigationService } from './investigation-service.ts'
 import type { PathologyPreparationService } from './pathology-preparation-service.ts'
 import type { PathologyResultResolver } from './pathology-result-resolver.ts'
@@ -34,6 +36,7 @@ export interface CaseSimulationServiceDeps {
   readonly imagingPreparation: ImagingPreparationService
   readonly imagingResults: ImagingResultResolver
   readonly inpatient: Pick<InpatientPort, 'advanceTime'>
+  readonly inpatientMonitoringDemo?: InpatientMonitoringDemoService | undefined
   readonly investigation: InvestigationService
   readonly pathologyPreparation: PathologyPreparationService
   readonly pathologyResults: PathologyResultResolver
@@ -54,6 +57,7 @@ export class CaseSimulationService implements CaseSimulationPort {
   readonly investigation: InvestigationService
   readonly examinationResults: ExaminationResultResolver
   readonly #inpatient: Pick<InpatientPort, 'advanceTime'>
+  readonly #inpatientMonitoringDemo: InpatientMonitoringDemoService | undefined
 
   constructor(deps: CaseSimulationServiceDeps) {
     this.scenario = deps.scenario
@@ -67,6 +71,7 @@ export class CaseSimulationService implements CaseSimulationPort {
     this.investigation = deps.investigation
     this.examinationResults = deps.examinationResults
     this.#inpatient = deps.inpatient
+    this.#inpatientMonitoringDemo = deps.inpatientMonitoringDemo
   }
 
   ensureInitialEpoch(input: { epoch: string; scenarioRunId: string; workspaceId: string }): void {
@@ -120,6 +125,17 @@ export class CaseSimulationService implements CaseSimulationPort {
     idempotencyKey: string,
   ) {
     return this.scenarioData.prepareAuthoredCasePack(context, input, idempotencyKey)
+  }
+
+  prepareInpatientMonitoringDemo(
+    context: ActorContext,
+    input: z.infer<typeof inpatientMonitoringDemoPrepareRequestSchema>['input'],
+    idempotencyKey: string,
+  ) {
+    if (this.#inpatientMonitoringDemo === undefined) {
+      throw new Error('InpatientMonitoringDemoService is not configured')
+    }
+    return this.#inpatientMonitoringDemo.prepare(context, input, idempotencyKey)
   }
 
   readGoldenCasePack(context: ActorContext, selection?: CoronarySelection) {

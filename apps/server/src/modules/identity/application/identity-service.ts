@@ -3097,6 +3097,34 @@ export class IdentityService implements IdentityPort {
     }))
   }
 
+  resolveActorDisplayName(actorId: string): string | undefined {
+    return this.#repository.findActorDisplayName(actorId)
+  }
+
+  resolveSeededRoleActor(
+    scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
+    roleCode: 'registrar' | 'pharmacist' | 'ward-nurse' | 'inpatient-doctor',
+  ): ActorContext | undefined {
+    const account = syntheticAccounts.find(item => item.roleCode === roleCode)
+    if (account === undefined) return undefined
+    const roleRow = this.#repository
+      .listActiveMembershipRolesForActor(scope.workspaceId, account.actorId)
+      .find(row => row.role_code === roleCode)
+    if (roleRow === undefined) return undefined
+    return {
+      actorId: account.actorId,
+      actorKind: 'human',
+      epoch: scope.epoch,
+      locationId: roleRow.location_id,
+      organizationId: roleRow.organization_id,
+      practitionerId: roleRow.practitioner_id,
+      practitionerRoleId: roleRow.practitioner_role_id,
+      roleCode: roleRow.role_code,
+      scenarioRunId: scope.scenarioRunId,
+      workspaceId: scope.workspaceId,
+    }
+  }
+
   #assertHumanOperationAllowed(
     actor: ActorContext,
     operationId: string,

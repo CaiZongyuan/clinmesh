@@ -1,5 +1,6 @@
 import { abnormalFollowupSchema, claimOrphanSchema, issueExternalSchema, returnVisitSchema } from '@clinmesh/contracts/longitudinal-care'
 import { inpatientRiskAssessmentInputSchema, inpatientVitalSignsInputSchema } from '@clinmesh/contracts/clinical-scores'
+import { inpatientDailyCareInputSchema, inpatientFluidIoInputSchema, inpatientGlucoseInputSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { inpatientDrgExplainInputSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
 import { inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateConfirmInputSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { inpatientDrgReviewTodoActionInputSchema, inpatientDrgReviewHandoffInputSchema } from '@clinmesh/contracts/inpatient-drg-review'
@@ -19,7 +20,7 @@ import { inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInpu
 import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { inpatientDiagnosisConfirmInputSchema, inpatientOrderIssueInputSchema, inpatientOrderReturnInputSchema, inpatientDispenseReturnInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientChargeReverseInputSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { z } from 'zod'
-import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
+import { authoredCasePackPrepareRequestSchema, inpatientMonitoringDemoPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { returnPrescriptionRequestSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema, getHisOperation, multiChargePaymentPreviewOperationInputSchema, multiChargePaymentConfirmOperationInputSchema,
   multiChargePaymentRecoverOperationInputSchema, refundAllocationPreviewOperationInputSchema } from '@clinmesh/contracts/his-operations'
@@ -72,6 +73,7 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.pci-data.prepare', inpatientPciDataPrepareRequestSchema.shape.input),
   cmd('admin.pci-case.prepare', pciCaseSourcePrepareRequestSchema.shape.input),
   cmd('admin.authored-case-pack.prepare', authoredCasePackPrepareRequestSchema.shape.input),
+  cmd('admin.inpatient-monitoring-demo.prepare', inpatientMonitoringDemoPrepareRequestSchema.shape.input),
   cmd('registration.synthetic-case.start-inpatient', startSyntheticInpatientCaseRequestSchema.extend({ caseId: z.string().min(1).max(128) }).strict()),
   cmd('inpatient.drg.reservation.create', inpatientMaterialReservationCreateInputSchema),
   cmd('inpatient.drg.reservation.release', inpatientMaterialReservationReleaseInputSchema),
@@ -109,6 +111,9 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.referral.issue', inpatientReferralInputSchema),
   cmd('inpatient.diagnosis.confirm', inpatientDiagnosisConfirmInputSchema),
   cmd('inpatient.vital-signs.record', inpatientVitalSignsInputSchema),
+  cmd('inpatient.fluid-io.record', inpatientFluidIoInputSchema),
+  cmd('inpatient.glucose.record', inpatientGlucoseInputSchema),
+  cmd('inpatient.daily-care.record', inpatientDailyCareInputSchema),
   cmd('inpatient.risk-assessment.record', inpatientRiskAssessmentInputSchema),
   cmd('inpatient.order.issue', inpatientOrderIssueInputSchema),
   cmd('prescription.return', returnPrescriptionRequestSchema.shape.input.extend({ prescriptionId: z.string().min(1) }).strict()),

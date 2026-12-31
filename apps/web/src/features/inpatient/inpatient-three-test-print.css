@@ -1,0 +1,190 @@
+/* 住院标准三测单（体温单）清洁打印隔离：
+   仅保留 [data-three-test-sheet="printable"] 及其直系祖先链，隐藏全部外部壳层/队列/顶栏/侧栏/KPI，
+   释放滚动裁切与高度锁定，按 A4 横向输出完整 7 日 × 6 时点医院体温单。 */
+
+@page clinmesh-three-test-a4 {
+  size: A4 landscape;
+  margin: 10mm;
+}
+
+.cm-three-test-print-only {
+  display: none;
+}
+
+.cm-three-test-print-svg {
+  display: none;
+}
+
+@media print {
+  body:has([data-three-test-sheet="printable"]) > :not([data-three-test-sheet="printable"]):not(:has([data-three-test-sheet="printable"])),
+  body:has([data-three-test-sheet="printable"]) :has([data-three-test-sheet="printable"]) > :not([data-three-test-sheet="printable"]):not(:has([data-three-test-sheet="printable"])) {
+    display: none !important;
+  }
+
+  html:has([data-three-test-sheet="printable"]),
+  body:has([data-three-test-sheet="printable"]),
+  body:has([data-three-test-sheet="printable"]) :has([data-three-test-sheet="printable"]) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    contain: none !important;
+    container-type: normal !important;
+    transform: none !important;
+  }
+
+  [data-three-test-sheet="printable"] {
+    page: clinmesh-three-test-a4;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  [data-three-test-sheet="printable"] [data-print-hide] {
+    display: none !important;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-print-only {
+    display: block !important;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-print-header {
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1.5px solid #111827;
+    text-align: center;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-print-hospital {
+    font-size: 16px;
+    font-weight: 700;
+    color: #111827;
+    line-height: 1.3;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-print-subtitle {
+    margin-top: 2px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-print-meta {
+    display: flex !important;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 16px;
+    margin-top: 6px;
+    font-size: 10.5px;
+    color: #111827;
+    text-align: left;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-chart-box {
+    height: 225px !important;
+    padding: 4px 6px !important;
+    margin-bottom: 8px !important;
+    border: 1px solid #374151 !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-live-canvas {
+    display: none !important;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-print-svg {
+    display: block !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+
+  .cm-tt-grid-h { stroke: #e2e8f0; stroke-width: 0.8; }
+  .cm-tt-grid-v { stroke: #f1f5f9; stroke-width: 0.7; }
+  .cm-tt-day-line { stroke: #94a3b8; stroke-width: 1; }
+  .cm-tt-frame { fill: none; stroke: #64748b; stroke-width: 1; }
+  .cm-tt-guide-37 { stroke: #dc2626; stroke-width: 1; stroke-dasharray: 4 3; }
+  .cm-tt-line-temp { fill: none; stroke: #1d4ed8; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .cm-tt-dot-temp { fill: #ffffff; stroke: #1d4ed8; stroke-width: 2; }
+  .cm-tt-line-pulse { fill: none; stroke: #dc2626; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .cm-tt-dot-pulse { fill: #dc2626; stroke: #ffffff; stroke-width: 1.2; }
+  .cm-tt-label-temp { fill: #1d4ed8; font-size: 10px; font-family: sans-serif; }
+  .cm-tt-label-pulse { fill: #dc2626; font-size: 10px; font-family: sans-serif; }
+  .cm-tt-label-muted { fill: #475569; font-size: 10px; font-family: sans-serif; }
+  .cm-tt-label-guide { fill: #dc2626; font-size: 9.5px; font-weight: 600; font-family: sans-serif; }
+
+  [data-three-test-sheet="printable"] .cm-three-test-table-wrap {
+    overflow: visible !important;
+    border: 1px solid #374151 !important;
+    border-radius: 0 !important;
+  }
+
+  [data-three-test-sheet="printable"] table {
+    width: 100% !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+    font-size: 8.5px !important;
+    color: #111827 !important;
+  }
+
+  [data-three-test-sheet="printable"] th,
+  [data-three-test-sheet="printable"] td {
+    position: static !important;
+    padding: 3px 1px !important;
+    height: auto !important;
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+  }
+
+  [data-three-test-sheet="printable"] th:first-child,
+  [data-three-test-sheet="printable"] td:first-child {
+    width: 64px !important;
+    padding-inline: 4px !important;
+    background: #f8fafc !important;
+    font-weight: 600 !important;
+    text-align: left !important;
+  }
+
+  [data-three-test-sheet="printable"] [data-day-boundary="true"] {
+    border-left: 1.5px solid #475569 !important;
+  }
+
+  [data-three-test-sheet="printable"] [data-three-test-io-cell="true"] {
+    white-space: normal !important;
+    line-height: 1.25 !important;
+    padding: 3px 2px !important;
+  }
+
+  [data-three-test-sheet="printable"] .cm-three-test-print-footer {
+    display: flex !important;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 10px;
+    font-size: 10.5px;
+    color: #374151;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

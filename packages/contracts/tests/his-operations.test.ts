@@ -919,17 +919,37 @@ describe('HIS operation catalog', () => {
       })
     }
     expect(counts).toEqual({
-      'clinmesh-administrator': 44,
+      'clinmesh-administrator': 45,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 135,
       'clinmesh-fhir': 5,
       'clinmesh-followup': 7,
-      'clinmesh-inpatient': 130,
+      'clinmesh-inpatient': 135,
       'clinmesh-pharmacy': 4,
       'clinmesh-registration': 11,
       'clinmesh-shared': 7,
       'clinmesh-triage': 2,
     })
+    for (const readId of ['inpatient.ward-monitoring.read', 'inpatient.monitoring.read'] as const) {
+      expect(getHisOperation(readId)).toMatchObject({
+        mode: 'query',
+        ownerModule: 'inpatient',
+        risk: 'read',
+        roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
+        skill: 'clinmesh-inpatient',
+      })
+    }
+    for (const writeId of ['inpatient.fluid-io.record', 'inpatient.glucose.record', 'inpatient.daily-care.record'] as const) {
+      expect(getHisOperation(writeId)).toMatchObject({
+        identities: ['human'],
+        mode: 'command',
+        ownerModule: 'inpatient',
+        requirements: { expectedVersions: true, idempotency: 'required' },
+        risk: 'high-risk-write',
+        roles: ['ward-nurse', 'inpatient-doctor'],
+        skill: 'clinmesh-inpatient',
+      })
+    }
   })
 
   it('publishes identity, error, preview, and server handler ownership metadata', () => {
@@ -1061,6 +1081,7 @@ describe('HIS operation catalog', () => {
       'admin.authored-case-pack.read',
       'admin.consultation-mode.set',
       'admin.disease-packs.dev-reload',
+      'admin.inpatient-monitoring-demo.prepare',
       'admin.pci-case.prepare',
       'doctor.consultation.participate',
       'encounter.consultation.ask',
@@ -1673,6 +1694,20 @@ it('publishes narrow read-only order set template and draft operations without r
   })
   expect(packPrepare.http.encodeBody?.({ expectedEpoch: 'epoch-1' })).toEqual({ input: { expectedEpoch: 'epoch-1' } })
   expect(packPrepare.input.safeParse({ expectedEpoch: 'epoch-1', rawBundle: {} }).success).toBe(false)
+  const demoPrepare = getHisOperation('admin.inpatient-monitoring-demo.prepare')
+  expect(demoPrepare).toMatchObject({
+    cliPath: ['admin', 'inpatient-monitoring-demo', 'prepare'],
+    mode: 'command',
+    ownerModule: 'case-simulation',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    skill: 'clinmesh-administrator',
+    version: 1,
+    worlds: ['sandbox'],
+  })
+  expect(demoPrepare.http.encodeBody?.({ expectedEpoch: 'epoch-1' })).toEqual({ input: { expectedEpoch: 'epoch-1' } })
+  expect(demoPrepare.input.safeParse({ expectedEpoch: 'epoch-1', extra: true }).success).toBe(false)
   const localBatchIngest = getHisOperation('local-ingestion.batch.ingest')
   expect(localBatchIngest).toMatchObject({
     cliPath: ['local-ingestion', 'batch', 'ingest'],

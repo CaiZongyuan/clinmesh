@@ -178,7 +178,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     }
   })
 
-  it('enforces pure domain/, strict 18-table SQL ownership in infra/ only, zero cycles, zero drg-cn imports, and zero clinical HIS routes in app.ts', () => {
+  it('enforces pure domain/, strict 21-table SQL ownership in infra/ only, zero cycles, zero drg-cn imports, and zero clinical HIS routes in app.ts', () => {
     const inpatientDir = resolve(SERVER_SRC_DIR, 'modules/inpatient')
     const files = globSync('**/*.ts', { cwd: inpatientDir })
       .map(item => item.replaceAll('\\', '/'))
@@ -196,9 +196,9 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       expect(source, `domain/${rel} must not touch node:fs/process`).not.toMatch(/node:fs|node:process|process\.env/)
     }
 
-    // 2. Strict 18-table SQL ownership in infra/ ONLY
+    // 2. Strict 21-table SQL ownership in infra/ ONLY
     const ownedTables = getTablesByOwner('inpatient')
-    expect(ownedTables).toHaveLength(18)
+    expect(ownedTables).toHaveLength(21)
     const ownedTableSet = new Set(ownedTables)
 
     for (const rel of files) {
@@ -423,7 +423,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       expect(health.checks['inpatient']).toMatchObject({
         ok: true,
         details: {
-          ownedTableCount: 18,
+          ownedTableCount: 21,
           drgEnabled: false,
         },
       })

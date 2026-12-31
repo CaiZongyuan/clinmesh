@@ -273,7 +273,7 @@ function ActiveNativeWorkbenchHost({
         >
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">
-              {zh ? '三维影像工作台' : '3D Imaging Workbench'}
+              {zh ? '医疗三维影像工作台' : '3D Imaging Workbench'}
             </span>
             {statusMeta}
           </div>
@@ -424,7 +424,7 @@ export function MedicalSpatialWorkbench({
                 <div className="flex flex-wrap items-center gap-2">
                   <BoxIcon aria-hidden="true" className="size-4 text-info" />
                   <CardTitle className="text-base">
-                    {zh ? '三维影像工作台' : '3D Imaging Workbench'}
+                    {zh ? '医疗三维影像工作台' : '3D Imaging Workbench'}
                   </CardTitle>
                 </div>
                 <CardDescription className="text-xs">
@@ -458,7 +458,7 @@ export function MedicalSpatialWorkbench({
                       ? (zh ? '正在打开工作台…' : 'Opening workbench…')
                       : statusData?.writeAllowed === false
                         ? (zh ? '以只读模式打开工作台' : 'Open read-only workbench')
-                        : (zh ? '打开三维影像工作台' : 'Open 3D Workbench')}
+                        : (zh ? '打开医疗三维影像工作台' : 'Open 3D Workbench')}
                   </span>
                 </Button>
               </div>
@@ -471,7 +471,7 @@ export function MedicalSpatialWorkbench({
             ) : disabledByServer ? (
               <Alert data-testid="medical-spatial-disabled-alert">
                 <InfoIcon aria-hidden="true" />
-                <AlertTitle>{zh ? '三维影像工作台未启用' : '3D Imaging Workbench is disabled'}</AlertTitle>
+                <AlertTitle>{zh ? '医疗三维影像工作台未启用' : '3D Imaging Workbench is disabled'}</AlertTitle>
                 <AlertDescription className="text-xs">
                   {zh
                     ? '请在「设置 → 模块与数据包」中启用三维影像模块并重启服务。'
@@ -512,7 +512,7 @@ export function MedicalSpatialWorkbench({
                     <AlertTriangleIcon aria-hidden="true" />
                     <AlertTitle>
                       {statusData.available
-                        ? (zh ? '三维影像工作台当前部分功能受限' : '3D imaging workbench is running in degraded mode')
+                        ? (zh ? '医疗三维影像工作台当前部分功能受限' : '3D imaging workbench is running in degraded mode')
                         : (zh ? '三维影像服务尚未就绪' : '3D imaging service is not ready')}
                     </AlertTitle>
                     <AlertDescription className="text-xs">{statusData.degradedMessage}</AlertDescription>
@@ -524,7 +524,7 @@ export function MedicalSpatialWorkbench({
             {sessionError !== null ? (
               <Alert data-testid="medical-spatial-session-error" variant="destructive">
                 <AlertTriangleIcon aria-hidden="true" />
-                <AlertTitle>{zh ? '无法打开三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
+                <AlertTitle>{zh ? '无法打开医疗三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
                 <AlertDescription className="text-xs">{sessionError}</AlertDescription>
               </Alert>
             ) : null}
@@ -536,7 +536,7 @@ export function MedicalSpatialWorkbench({
             <div className="shrink-0 border-b px-3 py-2">
               <Alert data-testid="medical-spatial-session-error" variant="destructive">
                 <AlertTriangleIcon aria-hidden="true" />
-                <AlertTitle>{zh ? '无法打开三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
+                <AlertTitle>{zh ? '无法打开医疗三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
                 <AlertDescription className="text-xs">{sessionError}</AlertDescription>
               </Alert>
             </div>

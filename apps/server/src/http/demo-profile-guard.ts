@@ -74,6 +74,7 @@ export function resolveDemoProfileBlockedCapability(
     pathname === '/api/his/v1/inpatient'
     || pathname.startsWith('/api/his/v1/inpatient/')
     || /^\/api\/his\/v1\/synthetic-cases\/[^/]+\/actions\/start-inpatient-visit$/.test(pathname)
+    || pathname === '/api/sim/v1/synthetic-cases/inpatient-monitoring-demo/prepare'
   ) {
     return isDemoProfileCapabilityDisabled(resolved, 'inpatient')
       ? 'inpatient'

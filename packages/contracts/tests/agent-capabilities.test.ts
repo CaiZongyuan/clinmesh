@@ -57,6 +57,7 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
   ],
   idempotentSimulationPreparation: [
     'admin.authored-case-pack.prepare',
+    'admin.inpatient-monitoring-demo.prepare',
     'admin.pci-case.prepare',
     'inpatient.pci-data.prepare',
   ],
