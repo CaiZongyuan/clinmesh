@@ -82,6 +82,8 @@ export interface AdviceDraftCardItem {
   readonly groupId: string
   readonly draftId?: string | undefined
   readonly title: string
+  /** 仅病历字段：不带草稿状态后缀的字段名。 */
+  readonly fieldLabel?: string | undefined
   readonly code?: string | undefined
   readonly domainTag: string
   readonly sourceLabel: string
@@ -403,7 +405,7 @@ function resolveDraftStatus(
   if (locked) {
     return {
       status: 'conflict',
-      alertText: zh ? '中栏该字段存在医生手改内容，请对比选择追加或覆盖（绝不静默覆盖）。' : 'Manual clinician edit detected; compare to append or overwrite.',
+      alertText: zh ? '您改过这一段，请对比后处理。' : 'Manual clinician edit detected; compare to append or overwrite.',
       canAdopt: false,
     }
   }
@@ -544,7 +546,7 @@ export function buildOutpatientDismissedDraftCards(
 
 /**
  * 将共享单轨 `ClinicalChangeset` 中的四域未采纳 `agentDrafts` 与已采纳待签批行
- * 统一投影为 1030 风格的底部折叠草稿明细卡片（零双真相源）。
+ * 统一投影为右栏各行的草稿条目（零双真相源）。
  */
 export function buildOutpatientAdviceDraftCards(
   changeset: ClinicalChangesetView | null | undefined,
@@ -605,6 +607,7 @@ export function buildOutpatientAdviceDraftCards(
           groupId: group.groupId,
           draftId: draft.draftId,
           title: zh ? `「${field}」草稿建议` : `${field} draft`,
+          fieldLabel: field,
           domainTag: zh ? '病历录入' : 'EMR',
           sourceLabel: resolveDraftSourceLabel(draft, zh),
           status,
@@ -634,6 +637,7 @@ export function buildOutpatientAdviceDraftCards(
           fieldPath,
           groupId: group.groupId,
           title: zh ? `「${fieldLabel}」已采纳病历草稿` : `${fieldLabel} adopted draft`,
+          fieldLabel,
           domainTag: zh ? '病历录入' : 'EMR',
           sourceLabel: origin.adoptionMode === 'ai-edited'
             ? (zh ? '已采纳并手改' : 'Adopted & edited')

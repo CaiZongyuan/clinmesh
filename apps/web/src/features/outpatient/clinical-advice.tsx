@@ -70,6 +70,7 @@ export function ClinicalAdvice({
   workingDocument,
   onNavigateSection,
   onOpenCompletion,
+  activeSection,
 }: {
   onReadReport?: ((reportId: string) => void) | undefined
   onReviewAssessment?: (() => void) | undefined
@@ -109,6 +110,7 @@ export function ClinicalAdvice({
   })
   const report = useClinicalPrompts(target, scope, { timing: 'report-arrived' }, { revision })
   const cards = new Map([...currentCards(open, caseId), ...currentCards(report, caseId)].map(card => [card.cardId, card]))
+  const ruleOutItems = [...cards.values()].flatMap(card => card.category === 'rule-out-checklist' ? card.ruleOutItems : [])
   const isRefreshing = open.isFetching || open.isPlaceholderData || report.isFetching || report.isPlaceholderData
   const showUpdating = useDelayedFlag(isRefreshing, 300)
 
@@ -127,6 +129,8 @@ export function ClinicalAdvice({
     const adviceUpdating = retry.isPending || bundle?.adviceRun?.status === 'running' || isInitialAdviceLoad
     return (
       <AdviceCards
+        activeSection={activeSection}
+        ruleOutItems={ruleOutItems}
         catalog={catalog}
         completion={completion}
         detail={detail}
@@ -145,6 +149,7 @@ export function ClinicalAdvice({
         revision={revision}
         scope={scope}
         revisions={adviceRevisions}
+        loading={open.isPending}
         updating={adviceUpdating}
         refreshError={open.isError || bundle?.adviceRun?.status === 'failed'}
         onRetry={() => retry.mutate()}

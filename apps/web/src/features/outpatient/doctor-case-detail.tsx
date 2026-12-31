@@ -898,6 +898,7 @@ export function CaseDetail({
       {!clinicalReadOnly ? (
         <AdvicePortal>
           <ClinicalAdvice
+            activeSection={activeSection}
             key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
             catalog={catalog.data}
             completion={completion.data}

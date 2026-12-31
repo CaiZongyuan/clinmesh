@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import type { ClinicalPromptRuleOutItem, OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { createMockChangesetGroup } from '../../shell/role-workspaces.fixture.ts'
 import { examinationFixture } from './examination.test-support.ts'
 import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
+import { AdviceCards } from './advice-cards.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import '../../shell/workspace-catalogs.ts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -301,13 +303,14 @@ function withDrafts(): ClinicalChangesetView {
   }
 }
 it('当次专病线索可回查诊前原话，不渲染 nice.org.uk 外链，加入诊断只采纳待排草稿', async () => {
-  stubAdvice(withPack(dxCandidate), activePack)
+  const entry = withPack(dxCandidate)
+  stubAdvice(entry, activePack)
   const edited = vi.fn()
   const user = userEvent.setup()
-  const { container } = wrap(<OutpatientTestChangesetProvider subjectId="case-1" initialChangeset={withDrafts()} onEdit={edited}>
+  const { container } = wrap(<OutpatientTestChangesetProvider subjectId="case-1" initialChangeset={draftsFor(entry)} onEdit={edited}>
     <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />
   </OutpatientTestChangesetProvider>)
-  await user.click(await screen.findByRole('button', { name: '某专病包 · 1 · 鉴别 · ' + dxCandidate.label }))
+  await user.click(await screen.findByRole('button', { name: '出处：某专病包 · 1 · 鉴别 · ' + dxCandidate.label }))
   expect(screen.getByRole('dialog', { name: '建议依据' }).textContent).toContain(quote)
   expect(screen.getByRole('dialog', { name: '建议依据' }).querySelector('[data-source]')?.getAttribute('data-source')).toBe(dxCandidate.source)
   expect(screen.queryByRole('button', { name: dxCandidate.source })).toBeNull()
@@ -315,17 +318,25 @@ it('当次专病线索可回查诊前原话，不渲染 nice.org.uk 外链，加
   expect(screen.queryByText(quote)).toBeNull()
   expect(container.innerHTML).not.toContain('nice.org.uk')
   expect(container.textContent).not.toMatch(/NICE\s*CG95|CG95|NG238/)
-  expect(screen.getByText(/按号别启用/)).toBeTruthy()
+  expect(screen.getByTitle(/按号别启用/)).toBeTruthy()
   expect(screen.getByText('血脂异常（待排）')).toBeTruthy()
   expect(edited).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: '加入' }))
   await waitFor(() => expect(edited.mock.calls[0]?.[0][0].operations[0]).toMatchObject({
     adoptedFromDraftId: 'draft-dx', value: { verificationStatus: 'unconfirmed', catalogItemId: 'diagnosis-dyslipidemia' },
   }))
-  expect(await screen.findByText('已加入')).toBeTruthy()
+  expect(await screen.findByText('待签')).toBeTruthy()
 })
 
-function renderAdvice(first: object, changeset = withDrafts()) {
+type AdviceEntry = ReturnType<typeof withPack>
+/** 服务端只为本版候选提出草稿。 */
+function draftsFor(entry: AdviceEntry): ClinicalChangesetView {
+  const changeset = withDrafts()
+  const ids = new Set(entry.candidates.map(item => (item as { draftId?: string }).draftId))
+  for (const group of changeset.groups) group.agentDrafts = group.agentDrafts.filter(draft => ids.has(draft.draftId))
+  return changeset
+}
+function renderAdvice(first: AdviceEntry, changeset = draftsFor(first)) {
   const recorder: { current: OutpatientChangesetTestRecorder | null } = { current: null }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
@@ -333,11 +344,11 @@ function renderAdvice(first: object, changeset = withDrafts()) {
   client.setQueryData(['doctor-case-lab-catalog-hydrate', 'case-1', ['lab-one', 'lab-two']], {
     items: [{ id: 'lab-two', nameZh: '肌钙蛋白', outpatientBilling: { priceFen: 1200 } }],
   })
-  let current = first
+  let history: object[] = [first]
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://localhost')
     if (url.pathname.endsWith('/disease-packs')) return Response.json({ ...packs, packs: [{ ...packs.packs[0], ...activePack }] })
-    return Response.json({ ...bundle([]), adviceHistory: [current], adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at } })
+    return Response.json({ ...bundle([]), adviceHistory: history, adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at } })
   }))
   const display = (version: number) => <QueryClientProvider client={client}>
     <OutpatientTestChangesetProvider subjectId="case-1" recorder={recorder} initialChangeset={changeset} onEdit={edited}>
@@ -348,7 +359,7 @@ function renderAdvice(first: object, changeset = withDrafts()) {
   return {
     edited, recorder,
     update(version: number, judgment: string, candidates: object[]) {
-      current = { ...withPack(...candidates), general: { ...generalAdvice.general, judgment }, revision: version, updatedSections: ['judgment'] }
+      history = [{ ...withPack(...candidates), general: { ...generalAdvice.general, judgment }, revision: version, updatedSections: ['judgment'] }, ...history]
       view.rerender(display(version))
     },
   }
@@ -360,7 +371,7 @@ it('心电图开立前可选，回报后仅展示当次客观报告结论而不�
   expect(screen.queryByRole('button', { name: /带入问诊/ })).toBeNull()
   expect(await screen.findByText('静息 12 导联心电图')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '加入' }))
-  await screen.findByText('已加入')
+  await screen.findByText('待签')
   update(2, '窦性心律', [])
   expect(await screen.findByText(/窦性心律/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: '加入' })).toBeNull()
@@ -377,8 +388,6 @@ it('更正胸闷原话时撤下旧的诊断和检查，改为提示核对', asyn
   expect(await screen.findByText(/请核对更正后的问诊/)).toBeTruthy()
   expect(screen.queryByText(dxCandidate.label)).toBeNull()
   expect(screen.queryByText(examCandidate.label)).toBeNull()
-  expect(screen.queryByText('鉴别')).toBeNull()
-  expect(screen.queryByText('检查')).toBeNull()
 })
 
 it('已确诊心绞痛不再显示待排结论', async () => {
@@ -403,7 +412,9 @@ it('同一患者补问后保留可选的心电图与焦点，不自动提交且�
 })
 
 it('当前报告按版次逐份查看，存在有效摘要且全部已查看即可跳转，修订后只重开该份', async () => {
-  stubAdvice({ ...generalAdvice, general: { ...generalAdvice.general, judgment: '复核报告' } }, { bindingStatus: 'suggested' })
+  stubAdvice({ ...generalAdvice, general: { ...generalAdvice.general, judgment: '复核报告' }, evidence: [
+    { factId: 'ldl', recordId: 'o', version: '1', external: false, label: '低密度脂蛋白胆固醇 (LDL-C)', value: '6.1', unit: 'mmol/L', abnormal: true },
+  ] } as typeof generalAdvice, { bindingStatus: 'suggested' })
   const read = vi.fn()
   const client = new QueryClient()
   clients.push(client)
@@ -432,23 +443,24 @@ it('当前报告按版次逐份查看，存在有效摘要且全部已查看即�
   expect(screen.queryByText('诊断建议')).toBeNull()
   view.rerender(display(1))
   expect(screen.queryByText(/仅用于仿真/)).toBeNull()
-  expect(screen.getByText('检验结果见明细。')).toBeTruthy()
+  expect(screen.getByText('LDL-C 6.1 mmol/L')).toBeTruthy()
+  expect(within(screen.getByTestId('advice-row-report')).queryByText(/低密度脂蛋白胆固醇 \(LDL-C\)/)).toBeNull()
+  expect(screen.queryByText('检验结果见明细。')).toBeNull()
   expect(screen.getByText('综合评估')).toBeTruthy()
   expect(screen.getByText('待医生判断')).toBeTruthy()
-  expect(screen.getByText('已更新 · 0 份待查看')).toBeTruthy()
+  expect(screen.queryByText('待查看')).toBeNull()
   await userEvent.setup().click(screen.getByRole('button', { name: '查看病历建议' }))
   expect(review).toHaveBeenCalledOnce()
   view.rerender(display(2))
   expect(screen.queryByText('下一步评估')).toBeNull()
   expect(screen.queryByText('查看病历建议')).toBeNull()
-  expect(screen.getByText('血脂 · 第 2 版待查看')).toBeTruthy()
-  expect(screen.queryByText('已更新 · 0 份待查看')).toBeNull()
-  expect(screen.getByText('心电图 · 第 1 版已复核')).toBeTruthy()
+  expect(within(screen.getByTestId('advice-row-report')).getAllByText('待查看')).toHaveLength(1)
+  expect(screen.getByText('已复核')).toBeTruthy()
   await userEvent.setup().click(screen.getByRole('button', { name: '阅读本院报告：血脂' }))
   expect(read).toHaveBeenCalledExactlyOnceWith('lab-2')
   view.rerender(display(2, true))
-  expect(screen.getByText('血脂 · 第 2 版已查看待复核')).toBeTruthy()
-  expect(screen.getByText('心电图 · 第 1 版已复核')).toBeTruthy()
+  expect(screen.getByText('已查看待复核')).toBeTruthy()
+  expect(screen.getByText('已复核')).toBeTruthy()
   expect(screen.getByRole('button', { name: '查看病历建议' })).toBeTruthy()
 })
 
@@ -476,7 +488,7 @@ it('报告回传后按新版本更新判断，不按固定两项或已阅状态�
 
 it('诊间补问可回查患者原话，不通过前端正则误判亲属或伴随症状', async () => {
   renderAdvice(withPack({ ...examCandidate, quote: '我父亲。' }))
-  const sourceBtn = await screen.findByRole('button', { name: '某专病包 · 1 · 检查 · ' + examCandidate.label })
+  const sourceBtn = await screen.findByRole('button', { name: '出处：某专病包 · 1 · 检查 · ' + examCandidate.label })
   expect(screen.queryByText(/家族史有补充/)).toBeNull()
   await userEvent.setup().click(sourceBtn)
   expect(screen.getByRole('dialog', { name: '建议依据' }).textContent).toContain('我父亲。')
@@ -487,17 +499,17 @@ it('诊间补问可回查患者原话，不通过前端正则误判亲属或伴�
 it('分轮体检自述支持血脂候选，依据更正后只撤回相关候选，已加入的心电图仍保留', async () => {
   const user = userEvent.setup()
   const { update, edited } = renderAdvice(withPack({ ...dxCandidate, quote: '体检好几年都说低密度脂蛋白特别高' }, examCandidate))
-  await user.click(await screen.findByRole('button', { name: '某专病包 · 1 · 鉴别 · ' + dxCandidate.label }))
+  await user.click(await screen.findByRole('button', { name: '出处：某专病包 · 1 · 鉴别 · ' + dxCandidate.label }))
   expect(screen.getByText('体检好几年都说低密度脂蛋白特别高')).toBeTruthy()
   await user.keyboard('{Escape}')
   expect(screen.getAllByRole('button', { name: '加入' })).toHaveLength(2)
   await user.click(screen.getAllByRole('button', { name: '加入' })[1]!)
-  await screen.findByText('已加入')
+  await screen.findByText('待签')
   update(2, '血脂异常（待排）依据已变化', [examCandidate])
   await screen.findByText(/血脂异常（待排）依据已变化/)
   expect(screen.queryByText('血脂异常（待排）')).toBeNull()
   expect(screen.getByText('静息 12 导联心电图')).toBeTruthy()
-  expect(screen.getByText('已加入')).toBeTruthy()
+  expect(screen.getByText('待签')).toBeTruthy()
   expect(screen.queryByRole('button', { name: '加入' })).toBeNull()
   expect(edited).toHaveBeenCalledOnce()
 })
@@ -505,10 +517,10 @@ it('分轮体检自述支持血脂候选，依据更正后只撤回相关候选�
 it('更正血脂自述只撤下相关候选，心电图和核对来源仍在原处', async () => {
   const { update } = renderAdvice(withPack(dxCandidate, examCandidate))
   await screen.findByText(dxCandidate.label)
-  const source = screen.getByRole('button', { name: '某专病包 · 1 · 检查 · ' + examCandidate.label })
+  const source = screen.getByRole('button', { name: '出处：某专病包 · 1 · 检查 · ' + examCandidate.label })
   update(2, '血脂自述有更正 · 第 1 条，请核对原话', [examCandidate])
   await screen.findByText('血脂自述有更正 · 第 1 条，请核对原话')
-  expect(screen.getByRole('button', { name: '某专病包 · 1 · 检查 · ' + examCandidate.label })).toBe(source)
+  expect(screen.getByRole('button', { name: '出处：某专病包 · 1 · 检查 · ' + examCandidate.label })).toBe(source)
   expect(screen.getByText(examCandidate.label)).toBeTruthy()
   expect(screen.queryByText(dxCandidate.label)).toBeNull()
 })
@@ -749,9 +761,10 @@ it('普通号无预问诊，接诊即有三段通用建议，仅提示可启用�
   stubAdvice(generalAdvice, { bindingStatus: 'suggested' })
   wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
   expect(await screen.findByText('耳鸣持续，诱因待核实。')).toBeTruthy()
-  expect(screen.getAllByRole('heading').map(node => node.textContent)).toEqual(['关键信息分析', '临床诊断与评估', '检查建议', '治疗与处方建议'])
+  expect(screen.getAllByRole('heading', { level: 3 }).map(node => node.textContent)).toEqual(['还需问1 条'])
   expect(screen.getByText('何时开始？')).toBeTruthy()
-  expect(screen.getByText('听力变化')).toBeTruthy()
+  expect(screen.getByText('还缺：听力变化')).toBeTruthy()
+  expect(screen.getByText('普通号不提供诊断、检查和用药建议。')).toBeTruthy()
   expect(await screen.findByText('可启用：某专病包')).toBeTruthy()
   expect(screen.getByRole('button', { name: '启用' })).toBeTruthy()
   expect(screen.getByRole('button', { name: '为什么这样建议' })).toBeTruthy()
@@ -765,7 +778,7 @@ it('更新失败保留上版，外院新版可去核验，重试后仅标出有�
   wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit}
     newDocument={{ title: '合成外院报告', version: 2, verify }} />)
   await screen.findByText('耳鸣持续，诱因待核实。')
-  expect(screen.getByText(/更新未完成，以下为 .* 的建议/)).toBeTruthy()
+  expect(screen.getByText(/更新未完成，以下是 .* 的建议/)).toBeTruthy()
   expect(screen.getByText('有新资料')).toBeTruthy()
   expect(screen.getByText(/合成外院报告 第 2 版待核验/)).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '去核验' }))
@@ -775,7 +788,8 @@ it('更新失败保留上版，外院新版可去核验，重试后仅标出有�
   await user.click(screen.getByRole('button', { name: '重试' }))
   expect(await screen.findByText('新增就诊事实')).toBeTruthy()
   expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter(url => url.includes('retryAdvice=true'))).toHaveLength(1)
-  expect(screen.getByText('有更新').parentElement?.textContent).toBe('关键信息分析有更新')
+  expect(screen.getAllByText('有更新')).toHaveLength(1)
+  expect(screen.getByTestId('advice-summary').textContent).toBe('新增就诊事实有更新')
   expect(screen.queryByText(/更新未完成/)).toBeNull()
 })
 
@@ -838,7 +852,8 @@ it('建议未选项目和检验指征时，医生逐项补选后才加入', asyn
   await waitFor(() => expect(edited.mock.calls[0]?.[0][0]).toMatchObject({
     investigationKind: 'laboratory', operations: [{ kind: 'upsert-row', value: { rowId: 'lab1', catalogItemId: 'lab-two', indicationCode: 'A' } }],
   }))
-  expect(await screen.findByText('已加入')).toBeTruthy()
+  expect(await screen.findByText('待签', { selector: 'span.text-success' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '撤销' })).toBeTruthy()
 })
 
 it('建议首读运行中，轮询到终态后展示本版并停止更新', async () => {
@@ -880,7 +895,7 @@ it('补齐的两条检查一次加入，不提交未选项目', async () => {
   const { edited } = renderAdvice(withPack(...['a', 'b', 'c'].map(id => ({
     id, kind: 'investigation', label: '检查' + id, source: 'p-1@1#' + id, rowId: id,
     optionId: id === 'c' ? undefined : id,
-    options: [{ kind: 'examination', optionId: id, code: id, serviceId: 'exam-' + id, indication: '临床评估' }],
+    options: (id === 'c' ? ['c', 'd'] : [id]).map(code => ({ kind: 'examination', optionId: code, code, serviceId: 'exam-' + code, indication: '临床评估' })),
   }))))
   await userEvent.setup().click(await screen.findByRole('button', { name: '全部加入 2' }))
   await waitFor(() => expect(edited.mock.calls[0]?.[0]).toMatchObject([
@@ -888,7 +903,7 @@ it('补齐的两条检查一次加入，不提交未选项目', async () => {
   ]))
 })
 
-it('右栏按同组可见且单条可加入的草稿采纳，跳过未显示和已失效项', async () => {
+it('“全部加入”采纳检查行内全部可加入的草稿，跳过已失效项', async () => {
   const changeset = withDrafts()
   const group = changeset.groups[1]!
   const first = group.agentDrafts[0]!
@@ -899,12 +914,12 @@ it('右栏按同组可见且单条可加入的草稿采纳，跳过未显示和�
   const { recorder } = renderAdvice(withPack(examCandidate, ...['b', 'c'].map(id => ({
     ...examCandidate, id, rowId: id, draftId: id, source: 'p-1@1#' + id, label: '检查' + id,
   }))), changeset)
-  const button = await screen.findByRole('button', { name: '全部加入 2' })
-  expect(screen.getAllByRole('button', { name: '加入' })).toHaveLength(2)
+  const button = await screen.findByRole('button', { name: '全部加入 3' })
+  expect(screen.getAllByRole('button', { name: '加入' })).toHaveLength(4)
   expect(screen.getByText('资料已变化')).toBeTruthy()
   await userEvent.setup().click(button)
   await waitFor(() => expect(recorder.current?.adoptions).toMatchObject([
-    { scope: 'section', groupId: group.groupId, draftIds: [first.draftId, 'b'] },
+    { scope: 'section', groupId: group.groupId, draftIds: [first.draftId, 'b', 'd'] },
   ]))
 })
 
@@ -924,7 +939,7 @@ it('同一项目同日只显示一行，不同日期分列并保留每条核实�
   expect(screen.getAllByRole('button', { name: /核实外院结果/ })).toHaveLength(3)
 })
 
-it('1030 样式右栏支持四卡总览全部展开收起、点击建议补问带入悬浮问诊、底部操作台折叠与单轨草稿明细筛选定位', async () => {
+it('右栏点击追问带入诊室问诊，病历冲突默认保留医生内容，忽略后可从汇总行恢复', async () => {
   useFloatingConsultationStore.getState().reset()
   const onNavigateSection = vi.fn()
   const changeset = withDrafts()
@@ -996,42 +1011,53 @@ it('1030 样式右栏支持四卡总览全部展开收起、点击建议补问�
   )
 
   const user = userEvent.setup()
-  // 顶部专病伴随条同时展示主包与只提示识别包
-  expect(await screen.findByText('某专病包 · 按号别启用')).toBeTruthy()
+  expect(await screen.findByText('某专病包')).toHaveProperty('title', '某专病包 · 按号别启用')
   expect(screen.getByText('FH 早筛 · 只提示')).toBeTruthy()
 
-  // 点击建议补问芯片带入悬浮问诊并展开
-  await user.click(screen.getByRole('button', { name: /何时开始？/ }))
+  await user.click(screen.getByRole('button', { name: '追问：何时开始？' }))
   expect(useFloatingConsultationStore.getState().expanded).toBe(true)
   expect(useFloatingConsultationStore.getState().draftsByCaseId['case-1']).toBe('何时开始？')
 
-  // 单卡折叠按钮可独立开关该栏，四卡总览也支持全部展开与全部收起
-  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('true')
-  await user.click(screen.getByTestId('overview-toggle-keyInfo'))
-  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('false')
-  await user.click(screen.getByTestId('overview-toggle-keyInfo'))
-  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('true')
+  // 冲突显示在各行之前；主按钮保留医生内容，不写入建议
+  await user.click(await screen.findByRole('button', { name: '对比处理' }))
+  expect(screen.getByTestId('draft-conflict-dialog').textContent).toContain('本院检验 LDL-C 5.20 mmol/L')
+  await user.click(screen.getByRole('button', { name: '保留我的' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '对比处理' })).toBeNull())
+  await user.click(await screen.findByRole('button', { name: '已忽略 1 条' }))
+  await user.click(screen.getByRole('button', { name: '恢复' }))
+  expect(await screen.findByRole('button', { name: '对比处理' })).toBeTruthy()
+})
 
-  await user.click(screen.getByTestId('overview-toggle-all'))
-  expect(screen.getByTestId('overview-toggle-treatment').getAttribute('aria-expanded')).toBe('true')
-  await user.click(screen.getByTestId('overview-toggle-all'))
-  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('false')
-
-  // 底部草稿明细区自动展开存在手改冲突的病历分组，并支持定位中栏
-  expect((await screen.findByTestId('draft-group-record')).getAttribute('data-group-open')).toBe('true')
-  await user.click(screen.getByTestId('advice-drafts-filter-record'))
-  await user.click(screen.getByRole('button', { name: '定位中栏' }))
-  expect(onNavigateSection).toHaveBeenCalledWith(expect.objectContaining({
-    section: 'record',
-    fieldPath: 'clinicalNote.auxiliaryExamination',
-  }))
-
-  // 底部操作台可收起为单行再展开
-  expect(screen.getByTestId('suggestions-action-dock').getAttribute('data-dock-collapsed')).toBe('false')
-  await user.click(screen.getByTestId('suggestions-dock-toggle'))
-  expect(screen.getByTestId('suggestions-action-dock').getAttribute('data-dock-collapsed')).toBe('true')
-  await user.click(screen.getByTestId('suggestions-dock-toggle'))
-  expect(screen.getByTestId('suggestions-action-dock').getAttribute('data-dock-collapsed')).toBe('false')
+it('报告回来后仍缺的排危检查可从“检查”行加入待签，加入后不再提示', async () => {
+  const troponin = { id: 'hs-troponin', labelZh: '动态心肌肌钙蛋白', purposeZh: '排除急性心肌梗死', status: 'ordered',
+    catalogItemKind: 'laboratory', catalogItemId: 'lab-one', allowedIndicationCodes: ['clinical-evaluation'],
+    latestResult: { abnormal: false, count: 1, requiredCount: 2 }, dismissal: null } as unknown as ClinicalPromptRuleOutItem
+  const report = { diagnosticReportId: 'rep-1', diagnosticReportVersion: '1', revisionNumber: 1, issuedAt: at, conclusion: '未见异常', results: [] }
+  const detail = { ...visit, sameVisitReportViews: [{ reportId: 'rep-1', version: '1' }],
+    laboratoryRequests: { requests: [{ id: 'req-1', status: 'completed', catalogItemId: 'lab-one', indicationCode: 'clinical-evaluation', report }] },
+  } as unknown as typeof visit
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/disease-packs')
+    ? Response.json({ ...packs, packs: [{ ...packs.packs[0], bindingStatus: 'adopted', outpatientSelection: { state: 'adopted', actions: ['disable'], forAdvice: true } }] })
+    : Response.json({ items: [] })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const edited = vi.fn()
+  render(
+    <QueryClientProvider client={client}>
+      <OutpatientTestChangesetProvider initialChangeset={{ ...withDrafts(), groups: [] }} onEdit={edited} subjectId="case-1">
+        <AdviceCards caseId="case-1" detail={detail} locale="zh-CN" onRetry={vi.fn()} refreshError={false} revision="r1"
+          revisions={[{ ...generalAdvice, packId: 'p-1', packVersion: '1' }] as unknown as OutpatientAdviceRevision[]}
+          ruleOutItems={[troponin]} scope="scope" updating={false} />
+      </OutpatientTestChangesetProvider>
+    </QueryClientProvider>,
+  )
+  const row = await screen.findByTestId('advice-row-workup')
+  expect(row.textContent).toContain('还缺 1 项')
+  expect(await within(row).findByText('复查动态心肌肌钙蛋白')).toBeTruthy()
+  expect(within(row).getByText('至少查 2 次，已查 1 次')).toBeTruthy()
+  await userEvent.setup().click(within(row).getByRole('button', { name: '加入' }))
+  expect(await within(row).findByText('待签', { selector: 'span.text-success' })).toBeTruthy()
+  expect(within(row).queryByText('至少查 2 次，已查 1 次')).toBeNull()
 })
 
 it('已有历史建议时静默后台重拉不闪烁「正在更新」，仅手动刷新或后端运行态才展示更新动效', async () => {

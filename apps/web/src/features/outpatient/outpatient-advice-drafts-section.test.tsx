@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { formatGuidelinePassageForReading, OutpatientGuidelineSheet, OutpatientSpecialtyScoresBody, parseGuidelinePassageBlocks } from './advice-specialty-drawer.tsx'
 import type { AdviceDismissedDraftCardItem, AdviceDraftCardItem } from './outpatient-advice-drafts-model.ts'
-import { OutpatientAdviceDraftsSection } from './outpatient-advice-drafts-section.tsx'
+import { OutpatientAdviceDraftsSection, type AdviceDraftsView } from './outpatient-advice-drafts-section.tsx'
 
 afterEach(() => {
   cleanup()
@@ -13,7 +13,7 @@ afterEach(() => {
 })
 
 describe('OutpatientAdviceDraftsSection S1/S3 交互弹窗与恢复流', () => {
-  it('手改冲突支持双栏对比弹窗并触发追加/覆盖；安全拦截支持详情弹窗并允许忽略', async () => {
+  it('顶部提醒：手改冲突默认保留医生内容、仍可追加；安全拦截可看原因并忽略', async () => {
     const onResolveConflict = vi.fn().mockResolvedValue(undefined)
     const onDismiss = vi.fn().mockResolvedValue(undefined)
     const items: AdviceDraftCardItem[] = [
@@ -77,15 +77,10 @@ describe('OutpatientAdviceDraftsSection S1/S3 交互弹窗与恢复流', () => {
         onAdopt={vi.fn()}
         onDismiss={onDismiss}
         onResolveConflict={onResolveConflict}
+        view="notices"
         zh
       />,
     )
-
-    // 三段依据展开
-    await user.click(screen.getByTestId('draft-evidence-toggle-grp-note:d-conflict'))
-    expect(screen.getByText('结合胸痛主诉')).toBeTruthy()
-    expect(screen.getByText('Observation/obs-1 (v1)')).toBeTruthy()
-    expect(screen.getByText('冠心病指南 §3.2')).toBeTruthy()
 
     // 打开冲突双栏对比弹窗并点击「追加到末尾」
     await user.click(screen.getByTestId('draft-conflict-btn-d-conflict'))
@@ -93,6 +88,13 @@ describe('OutpatientAdviceDraftsSection S1/S3 交互弹窗与恢复流', () => {
     expect(screen.getByText('医生手写评估')).toBeTruthy()
     await user.click(screen.getByTestId('conflict-append-btn'))
     await waitFor(() => expect(onResolveConflict).toHaveBeenCalledWith(items[0], 'append'))
+    await waitFor(() => expect(screen.queryByTestId('draft-conflict-dialog')).toBeNull())
+
+    // 主按钮“保留我的”只忽略建议，不改字段
+    await user.click(screen.getByTestId('draft-conflict-btn-d-conflict'))
+    await user.click(screen.getByRole('button', { name: '保留我的' }))
+    await waitFor(() => expect(onDismiss).toHaveBeenCalledWith('grp-note', 'd-conflict'))
+    expect(onResolveConflict).toHaveBeenCalledOnce()
 
     // 打开安全拦截详情弹窗并忽略该建议
     await user.click(screen.getByTestId('draft-blocked-btn-d-blocked'))
@@ -102,7 +104,7 @@ describe('OutpatientAdviceDraftsSection S1/S3 交互弹窗与恢复流', () => {
     await waitFor(() => expect(onDismiss).toHaveBeenCalledWith('grp-rx', 'd-blocked'))
   })
 
-  it('已入草稿条目支持撤销（含手改二次确认弹窗），已忽略抽屉支持一键恢复', async () => {
+  it('待签条目可撤销（手改先确认），已忽略的建议可从汇总行恢复', async () => {
     const onUndoAdopted = vi.fn().mockResolvedValue(undefined)
     const onRestore = vi.fn().mockResolvedValue(undefined)
     const items: AdviceDraftCardItem[] = [
@@ -145,7 +147,7 @@ describe('OutpatientAdviceDraftsSection S1/S3 交互弹窗与恢复流', () => {
     ]
 
     const user = userEvent.setup()
-    render(
+    const view = (which: AdviceDraftsView) => (
       <OutpatientAdviceDraftsSection
         disabled={false}
         dismissedItems={dismissedItems}
@@ -154,18 +156,20 @@ describe('OutpatientAdviceDraftsSection S1/S3 交互弹窗与恢复流', () => {
         onDismiss={vi.fn()}
         onRestore={onRestore}
         onUndoAdopted={onUndoAdopted}
+        view={which}
         zh
-      />,
+      />
     )
+    const { rerender } = render(view('diagnosis'))
 
-    // 展开诊断分组 -> 点击已手改条目的「撤销」弹出二次确认 -> 确认撤销
-    await user.click(screen.getByTestId('draft-group-toggle-diagnosis'))
+    // 医生改过的条目，撤销前要确认
+    expect(screen.getByText('待签')).toBeTruthy()
     await user.click(screen.getByTestId('draft-undo-btn-adopted:grp-dx:dx-r1'))
     expect(screen.getByTestId('draft-undo-confirm-dialog')).toBeTruthy()
     await user.click(screen.getByTestId('undo-confirm-btn'))
     await waitFor(() => expect(onUndoAdopted).toHaveBeenCalledWith(items[0]))
 
-    // 展开已忽略抽屉并恢复建议
+    rerender(view('summary'))
     await user.click(screen.getByTestId('dismissed-drafts-toggle'))
     expect(screen.getByTestId('dismissed-draft-row-d-old')).toBeTruthy()
     await user.click(screen.getByTestId('restore-dismissed-btn-d-old'))
