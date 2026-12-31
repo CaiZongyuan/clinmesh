@@ -17,7 +17,7 @@ import {
   coronaryVersion,
 } from '@clinmesh/contracts/inpatient-pci-data'
 import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import { lungCancer, signIn, snomed } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -416,5 +416,72 @@ describe('周明远一键三维胸部 CT 黄金病例（chest-ct-3d）', () => {
       await get('/api/sim/v1/synthetic-cases/golden-pack/active', doctor),
     )
     expect(activeRuns).toHaveLength(0)
+  })
+
+  it('演示准备中途失败后，同幂等键重放与新幂等键重试均能原地补齐胸部 CT 报告而非卡在半初始化状态', async (context) => {
+    for (const reuseIdempotencyKey of [true, false]) {
+      const root = await mkdtemp(join(tmpdir(), `clinmesh-chest-ct-3d-recover-${reuseIdempotencyKey ? 'same' : 'new'}-`))
+      const runtime = await createChestCt3dTestRuntime(root, { installAssets: true })
+      context.onTestFinished(async () => {
+        await runtime.close()
+        await rm(root, { recursive: true, force: true })
+      })
+
+      const admin = await signIn(runtime)
+      const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const get = async (path: string, cookie: string) =>
+        (await runtime.app.request(path, { headers: { cookie } })).json()
+      const post = (path: string, cookie: string, body: unknown, key: string) =>
+        runtime.app.request(path, {
+          body: JSON.stringify(body),
+          headers: {
+            'content-type': 'application/json',
+            cookie,
+            'idempotency-key': key,
+            origin: 'http://localhost',
+          },
+          method: 'POST',
+        })
+
+      const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+      const selection = makeChestCt3dSelection()
+      const originalIssueImaging = runtime.diagnostics.issueImagingRequest.bind(runtime.diagnostics)
+      let failedOnce = false
+      vi.spyOn(runtime.diagnostics, 'issueImagingRequest').mockImplementation(async (args) => {
+        if (!failedOnce) {
+          failedOnce = true
+          throw new Error('simulated transient CT report generation failure')
+        }
+        return originalIssueImaging(args)
+      })
+
+      // 首次调用已物化病例并落盘 prepare 回执，但 setup 中途失败
+      const firstResp = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+        input: {
+          expectedEpoch: scenario.epoch,
+          journey: 'coronary-outpatient',
+          selection,
+        },
+      }, selection.runId)
+      expect(firstResp.status).toBe(500)
+
+      // 同幂等键重放或新幂等键重试均恢复并完整签发胸部 CT 报告
+      const retryKey = reuseIdempotencyKey ? selection.runId : randomUUID()
+      const retryResp = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+        input: {
+          expectedEpoch: scenario.epoch,
+          journey: 'coronary-outpatient',
+          selection: reuseIdempotencyKey ? selection : { ...selection, runId: retryKey },
+        },
+      }, retryKey)
+      expect(retryResp.status, await retryResp.clone().text()).toBe(200)
+      const prepared = authoredCasePackPrepareResponseSchema.parse(await retryResp.json()).data
+      const outpatientCaseId = prepared.handoff!.outpatientCaseId!
+
+      const detail = doctorCaseDetailSchema.parse(await get(`/api/his/v1/doctor/cases/${outpatientCaseId}`, doctor))
+      const ctRequest = detail.imagingRequests?.requests.find(item => item.service.examCode === 'chest-ct-plain')
+      expect(ctRequest?.status).toBe('reported')
+      expect(ctRequest?.report?.studyId).toBeTruthy()
+    }
   })
 })

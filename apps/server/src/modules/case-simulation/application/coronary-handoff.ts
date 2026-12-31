@@ -383,6 +383,26 @@ export class CoronaryHandoff {
     }
   }
 
+  isChestCt3dSetupComplete(actor: ActorContext, outpatientCaseId: string): boolean {
+    if (!this.diagnostics || !this.billing || !this.imagingPreparation) return false
+    const { doctorActor } = this.#resolveChestCt3dActors(actor)
+    const imagingState = this.diagnostics.imagingState(doctorActor, outpatientCaseId)
+    return imagingState.requests.some(
+      item =>
+        item.service.examCode === 'chest-ct-plain'
+        && (item.status === 'reported' || item.status === 'acknowledged')
+        && item.report?.studyId !== undefined,
+    )
+  }
+
+  findIncompleteChestCt3dActiveRun(actor: ActorContext): ActorHandoffRunRow | undefined {
+    const activeExisting = this.#inspectExistingActiveRuns(actor, 'chest-ct-3d')
+    if (activeExisting.length !== 1) return undefined
+    const primary = activeExisting[0]!.row
+    if (!primary.outpatientCaseId || !primary.encounterId) return undefined
+    return this.isChestCt3dSetupComplete(actor, primary.outpatientCaseId) ? undefined : primary
+  }
+
   async completeChestCt3dDemoSetup(input: {
     readonly actor: ActorContext
     readonly syntheticCaseId: string
@@ -394,6 +414,11 @@ export class CoronaryHandoff {
     const diagnostics = this.diagnostics!
     const billing = this.billing!
     const imagingPreparation = this.imagingPreparation!
+
+    // Fast-path idempotent check: if the promised chest CT report is already published, skip all writes.
+    if (this.isChestCt3dSetupComplete(actor, outpatientCaseId)) {
+      return
+    }
 
     diagnostics.ensureBaselineServices?.()
 
@@ -432,29 +457,33 @@ export class CoronaryHandoff {
 
     // 3. 签署首版临床中性结构化病历（零隐藏诊断泄漏）
     if ((detail.clinicalDocument?.signed.length ?? 0) === 0) {
-      const expectedVersions = { [`Encounter/${encounterId}`]: detail.encounter.versionId }
-      const saved = this.outpatient.saveClinicalDocumentDraft({
-        bypassChangesetOwnershipGuard: true,
-        context: doctorActor,
-        document: CHEST_CT_3D_INITIAL_DOCUMENT,
-        encounterId,
-        expectedDraftVersion: detail.clinicalDocument?.draft?.version ?? 0,
-        expectedVersions,
-        idempotencyKey: `chest-ct-3d-doc-draft-${syntheticCaseId}`,
-      }).data
+      const encVer = detail.encounter.versionId
+      const expectedVersions = { [`Encounter/${encounterId}`]: encVer }
+      const existingDocDraftVersion = detail.clinicalDocument?.draft?.version ?? 0
+      const docDraftVersion = existingDocDraftVersion > 0
+        ? existingDocDraftVersion
+        : this.outpatient.saveClinicalDocumentDraft({
+            bypassChangesetOwnershipGuard: true,
+            context: doctorActor,
+            document: CHEST_CT_3D_INITIAL_DOCUMENT,
+            encounterId,
+            expectedDraftVersion: existingDocDraftVersion,
+            expectedVersions,
+            idempotencyKey: `chest-ct-3d-doc-draft-${syntheticCaseId}-e${encVer}-v${existingDocDraftVersion}`,
+          }).data.draftVersion
       const preview = this.outpatient.previewStructuredClinicalDocumentSign({
         context: doctorActor,
         encounterId,
-        expectedDraftVersion: saved.draftVersion,
+        expectedDraftVersion: docDraftVersion,
         expectedVersions,
-        idempotencyKey: `chest-ct-3d-doc-preview-${syntheticCaseId}`,
+        idempotencyKey: `chest-ct-3d-doc-preview-${syntheticCaseId}-e${encVer}-v${docDraftVersion}`,
       }).data
       this.outpatient.signStructuredClinicalDocument({
         commitToken: preview.commitToken,
         context: doctorActor,
         encounterId,
         expectedVersions,
-        idempotencyKey: `chest-ct-3d-doc-sign-${syntheticCaseId}`,
+        idempotencyKey: `chest-ct-3d-doc-sign-${syntheticCaseId}-e${encVer}-v${docDraftVersion}`,
         previewId: preview.previewId,
       })
       detail = this.outpatient.doctorCaseDetail(doctorActor, outpatientCaseId)
@@ -463,22 +492,24 @@ export class CoronaryHandoff {
     // 4. 确认中性症状主诊断（R05 咳嗽）
     if (detail.diagnosis?.confirmation === undefined) {
       const primary = this.#resolveChestCt3dPrimaryDiagnosis(doctorActor)
-      const expectedVersions = { [`Encounter/${encounterId}`]: detail.encounter.versionId }
-      const draft = this.outpatient.saveDiagnosisDraft({
+      const encVer = detail.encounter.versionId
+      const expectedVersions = { [`Encounter/${encounterId}`]: encVer }
+      const existingDiagDraftVersion = detail.diagnosis?.draftVersion ?? 0
+      const diagDraftVersion = this.outpatient.saveDiagnosisDraft({
         bypassChangesetOwnershipGuard: true,
         context: doctorActor,
         encounterId,
         entries: [{ catalogItemId: primary.id, role: 'primary' }],
-        expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
+        expectedDraftVersion: existingDiagDraftVersion,
         expectedVersions,
-        idempotencyKey: `chest-ct-3d-diag-draft-${syntheticCaseId}`,
-      }).data
+        idempotencyKey: `chest-ct-3d-diag-draft-${syntheticCaseId}-e${encVer}-v${existingDiagDraftVersion}`,
+      }).data.draftVersion
       this.outpatient.confirmDiagnosis({
         context: doctorActor,
         encounterId,
-        expectedDraftVersion: draft.draftVersion,
+        expectedDraftVersion: diagDraftVersion,
         expectedVersions,
-        idempotencyKey: `chest-ct-3d-diag-confirm-${syntheticCaseId}`,
+        idempotencyKey: `chest-ct-3d-diag-confirm-${syntheticCaseId}-e${encVer}-v${diagDraftVersion}`,
       })
       detail = this.outpatient.doctorCaseDetail(doctorActor, outpatientCaseId)
     }
@@ -489,23 +520,28 @@ export class CoronaryHandoff {
       item => item.service.examCode === 'chest-ct-plain' && item.status !== 'cancelled',
     )
     if (ctRequest === undefined) {
-      const expectedVersions = { [`Encounter/${encounterId}`]: detail.encounter.versionId }
-      const draft = diagnostics.saveImagingDraft({
-        bypassChangesetOwnershipGuard: true,
-        context: doctorActor,
-        encounterId,
-        expectedDraftVersion: imagingState.draftVersion,
-        expectedVersions,
-        idempotencyKey: `chest-ct-3d-img-draft-${syntheticCaseId}`,
-        indication: '持续刺激性干咳三周伴偶发痰中带血丝，排查肺部病变',
-        serviceId: 'imaging-chest-ct-plain',
-      }).data
+      const encVer = detail.encounter.versionId
+      const expectedVersions = { [`Encounter/${encounterId}`]: encVer }
+      const existingImgDraftVersion = imagingState.draftVersion
+      const hasMatchingDraft = imagingState.draft?.service.id === 'imaging-chest-ct-plain' && existingImgDraftVersion > 0
+      const imgDraftVersion = hasMatchingDraft
+        ? existingImgDraftVersion
+        : diagnostics.saveImagingDraft({
+            bypassChangesetOwnershipGuard: true,
+            context: doctorActor,
+            encounterId,
+            expectedDraftVersion: existingImgDraftVersion,
+            expectedVersions,
+            idempotencyKey: `chest-ct-3d-img-draft-${syntheticCaseId}-e${encVer}-v${existingImgDraftVersion}`,
+            indication: '持续刺激性干咳三周伴偶发痰中带血丝，排查肺部病变',
+            serviceId: 'imaging-chest-ct-plain',
+          }).data.draftVersion
       ctRequest = (await diagnostics.issueImagingRequest({
         context: doctorActor,
         encounterId,
-        expectedDraftVersion: draft.draftVersion,
+        expectedDraftVersion: imgDraftVersion,
         expectedVersions,
-        idempotencyKey: `chest-ct-3d-img-issue-${syntheticCaseId}`,
+        idempotencyKey: `chest-ct-3d-img-issue-${syntheticCaseId}-e${encVer}-v${imgDraftVersion}`,
       })).data.request
     }
 
@@ -527,14 +563,14 @@ export class CoronaryHandoff {
           category: charge.category,
           chargeItemId: charge.chargeItemId,
           expectedVersions: payExpectedVersions,
-          idempotencyKey: `chest-ct-3d-pay-preview-${charge.chargeItemId}`,
+          idempotencyKey: `chest-ct-3d-pay-preview-${charge.chargeItemId}-v${charge.chargeVersion}`,
           simulatorRule: 'success',
         }).data
         billing.confirmPayment({
           commitToken: preview.commitToken,
           context: cashier,
           expectedVersions: payExpectedVersions,
-          idempotencyKey: `chest-ct-3d-pay-confirm-${charge.chargeItemId}`,
+          idempotencyKey: `chest-ct-3d-pay-confirm-${charge.chargeItemId}-v${charge.chargeVersion}`,
           previewId: preview.previewId,
         })
       }

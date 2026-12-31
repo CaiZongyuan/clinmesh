@@ -319,6 +319,61 @@ export class ScenarioDataService {
         if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
           throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法启动三维影像黄金病例')
         }
+        // If a previous chest-ct-3d attempt materialized the case but failed before publishing the CT report,
+        // allow retrying with a new idempotency key to recover that unfinished run in-place instead of stranding it.
+        const incompleteRun = effectiveInput.restart === true
+          ? undefined
+          : this.handoff.findIncompleteChestCt3dActiveRun(context)
+        if (incompleteRun !== undefined && incompleteRun.outpatientCaseId && incompleteRun.encounterId) {
+          await this.handoff.preflightChestCt3d(context, calendar!.pack.cases[0]!)
+          await this.handoff.completeChestCt3dDemoSetup({
+            actor: context,
+            syntheticCaseId: incompleteRun.caseId,
+            outpatientCaseId: incompleteRun.outpatientCaseId,
+            encounterId: incompleteRun.encounterId,
+          })
+          const recoveredHandoff = this.handoff.repository.read(context, incompleteRun.caseId)
+          const existingCase = this.#cases.get(context.workspaceId, incompleteRun.caseId)
+          if (recoveredHandoff && existingCase) {
+            const compiledCase = pack.cases[0]!
+            const summaryResult = this.#commands.execute({
+              authorize: () => {},
+              context,
+              dataSchema: authoredCasePackSummarySchema,
+              expectedVersions: {},
+              idempotencyKey,
+              idempotencyScope: 'workspace',
+              input: effectiveInput,
+              operation: 'synthetic-case.golden-pack.prepare',
+            }, () => ({
+              data: {
+                cases: [{
+                  case: existingCase,
+                  draftId: compiledCase.definition.id,
+                  profileId: existingCase.profileId,
+                  recommendedEntry: compiledCase.definition.recommendedEntry,
+                  sourceHash: compiledCase.source.hash,
+                  title: compiledCase.definition.title,
+                  titleEn: compiledCase.definition.titleEn,
+                }],
+                name: pack.name,
+                nameEn: pack.nameEn,
+                packageId: pack.id,
+                packageVersion: pack.version,
+                readyCount: 1,
+                totalCount: 1,
+              },
+              effects: [],
+            }))
+            return {
+              ...summaryResult,
+              data: {
+                ...summaryResult.data,
+                handoff: recoveredHandoff,
+              },
+            }
+          }
+        }
         this.handoff.assertNoUnconfirmedActiveConflict(context, effectiveSelection!, {
           restart: effectiveInput.restart,
           confirmPending: effectiveInput.confirmPending,
@@ -359,7 +414,9 @@ export class ScenarioDataService {
     if (!handoff) {
       return previsitEntryPath ? { ...result, previsitEntryPath } : result
     }
-    if (instantCt && !hasCompletedReceipt && handoff.outpatientCaseId && handoff.encounterId) {
+    // Always verify and complete chest CT demo setup even on receipt replay so a retry after
+    // partial setup failure recovers cleanly (no-op when CT report is already published).
+    if (instantCt && handoff.outpatientCaseId && handoff.encounterId) {
       await this.handoff.completeChestCt3dDemoSetup({
         actor: context,
         syntheticCaseId: selectedCaseId,

@@ -1290,6 +1290,78 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     })
     expect(xrResp.status).toBe(409)
     expect(apiErrorSchema.parse(await xrResp.json()).error.code).toBe('IMAGING_STUDY_UNAVAILABLE')
+
+    // 8. Concurrent forced advisory runs while an initial run is active serialize strictly (max 1 writable run at a time)
+    let activeAdvisoryRuns = 0
+    let maxConcurrentAdvisoryRuns = 0
+    let releaseFirstRun!: () => void
+    const firstRunEntered = new Promise<void>(resolve => { releaseFirstRun = resolve })
+    let finishFirstRun!: () => void
+    const firstRunGate = new Promise<void>(resolve => { finishFirstRun = resolve })
+    let seqRunCount = 0
+
+    const concurrent = await bootClinicalImagingRuntime({
+      onAdvisoryRun: async (input) => {
+        seqRunCount += 1
+        const thisRun = seqRunCount
+        activeAdvisoryRuns += 1
+        maxConcurrentAdvisoryRuns = Math.max(maxConcurrentAdvisoryRuns, activeAdvisoryRuns)
+        try {
+          if (thisRun === 1) {
+            releaseFirstRun()
+            await firstRunGate
+          } else {
+            await new Promise(resolve => setTimeout(resolve, 15))
+          }
+          return {
+            modelId: input.modelId,
+            modelDisplayName: '肺结节与肺实质检测 (Dataset 913)',
+            backend: 'heuristic-smoke',
+            deviceUsed: 'cpu',
+            segmentationRef: `seg_adv_seq_${thisRun}@1`,
+            surfaces: [{
+              segmentId: 'lung_nodules',
+              label: '右肺占位参考区',
+              meshRef: `mesh_adv_seq_${thisRun}@1`,
+              binaryGeometryAssetId: `asset-msbg-seq-${thisRun}`,
+              triangleCount: 1240,
+              surfaceAreaMm2: 980.5,
+              volumeMl: 14.2,
+              maxDiameterMm: 28.4,
+              boundsLPS: [-30, -10, -20, 0, 10, 30],
+            }],
+          }
+        } finally {
+          activeAdvisoryRuns -= 1
+        }
+      },
+    })
+
+    const initialReq = concurrent.runtime.app.request(`/api/medical-spatial/v1/studies/${concurrent.studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(concurrent.doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'lung_nodules' }),
+    })
+    await firstRunEntered
+    const forcedReqA = concurrent.runtime.app.request(`/api/medical-spatial/v1/studies/${concurrent.studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(concurrent.doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'lung_nodules', force: true }),
+    })
+    const forcedReqB = concurrent.runtime.app.request(`/api/medical-spatial/v1/studies/${concurrent.studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(concurrent.doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'lung_nodules', force: true }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    finishFirstRun()
+
+    const [res0, resA, resB] = await Promise.all([initialReq, forcedReqA, forcedReqB])
+    expect(res0.status).toBe(200)
+    expect(resA.status).toBe(200)
+    expect(resB.status).toBe(200)
+    expect(maxConcurrentAdvisoryRuns).toBe(1)
+    expect(seqRunCount).toBe(3)
   })
 
   it('rejects non-CT studies (chest-radiograph) with 409 and rejects CT bridge when Python worker is missing', async () => {
