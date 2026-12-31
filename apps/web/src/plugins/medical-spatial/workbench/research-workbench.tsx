@@ -475,18 +475,9 @@ export function ResearchWorkbench({
       && openStudy.projectId === pendingHandoff.projectId
       && openStudy.volumeRef.id === parsedRef.id
       && openStudy.volumeRef.revision === parsedRef.revision
-    const switchingStudy = openStudy === null
-      || openStudy.projectId !== pendingHandoff.projectId
-      || openStudy.volumeRef.id !== parsedRef.id
     setSelectedProjectId(pendingHandoff.projectId)
-    if (switchingStudy) {
-      setActiveSegmentationRef(null)
-      setSurfaceQueue({})
-      setParsedSurfaces({})
-      setVolumeReport(null)
-      setMeasurements([])
-    }
     if (!sameOpenStudy) {
+      resetStudyTransientState()
       setOpenStudy({
         projectId: pendingHandoff.projectId,
         volumeRef: parsedRef,
@@ -506,7 +497,7 @@ export function ResearchWorkbench({
             : 'Bridged clinical chest CT into the research workbench. Run AI Auto-Seg or 3D/Geometry reconstruction on the right.'),
     })
     void refreshWorkspace(pendingHandoff.projectId)
-  }, [onConsumeHandoff, openStudy, pendingHandoff, readOnly, refreshWorkspace, zh])
+  }, [onConsumeHandoff, openStudy, pendingHandoff, readOnly, refreshWorkspace, resetStudyTransientState, zh])
 
   const handleExportProject = useCallback(async (projectId: string) => {
     if (!spatialSession.exportAllowed) {
@@ -2993,6 +2984,7 @@ export function ResearchWorkbench({
         locale={locale}
         onImported={(importedProjectId) => {
           setSelectedProjectId(importedProjectId)
+          resetStudyTransientState()
           setOpenStudy(null)
           setNavSection('projects')
           setActionBanner({
