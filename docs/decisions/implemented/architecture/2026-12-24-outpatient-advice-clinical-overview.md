@@ -2,6 +2,8 @@
 
 Status: implemented
 
+前端四卡展示与缺失字段回退确定性模板已由[门诊右栏分行](./2026-12-31-outpatient-advice-rows.md)取代；`clinicalOverview` 合同、服务端守卫与普通号隔离仍以本记录为准。
+
 ## Problem
 
 在 [门诊右栏 1030 样式与单轨草稿融合](2026-12-23-outpatient-advice-1030-right-rail.md) 交付的 S1–S3 阶段中，右栏四卡总览（「关键信息分析 / 临床诊断与评估 / 检查建议 / 治疗与处方建议」）已由确定性实时 HIS 状态与 `OutpatientAdviceRevision` 基础字段（`general`、`guidance`、`evidence`、`candidates`）稳定支撑，但在病例级精准表达上仍有四处局限：

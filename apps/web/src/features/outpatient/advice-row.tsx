@@ -17,7 +17,7 @@ export function UpdatedBadge({ mark }: { readonly mark: AdviceUpdatedMark | unde
   return (
     <span
       className={cn(
-        'inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-info transition-opacity duration-300 motion-reduce:transition-none',
+        'inline-flex shrink-0 items-center gap-1 text-xs font-medium text-info transition-opacity duration-300 motion-reduce:transition-none',
         mark.fading ? 'opacity-0' : 'opacity-100',
       )}
       data-updated-badge=""
@@ -67,7 +67,7 @@ export function AdviceRow({ rowKey, title, status, summary, lead, open, updated,
               aria-hidden="true"
               className={cn('size-3.5 text-muted-foreground transition-transform motion-reduce:transition-none', open && 'rotate-90')}
             />
-            <span className="min-w-0 truncate text-[12.5px] font-normal text-muted-foreground">
+            <span className="min-w-0 truncate text-xs font-normal text-muted-foreground">
               {lead}{lead && (open ? status : summary) ? ' · ' : null}{open ? status : summary}
             </span>
             <UpdatedBadge mark={updated} />
@@ -77,7 +77,7 @@ export function AdviceRow({ rowKey, title, status, summary, lead, open, updated,
       </div>
       {open ? (
         <div
-          className="flex flex-col pb-3 text-[13px] leading-relaxed text-foreground/90"
+          className="flex flex-col pb-3 text-sm leading-relaxed text-foreground/90"
           id={bodyId}
           onClickCapture={updated ? onInteract : undefined}
         >
@@ -99,10 +99,10 @@ export function AdviceItem({ title, aside, children, testId, status }: {
   return (
     <article className="py-1 first:pt-0" data-draft-status={status} data-testid={testId}>
       <div className="flex min-h-6 items-start gap-3">
-        <div className="min-w-0 flex-1 text-[13.5px] leading-6 break-words text-foreground">{title}</div>
+        <div className="min-w-0 flex-1 text-sm leading-6 break-words text-foreground">{title}</div>
         {aside ? <div className="flex min-h-6 shrink-0 items-center gap-1 text-xs text-muted-foreground">{aside}</div> : null}
       </div>
-      {children ? <div className="flex flex-col gap-0.5 text-[12.5px] leading-[1.55] text-muted-foreground">{children}</div> : null}
+      {children ? <div className="flex flex-col gap-0.5 text-xs leading-[1.55] text-muted-foreground">{children}</div> : null}
     </article>
   )
 }

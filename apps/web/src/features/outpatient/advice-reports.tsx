@@ -6,6 +6,7 @@ import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { reportRecords, reportResultHighlights, reportStatus, reportStatusLabel } from '../../shell/outpatient-report-records.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { ADVICE_LINK_BUTTON_CLASS, AdviceDone, AdviceItem } from './advice-row.tsx'
+import { normalizeResultText } from './outpatient-advice-overview-model.ts'
 
 export interface NewAdviceDocument {
   readonly title: string
@@ -52,7 +53,7 @@ export function AdviceReports({ detail, locale, onRead, onReview, embedded = fal
   const resultLine = ({ report, title }: (typeof reports)[number]): ReactNode => {
     const text = conclusion(report)
     if ('specimenId' in report) {
-      const { abnormal, moreAbnormal, shown } = reportResultHighlights(report.results)
+      const { abnormal, critical, moreAbnormal, shown } = reportResultHighlights(report.results)
       if (shown.length === 0) return text
       return (
         <>
@@ -60,11 +61,11 @@ export function AdviceReports({ detail, locale, onRead, onReview, embedded = fal
             {shown.map(result => `${result.display === title ? '' : `${result.display} `}${resultValueText(result, zh)}`).join('；')}
           </span>
           {moreAbnormal > 0 ? (zh ? `，另 ${moreAbnormal} 项异常` : `, +${moreAbnormal} abnormal`) : ''}
-          {abnormal ? (zh ? ' · 异常' : ' · Abnormal') : (zh ? ' · 正常' : ' · Normal')}
+          {critical ? (zh ? ' · 危急值' : ' · Critical') : abnormal ? (zh ? ' · 异常' : ' · Abnormal') : (zh ? ' · 正常' : ' · Normal')}
         </>
       )
     }
-    const abnormal = abnormalValues.some(value => text.includes(value))
+    const abnormal = abnormalValues.some(value => normalizeResultText(value) === normalizeResultText(text))
     return <><span className={abnormal ? 'text-destructive' : 'text-foreground/85'}>{text}</span>{abnormal ? (zh ? ' · 异常' : ' · Abnormal') : null}</>
   }
   if (embedded) {
@@ -123,7 +124,7 @@ export function AdviceReports({ detail, locale, onRead, onReview, embedded = fal
         {reports.map(({ title, report, status }) => (
           <li key={report.diagnosticReportId} className="flex items-start gap-2 py-1.5">
             <div className="min-w-0 flex-1">
-              <p role="status" className={cn('text-[13px] font-medium', status === '待查看' ? 'text-warning' : status === '已复核' ? 'text-success' : 'text-info')}>
+              <p role="status" className={cn('text-sm font-medium', status === '待查看' ? 'text-warning' : status === '已复核' ? 'text-success' : 'text-info')}>
                 {title} · {zh ? `第 ${report.revisionNumber} 版` : `v${report.revisionNumber} · `}{reportStatusLabel(status, locale)}
               </p>
               <p className="text-xs text-muted-foreground tabular-nums">

@@ -476,6 +476,12 @@ describe('分行版：排危缺项与唯一下一步', () => {
     expect(model.workup.hint).toBe('还缺：动态心肌肌钙蛋白、D-二聚体')
   })
 
+  it('只回一次且异常时仍提示复查，次数已够但异常时不再催开', () => {
+    const abnormal = (count: number) => ({ ...TROPONIN, latestResult: { ...TROPONIN.latestResult!, abnormal: true, count, requiredCount: 2 } })
+    expect(derive(returned, { ruleOutItems: [abnormal(1)] }).workup.gaps).toMatchObject([{ state: 'repeat' }])
+    expect(derive(returned, { ruleOutItems: [abnormal(2)] }).workup.gaps).toEqual([])
+  })
+
   it('复查已加入待签或已开未回时不再算缺项，补齐后提示消失', () => {
     const model = derive({ ...returned, laboratoryRequests: labs(
       { id: 'r1', status: 'completed', catalogItemId: 'lab-tn', report }, { id: 'r2', status: 'issued', catalogItemId: 'lab-dd' },
@@ -525,6 +531,10 @@ describe('分行版：排危缺项与唯一下一步', () => {
     expect(isDiagnosisAlreadySigned(candidate, signed('provisional'), suggests('refuted'))).toBe(false)
     expect(isDiagnosisAlreadySigned(candidate, signed('refuted'), suggests('unconfirmed'))).toBe(false)
     expect(isDiagnosisAlreadySigned(candidate, baseDetail(), suggests('unconfirmed'))).toBe(false)
+    const secondary = baseDetail({ diagnosis: { confirmation: { entries: [{ catalogItemId: 'dx-cad', code: 'I25.1', display: '冠心病', role: 'secondary', verificationStatus: 'provisional' }] } } as DoctorCaseDetail['diagnosis'] })
+    const asPrimary = suggests('provisional')
+    Object.assign(asPrimary.groups[0]!.agentDrafts[0]!.value as object, { role: 'primary' })
+    expect(isDiagnosisAlreadySigned(candidate, secondary, asPrimary)).toBe(false)
   })
 
   it('报告条目已写明的结果不再逐条列出，保留外院所见、对比和报告未写明的异常', () => {

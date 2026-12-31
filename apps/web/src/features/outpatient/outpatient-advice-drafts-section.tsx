@@ -599,7 +599,7 @@ export function OutpatientAdviceDraftsSection({
                   <Badge className="px-1.5 py-0 text-[10px]" variant="outline">
                     {precheckSourceLabel(issue.source, zh)}
                   </Badge>
-                  <span className="font-mono text-[11px]">{issue.code}</span>
+                  <span className="font-mono text-xs">{issue.code}</span>
                 </div>
                 <p className="m-0 leading-relaxed text-foreground">{issue.message}</p>
               </li>

@@ -65,7 +65,7 @@ export function OutpatientAdviceActionDock({
           <>
             {showNext ? (
               <Button
-                className="h-8 min-w-0 flex-1 text-[13px]"
+                className="h-8 min-w-0 flex-1 text-sm"
                 data-testid={`advice-next-action-${nextAction!.id}`}
                 onClick={() => onNextAction!(nextAction!)}
                 size="sm"
@@ -76,7 +76,7 @@ export function OutpatientAdviceActionDock({
             ) : null}
             {showDraft ? (
               <Button
-                className="h-8 min-w-0 flex-1 text-[13px] text-info hover:text-info"
+                className="h-8 min-w-0 flex-1 text-sm text-info hover:text-info"
                 data-testid="advice-dock-generate-stage-btn"
                 onClick={onGenerateStageDrafts}
                 size="sm"
@@ -92,7 +92,7 @@ export function OutpatientAdviceActionDock({
                 <CircleHelpIcon aria-hidden="true" />
               </Button>
             ) : (
-              <Button className="h-8 min-w-0 flex-1 text-[13px]" disabled={!canAskWhy} onClick={onAskWhy} size="sm" type="button" variant="outline">
+              <Button className="h-8 min-w-0 flex-1 text-sm" disabled={!canAskWhy} onClick={onAskWhy} size="sm" type="button" variant="outline">
                 {why}
               </Button>
             )}

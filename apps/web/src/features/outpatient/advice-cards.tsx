@@ -486,13 +486,17 @@ export function AdviceCards({
   const setAdvicePendingCount = rail?.setAdvicePendingCount
   const setAdviceUpdating = rail?.setAdviceUpdating
   const pendingDraftCount = drafts.pendingDrafts
-  const unlinkedCandidateCount = [...differentialItems, ...investigationItems]
+  const unlinkedCandidates = [...differentialItems, ...investigationItems]
     .filter(item => {
       if (item.draftId) return false
       const { ordered, manuallyAdded } = isInvestigationOptionAdded(item, detail, controller?.changeset)
       return !ordered && !manuallyAdded
-    }).length
-  const headerPendingCount = pendingDraftCount + unlinkedCandidateCount + overview.workup.gaps.length
+    })
+  // 缺项与候选指向同一项目时只计一次。
+  const candidateCatalogIds = new Set(unlinkedCandidates.flatMap(item => item.options ?? []).map(option =>
+    option.kind === 'laboratory' ? option.catalogItemId : option.serviceId))
+  const headerPendingCount = pendingDraftCount + unlinkedCandidates.length
+    + overview.workup.gaps.filter(gap => !gap.catalogItemId || !candidateCatalogIds.has(gap.catalogItemId)).length
   useEffect(() => {
     setAdvicePendingCount?.(headerPendingCount)
   }, [headerPendingCount, setAdvicePendingCount])
@@ -599,7 +603,7 @@ export function AdviceCards({
     </div>
   ) : null
   const packChoices = choices.map(entry => (
-    <div className="mx-3.5 mb-2 flex items-center gap-2 rounded-md border border-dashed border-info/40 px-2.5 py-1.5 text-[12.5px]" key={entry.packId}>
+    <div className="mx-3.5 mb-2 flex items-center gap-2 rounded-md border border-dashed border-info/40 px-2.5 py-1.5 text-xs" key={entry.packId}>
       <span
         className="min-w-0 flex-1 truncate"
         title={recommendation?.packId === entry.packId
@@ -667,7 +671,7 @@ export function AdviceCards({
       item.draftId && !live.has(item.draftId) ? [item.draftId] : []))
   }, [current?.candidates, revisions])
   const draftsView = (view: AdviceDraftsView, suggestions?: AdviceDomainSuggestions) => {
-    const hasSuggestions = Boolean(suggestions && (suggestions.items.length > 0 || (suggestions.gaps?.length ?? 0) > 0))
+    const hasSuggestions = Boolean(suggestions && (suggestions.items.length > 0 || suggestions.addAllSlot !== undefined))
     // 专病包或建议未读到时先不列草稿，避免候选先以普通草稿出现又被替换。
     if (loading || !packsSettled || (!hasSuggestions && !drafts.hasContent)) return null
     return (
@@ -697,6 +701,8 @@ export function AdviceCards({
     : undefined
 
   const { keyInfo, diagnosis, workup, treatment } = overview
+  const diagnosisSuggestions = suggest(differentialItems)
+  const workupSuggestions = suggest(investigationItems)
   const finished = overview.stage === 'complete-encounter'
   const staged = (...kinds: string[]) => (controller?.changeset?.groups ?? []).some(group => group.status === 'draft'
     && kinds.includes(group.groupKind)
@@ -730,7 +736,7 @@ export function AdviceCards({
             </span>
           )}
           key={item.id}
-          title={<>{item.label} <span className="text-[12.5px] text-muted-foreground tabular-nums">{item.value}{item.unit ? ` ${item.unit}` : ''}</span></>}
+          title={<>{item.label} <span className="text-xs text-muted-foreground tabular-nums">{item.value}{item.unit ? ` ${item.unit}` : ''}</span></>}
         >
           {[item.comparisonSummary, item.sourceLabel].filter(Boolean).join(' · ') || null}
         </AdviceItem>
@@ -777,7 +783,7 @@ export function AdviceCards({
       <div className="cm-assistant-scroll min-h-0 flex-1 overflow-y-auto pb-2" ref={scrollRef}>
         <header className="pb-2" data-testid={rail?.mode === 'chat' ? undefined : 'advice-specialty-dock'}>
           <div className="flex min-h-10 items-center gap-2 pr-2 pl-3.5">
-            <h2 className="m-0 min-w-0 flex-1 text-[15px] leading-snug font-semibold text-foreground" data-testid="advice-stage">{overview.stageMeta}</h2>
+            <h2 className="m-0 min-w-0 flex-1 text-base leading-snug font-semibold text-foreground" data-testid="advice-stage">{overview.stageMeta}</h2>
             {packTools}
             {!active && !primary && eligible.length > 0 ? (
               <Button aria-expanded={change} className={ADVICE_LINK_BUTTON_CLASS} onClick={() => setChange(!change)} size="xs" variant="link">
@@ -815,7 +821,7 @@ export function AdviceCards({
         <div className="px-3.5 pb-3" data-testid="advice-summary" data-updated={updatedMark('summary') ? '' : undefined}>
           <Button
             aria-expanded={isOpen('summary')}
-            className="h-auto w-full justify-start rounded-sm px-0 text-left text-[13px] leading-[1.6] font-normal whitespace-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent"
+            className="h-auto w-full justify-start rounded-sm px-0 text-left text-sm leading-[1.6] font-normal whitespace-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent"
             data-testid="advice-summary-toggle"
             onClick={() => toggleOpen('summary')}
             title={isOpen('summary') ? (zh ? '收起病情摘要' : 'Collapse summary') : (zh ? '展开病情摘要' : 'Expand summary')}
@@ -857,7 +863,7 @@ export function AdviceCards({
           >
             <Button
               aria-expanded={isOpen('ruleOut')}
-              className="h-auto min-h-8 w-full justify-start gap-1.5 rounded-sm px-0 text-left text-[13px] font-medium whitespace-normal text-warning hover:bg-transparent hover:text-warning aria-expanded:bg-transparent aria-expanded:text-warning dark:hover:bg-transparent"
+              className="h-auto min-h-8 w-full justify-start gap-1.5 rounded-sm px-0 text-left text-sm font-medium whitespace-normal text-warning hover:bg-transparent hover:text-warning aria-expanded:bg-transparent aria-expanded:text-warning dark:hover:bg-transparent"
               data-testid="advice-rule-out-toggle"
               onClick={() => toggleOpen('ruleOut')}
               type="button"
@@ -868,7 +874,7 @@ export function AdviceCards({
               <ChevronRightIcon aria-hidden="true" className={cn('size-3.5 transition-transform motion-reduce:transition-none', isOpen('ruleOut') && 'rotate-90')} />
             </Button>
             {isOpen('ruleOut') ? (
-              <div className="flex flex-col gap-1 pb-2 text-[12.5px] leading-relaxed text-foreground/90">
+              <div className="flex flex-col gap-1 pb-2 text-xs leading-relaxed text-foreground/90">
                 {active && managementItems.length > 0 ? (
                   <AdviceCandidatesList
                     caseId={caseId}
@@ -940,13 +946,13 @@ export function AdviceCards({
                       </Button>
                     )}
                     key={question}
-                    title={<span className="block text-[13px] leading-[1.55]">{question}</span>}
+                    title={<span className="block text-sm leading-[1.55]">{question}</span>}
                   />
                 ))}
               </div>
             ) : null}
             {keyInfo.missing.length > 0 ? (
-              <p className="m-0 pt-1 text-[12.5px] text-muted-foreground" data-testid="advice-missing-info">
+              <p className="m-0 pt-1 text-xs text-muted-foreground" data-testid="advice-missing-info">
                 {zh ? '还缺：' : 'Missing: '}{keyInfo.missing.join('；')}
               </p>
             ) : null}
@@ -966,7 +972,7 @@ export function AdviceCards({
                 <AdviceEvidence missingEvidence={entry.missingEvidence} rationale={entry.rationale} testIdPrefix="diagnosis-entry" zh={zh} />
               </AdviceItem>
             ))}
-            {draftsView('diagnosis', suggest(differentialItems) && { ...suggest(differentialItems)!, annotations: diagnosis.candidateAnnotations })}
+            {draftsView('diagnosis', diagnosisSuggestions && { ...diagnosisSuggestions, annotations: diagnosis.candidateAnnotations })}
             {active && diagnosis.assessmentItems.length > 0 ? (
               <div className="pt-1" data-testid="diagnosis-assessment-items">
                 {diagnosis.assessmentItems.map(item => (
@@ -981,7 +987,7 @@ export function AdviceCards({
               </div>
             ) : null}
             {diagnosis.keyEvidence.length > 0 ? (
-              <p className="m-0 pt-1 text-[12.5px] text-muted-foreground" data-testid="diagnosis-key-evidence">
+              <p className="m-0 pt-1 text-xs text-muted-foreground" data-testid="diagnosis-key-evidence">
                 {zh ? '关键异常：' : 'Key abnormal findings: '}
                 <span className="text-destructive tabular-nums">
                   {diagnosis.keyEvidence.map(item => `${item.label} ${item.value}${item.unit ? ` ${item.unit}` : ''}`).join('；')}
@@ -989,12 +995,12 @@ export function AdviceCards({
               </p>
             ) : null}
             {diagnosis.rationale || diagnosis.missingEvidence ? (
-              <div className="pt-1 text-[12.5px] text-muted-foreground">
+              <div className="pt-1 text-xs text-muted-foreground">
                 <AdviceEvidence missingEvidence={diagnosis.missingEvidence} rationale={diagnosis.rationale} zh={zh} />
               </div>
             ) : null}
             {diagnosis.confirmedEntries.length === 0 && diagnosis.assessmentItems.length === 0 && differentialItems.length === 0 && !hasDxDrafts ? (
-              <p className="m-0 text-[12.5px] text-muted-foreground">{zh ? '暂无诊断建议，请在诊断页录入。' : 'No suggestions yet. Record a diagnosis in the Diagnosis tab.'}</p>
+              <p className="m-0 text-xs text-muted-foreground">{zh ? '暂无诊断建议，请在诊断页录入。' : 'No suggestions yet. Record a diagnosis in the Diagnosis tab.'}</p>
             ) : null}
           </AdviceRow>
         ) : null}
@@ -1007,17 +1013,17 @@ export function AdviceCards({
             summary={workup.hint}
             title={zh ? '检查' : 'Investigations'}
           >
-            {draftsView('investigation', suggest(investigationItems) && { ...suggest(investigationItems)!, addAllSlot, gaps: workup.gaps })}
+            {draftsView('investigation', workupSuggestions && { ...workupSuggestions, addAllSlot, gaps: workup.gaps })}
             {workup.orderedPending.map(entry => (
               <AdviceItem aside={<span className="text-warning">{zh ? '等报告' : 'Pending'}</span>} key={entry.id} title={entry.name}>
                 {[entry.category, entry.purpose && indicationLabel(entry.purpose, getWorkspaceMessages(locale))].filter(Boolean).join(' · ')}
               </AdviceItem>
             ))}
-            {workup.goal ? <p className="m-0 pt-1 text-[12.5px] text-muted-foreground">{zh ? '目的：' : 'Purpose: '}{workup.goal}</p> : null}
+            {workup.goal ? <p className="m-0 pt-1 text-xs text-muted-foreground">{zh ? '目的：' : 'Purpose: '}{workup.goal}</p> : null}
             {workup.reportCount === 0 ? evidenceItems : null}
             {workup.orderedPending.length === 0 && workup.gaps.length === 0 && !hasWorkupDrafts && !workup.goal
               && workup.suggestionCount === 0 ? (
-                <p className="m-0 text-[12.5px] text-muted-foreground">
+                <p className="m-0 text-xs text-muted-foreground">
                   {workup.reportCount > 0
                     ? (zh ? '已开的检查都已回报，见“报告”。' : 'All ordered investigations have resulted. See Reports.')
                     : (zh ? '暂无检查建议，可在检验页开具。' : 'No suggestions yet. Order in the Investigations tab.')}
@@ -1044,16 +1050,16 @@ export function AdviceCards({
                 {item.detail || null}
               </AdviceItem>
             ))}
-            {treatment.hasNoMedication ? <p className="m-0 text-[12.5px]">{zh ? '已确认本次就诊无需用药。' : 'No medication confirmed for this encounter.'}</p> : null}
-            {treatment.strategy ? <p className="m-0 pt-1 text-[12.5px] text-muted-foreground">{treatment.strategy}</p> : null}
+            {treatment.hasNoMedication ? <p className="m-0 text-xs">{zh ? '已确认本次就诊无需用药。' : 'No medication confirmed for this encounter.'}</p> : null}
+            {treatment.strategy ? <p className="m-0 pt-1 text-xs text-muted-foreground">{treatment.strategy}</p> : null}
             {active && treatment.medicationNotes.length > 0 ? (
-              <ul className="m-0 list-disc space-y-0.5 pt-1 pl-4 text-[12.5px] break-words text-muted-foreground" data-testid="treatment-medication-notes">
+              <ul className="m-0 list-disc space-y-0.5 pt-1 pl-4 text-xs break-words text-muted-foreground" data-testid="treatment-medication-notes">
                 {treatment.medicationNotes.map(note => <li key={note}>{note}</li>)}
               </ul>
             ) : null}
-            {treatment.attentionNote ? <p className="m-0 pt-1 text-[12.5px] text-muted-foreground">{zh ? '随访提醒：' : 'Follow-up: '}{treatment.attentionNote}</p> : null}
+            {treatment.attentionNote ? <p className="m-0 pt-1 text-xs text-muted-foreground">{zh ? '随访提醒：' : 'Follow-up: '}{treatment.attentionNote}</p> : null}
             {treatment.issuedMedications.length === 0 && !treatment.hasNoMedication && !hasRxDrafts && !treatment.strategy && treatment.medicationNotes.length === 0 ? (
-              <p className="m-0 text-[12.5px] text-muted-foreground">
+              <p className="m-0 text-xs text-muted-foreground">
                 {active ? (zh ? '暂无用药建议。开方前核对过敏和现用药。' : 'No suggestions yet. Check allergies and current medication first.') : (zh ? '开方前核对过敏和现用药。' : 'Check allergies and current medication first.')}
               </p>
             ) : null}

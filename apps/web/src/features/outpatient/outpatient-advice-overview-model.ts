@@ -22,8 +22,6 @@ import { reportRecords, reportResultHighlights, reportStatus, type ReportRecord 
 /** 右栏的五行，按诊疗先后排列；没有内容的行不出现。 */
 export type AdviceRowKey = 'report' | 'ask' | 'diagnosis' | 'workup' | 'treatment'
 
-export type AdviceOverviewTone = 'secondary' | 'info' | 'success' | 'warning' | 'destructive'
-
 export type OutpatientAdviceStage =
   | 'initial-interview'
   | 'sign-first-emr'
@@ -47,7 +45,6 @@ export interface AdviceOverviewDiagnosisEntry {
   readonly display: string
   readonly roleLabel: string
   readonly statusLabel: string
-  readonly tone: AdviceOverviewTone
   readonly note?: string | undefined
   readonly rationale?: string | undefined
   readonly missingEvidence?: string | undefined
@@ -200,12 +197,22 @@ function readLatestNoteField(
   return ''
 }
 
+/** 放射与病理报告没有结构化的异常标记，收起时直接给出诊断意见。 */
+function reportImpression(report: NonNullable<ReportRecord['request']['report']>): string | undefined {
+  return 'impression' in report ? report.impression : 'diagnosis' in report ? report.diagnosis : undefined
+}
+
 /** 报告条目已显示的文字，用来避免把同一结果再列一遍。 */
 function reportTexts(report: NonNullable<ReportRecord['request']['report']>): string[] {
   if ('impression' in report) return [report.impression]
   if ('diagnosis' in report) return [report.diagnosis]
   return [report.conclusion, ...('specimenId' in report ? reportResultHighlights(report.results).shown.flatMap(item =>
     [item.display, 'unit' in item ? `${item.value} ${item.unit.display}` : ''].filter(Boolean)) : [])]
+}
+
+/** 比较两段结果文字时忽略首尾空白与句末标点。 */
+export function normalizeResultText(text: string): string {
+  return text.trim().replace(/[。；;，,.\s]+$/u, '')
 }
 
 /** 去掉摘要里只复述报告结果的句子；含判断的句子原样保留，全部去掉时返回 undefined。 */
@@ -332,7 +339,7 @@ export function isDiagnosisAlreadySigned(
   const value = changeset?.groups.flatMap(group => group.agentDrafts).find(draft => draft.draftId === item.draftId)?.value
   const suggested = diagnosisGroupItemSchema.safeParse(value).data
   const signed = suggested && detail?.diagnosis?.confirmation?.entries.find(entry => entry.catalogItemId === suggested.catalogItemId)
-  if (!signed) return false
+  if (!signed || (suggested.role === 'primary' && signed.role !== 'primary')) return false
   const next = suggested.verificationStatus ?? 'provisional'
   return next === signed.verificationStatus || (signed.verificationStatus !== 'refuted' && next !== 'confirmed' && next !== 'refuted')
 }
@@ -379,9 +386,8 @@ function deriveRuleOutGaps(
   return items.flatMap(item => {
     if (item.status === 'resulted' || item.dismissal || (item.catalogItemId && awaiting.has(item.catalogItemId))) return []
     const result = item.latestResult
-    // 已回但异常：清单仍未满足，但再开一次并不能排除，交由报告与诊断行处理。
-    if (result?.abnormal === true) return []
     const required = result?.requiredCount ?? 1
+    // 次数已够但结果异常：再开一次并不能排除，交由报告与诊断行处理。
     if (result && result.count >= required) return []
     // 有申请却没有结果，也不在本次待回报里（如服务端事实先到）：不催促重复开立。
     if (!result && item.status === 'ordered') return []
@@ -499,7 +505,7 @@ export function deriveOutpatientAdviceOverview(
   const localReports = detail
     ? reportRecords(detail, locale).flatMap(record => {
         const status = reportStatus(record, detail)
-        return record.request.report && status ? [{ status, texts: reportTexts(record.request.report) }] : []
+        return record.request.report && status ? [{ status, texts: reportTexts(record.request.report), impression: reportImpression(record.request.report) }] : []
       })
     : []
   const reportCount = localReports.length
@@ -621,13 +627,6 @@ export function deriveOutpatientAdviceOverview(
   const confirmedEntries: AdviceOverviewDiagnosisEntry[] = (detail?.diagnosis?.confirmation?.entries ?? []).map(entry => {
     const roleLabel = diagnosisRoleLabel(entry, zh)
     const statusLabel = diagnosisStatusLabel(locale, entry.verificationStatus)
-    const tone: AdviceOverviewTone = entry.verificationStatus === 'refuted'
-      ? 'secondary'
-      : entry.verificationStatus === 'confirmed'
-        ? 'success'
-        : entry.role === 'primary'
-          ? 'info'
-          : 'warning'
     const matchedLlm = matchLlmDxItem(entry.code, entry.display)
     return {
       id: `${entry.catalogItemId}:${entry.role}`,
@@ -635,7 +634,6 @@ export function deriveOutpatientAdviceOverview(
       display: entry.display,
       roleLabel,
       statusLabel,
-      tone,
       ...(entry.note?.trim() ? { note: entry.note.trim() } : {}),
       ...(matchedLlm?.rationale ? { rationale: matchedLlm.rationale } : {}),
       ...(matchedLlm?.missingEvidence ? { missingEvidence: matchedLlm.missingEvidence } : {}),
@@ -660,7 +658,6 @@ export function deriveOutpatientAdviceOverview(
         display,
         roleLabel: diagnosisRoleLabel(item, zh),
         statusLabel: `${diagnosisStatusLabel(locale, verif)}${zh ? ' · 待签' : ' · Draft'}`,
-        tone: verif === 'confirmed' ? 'success' : verif === 'refuted' ? 'secondary' : 'info',
         ...(item.note?.trim() ? { note: item.note.trim() } : {}),
         ...(matchedLlm?.rationale ? { rationale: matchedLlm.rationale } : {}),
         ...(matchedLlm?.missingEvidence ? { missingEvidence: matchedLlm.missingEvidence } : {}),
@@ -721,7 +718,7 @@ export function deriveOutpatientAdviceOverview(
   const dxRationale = canShowDxGuidance ? revision?.guidance?.rationale?.trim() || undefined : undefined
   const limitation = revision?.guidance?.limitation?.trim()
   // 与“还需问”里的缺失信息逐字相同时不重复。
-  const dxMissingEvidence = canShowDxGuidance && limitation && limitation !== keyInfoMissing.join('；') ? limitation : undefined
+  const dxMissingEvidence = canShowDxGuidance && limitation && normalizeResultText(limitation) !== normalizeResultText(keyInfoMissing.join('；')) ? limitation : undefined
 
   const dxFirst = confirmedEntries.find(entry => entry.roleLabel === (zh ? '主诊断' : 'Primary')) ?? confirmedEntries[0] ?? draftEntries[0]
   const dxSuggestions = hasActiveSpecialtyPack
@@ -762,7 +759,9 @@ export function deriveOutpatientAdviceOverview(
   const reportedTexts = localReports.flatMap(item => item.texts)
   const evidenceHighlights: AdviceOverviewEvidenceEntry[] = evidenceEntries
     .filter(item => item.external || reportCount === 0 || item.comparisonSummary !== undefined
-      || (item.abnormal === true && !reportedTexts.some(text => text === item.label || (item.unit ? text === `${item.value} ${item.unit}` : text.includes(item.value)))))
+      || (item.abnormal === true && !reportedTexts.some(text => text === item.label
+        || normalizeResultText(text) === normalizeResultText(item.unit ? `${item.value} ${item.unit}` : item.value))))
+    .toSorted((left, right) => Number(right.abnormal === true) - Number(left.abnormal === true))
     .slice(0, 6)
     .map(({ external: _external, ...item }) => item)
   const summaryWithoutReportedResults = reportCount > 0 && keyInfoSummary !== undefined
@@ -773,11 +772,15 @@ export function deriveOutpatientAdviceOverview(
     : keyInfoSummary
   const abnormalEntries = evidenceEntries.filter(item => item.abnormal === true)
   const abnormalFindings = abnormalEntries.slice(0, 6).map(item => item.label)
+  const impressions = localReports.flatMap(item => item.impression ? [item.impression] : [])
   const reportHint = unreadReportCount > 0
     ? (zh ? `${unreadReportCount} 份待看` : `${unreadReportCount} unread`)
-    : abnormalFindings.length > 0
-      ? (zh ? `异常：${abnormalFindings.join('、')}` : `Abnormal: ${abnormalFindings.join(', ')}`)
-      : (zh ? `${reportCount} 份已看` : `${reportCount} read`)
+    : [
+        abnormalFindings.length > 0
+          ? (zh ? `异常：${abnormalFindings.join('、')}` : `Abnormal: ${abnormalFindings.join(', ')}`)
+          : (zh ? `${reportCount} 份已看` : `${reportCount} read`),
+        ...impressions,
+      ].join(' · ')
   const workupGoal = llmWorkup?.goal ?? llmWorkup?.strategy
   const openInvestigations = hasActiveSpecialtyPack
     ? investigationCandidates.filter(item => {

@@ -15,6 +15,7 @@ Status: implemented
 - **排危缺项来自规则**：[outpatient-advice-overview-model.ts](../../../../apps/web/src/features/outpatient/outpatient-advice-overview-model.ts) 只在专病包启用且已有报告时，用提示卡的 `ruleOutItems` 与本次申请计算仍缺项目。首份报告回来后规则状态仍是 `ordered`，因此按 `latestResult.count` 与 `requiredCount` 判断次数；结果异常的项目不提示重开。
 - **一个下一步**：按阶段与待签内容给出，待签的诊断和检查提示去签批，仍缺的排危检查先于确证主诊断。
 - 病情摘要在前端去重：只去掉由报告名称、数值、单位和“正常／异常”构成的句子，其余句子不改写；全部去掉时改用确定性病情事实。完整原文仍在诊疗回顾中。
+- 取代[四卡总览输出](./2026-12-24-outpatient-advice-clinical-overview.md)的前端展示与模板回退，`clinicalOverview` 合同不变。
 - 确定性模板的引导、目标与策略文字不再显示；模型给出的摘要、依据、检查目的、用药策略与要点保留。
 
 ## Alternatives considered

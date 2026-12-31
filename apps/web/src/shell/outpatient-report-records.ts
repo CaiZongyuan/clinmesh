@@ -14,9 +14,11 @@ export function reportRecords(detail: DoctorCaseDetail, locale: string): ReportR
 
 /** 检验报告一行能说清的结果：优先列异常项，没有异常时只在项目很少时列出。 */
 export function reportResultHighlights(results: LaboratoryReport['results']) {
-  const abnormal = results.filter(item => item.interpretation !== 'normal')
+  const isCritical = (item: LaboratoryReport['results'][number]) => 'critical' in item && item.critical === true
+  const abnormal = results.filter(item => item.interpretation !== 'normal' || isCritical(item))
+    .toSorted((left, right) => Number(isCritical(right)) - Number(isCritical(left)))
   const shown = abnormal.length > 0 ? abnormal.slice(0, 3) : results.length <= 2 ? results : []
-  return { shown, moreAbnormal: abnormal.length > 0 ? abnormal.length - shown.length : 0, abnormal: abnormal.length > 0 }
+  return { shown, moreAbnormal: abnormal.length > 0 ? abnormal.length - shown.length : 0, abnormal: abnormal.length > 0, critical: results.some(isCritical) }
 }
 
 export function reportRecordId(record: ReportRecord): string {
