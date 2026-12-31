@@ -41,6 +41,10 @@ import { createBlankNiftiMaskAsset, createBlankNiftiMaskBytes } from './core/bla
 import { MedicalSpatialCoreClient, SseStreamParser, bytesToBase64 } from './core/core-client.ts'
 import { SequentialMutationQueue } from './core/stroke-queue.ts'
 import { NativeVolumeStore, decodeLittleEndianVoxels } from './core/volume-store.ts'
+import {
+  ClinicalAiAdvisoryQuadrant,
+  useClinicalAiAdvisory,
+} from './components/clinical-ai-advisory-quadrant.tsx'
 import { NativeMprViewer } from './components/native-mpr-viewer.tsx'
 import { ImportImagingDialog } from './workbench/import-dialog.tsx'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
@@ -3361,5 +3365,195 @@ describe('Medical Spatial native web plugin (M1)', () => {
       expect(releasedLeaseIds).toContain('lease-adv-ro-2')
       expect(releasedLeaseIds).toContain('lease-mpr-adv')
     })
+  })
+
+  it('hydrates visible AI advisory contours by actual LRU cache residency and recovers evicted masks on visibility/contour toggle (#1177)', async () => {
+    const volBytes = makeSyntheticVolumeAsset(4, 4, 4) // 4x4x4 = 64 voxels -> 64 bytes per Uint8 mask
+    const maskReadSegments: string[] = []
+
+    const msbgBuf = new ArrayBuffer(28 + 3 * 12 + 3 * 12 + 3 * 4)
+    const dv = new DataView(msbgBuf)
+    dv.setUint8(0, 0x4d); dv.setUint8(1, 0x53); dv.setUint8(2, 0x42); dv.setUint8(3, 0x47)
+    dv.setUint32(4, 1, true)
+    dv.setUint32(8, 3, true)
+    dv.setUint32(12, 3, true)
+    dv.setUint32(16, 1, true)
+    new Float32Array(msbgBuf, 28, 18).set([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1])
+    new Uint32Array(msbgBuf, 28 + 72, 3).set([0, 1, 2])
+    const msbgBytes = new Uint8Array(msbgBuf)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.includes('/api/medical-spatial/v1/studies/study-ct-lru/ai-advisory') && method === 'GET') {
+        return new Response(JSON.stringify({
+          ready: true,
+          cached: true,
+          advisoryNotice: 'AI 辅助 3D 重建建议（仅供参考）',
+          modelId: 'total_fast',
+          modelDisplayName: '胸腹多器官',
+          backend: 'heuristic-smoke',
+          deviceUsed: 'cpu',
+          generatedAt: '2026-12-31T08:00:00.000Z',
+          session: makeSpatialSession({ leaseId: 'lease-adv-lru', readOnly: true }),
+          segmentationRef: 'seg-adv-lru@1',
+          surfaces: [
+            {
+              segmentId: 'seg-1',
+              label: '肝脏',
+              meshRef: 'mesh-1@1',
+              binaryGeometryAssetId: 'asset-msbg-lru',
+              triangleCount: 1,
+              surfaceAreaMm2: 10,
+              volumeMl: 1200,
+              maxDiameterMm: 180,
+              boundsLPS: [0, 10, 0, 10, 0, 10],
+            },
+            {
+              segmentId: 'seg-2',
+              label: '脾脏',
+              meshRef: 'mesh-2@1',
+              binaryGeometryAssetId: 'asset-msbg-lru',
+              triangleCount: 1,
+              surfaceAreaMm2: 10,
+              volumeMl: 200,
+              maxDiameterMm: 95,
+              boundsLPS: [0, 10, 0, 10, 0, 10],
+            },
+            {
+              segmentId: 'seg-3',
+              label: '右肾',
+              meshRef: 'mesh-3@1',
+              binaryGeometryAssetId: 'asset-msbg-lru',
+              triangleCount: 1,
+              surfaceAreaMm2: 10,
+              volumeMl: 160,
+              maxDiameterMm: 105,
+              boundsLPS: [0, 10, 0, 10, 0, 10],
+            },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/artifacts/')) {
+        return new Response(JSON.stringify(makeArtifactRevisionEnvelope('asset-vol-lru-adv', 4, 4, 4)), { status: 200 })
+      }
+      if (url.includes('/v1/assets/asset-vol-lru-adv')) {
+        return sliceRangeResponse(volBytes, new Headers(init?.headers).get('range'))
+      }
+      if (url.includes('/v1/assets/asset-msbg-lru')) {
+        return new Response(msbgBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { input?: { segmentId?: string } }
+        const segId = String(parsed.input?.segmentId ?? '')
+        maskReadSegments.push(segId)
+        const sliceMask = new Uint8Array(4 * 4 * 4).fill(1)
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            empty: false,
+            encoding: 'u8-base64',
+            rowStrideBytes: 4,
+            dataBase64: bytesToBase64(sliceMask),
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const mprClient = new MedicalSpatialCoreClient({
+      coreProxyBasePath: '/api/medical-spatial/v1/leases/lease-mpr-lru/core',
+      workspaceId: 'ws-ms-1',
+    })
+    // Cache budget fits at most 2 masks (128 bytes / 64 bytes per mask = 2)
+    const store = new NativeVolumeStore({
+      client: mprClient,
+      projectId: 'proj-mpr-lru',
+      volumeRef: { id: 'vol-ct-1', revision: 1 },
+      maxMaskCacheBytes: 128,
+    })
+    await store.startHydration(0.5)
+    const segRef = { id: 'seg-adv-lru', revision: 1 }
+
+    function AdvisoryHarness() {
+      const state = useClinicalAiAdvisory({
+        locale: 'zh-CN',
+        studyId: 'study-ct-lru',
+        store,
+        gridDims: store.grid?.dimensionsXYZ ?? null,
+        writeAllowed: true,
+      })
+      return (
+        <ClinicalAiAdvisoryQuadrant
+          crosshairLps={[0, 0, 0]}
+          grid={store.grid}
+          hydratedSlices={4}
+          intensityUnit="HU"
+          locale="zh-CN"
+          modality="CT"
+          state={state}
+          totalSlices={4}
+          writeAllowed
+        />
+      )
+    }
+
+    const view = render(<AdvisoryHarness />)
+
+    // 1. Initial load with 3 visible segments and capacity 2 hydrates seg-1 and seg-2 without thrashing seg-3
+    await waitFor(() => {
+      expect(screen.getByTestId('clinical-ai-advisory-ready')).toBeTruthy()
+      expect(store.hasSegmentMask3D(segRef, 'seg-1')).toBe(true)
+      expect(store.hasSegmentMask3D(segRef, 'seg-2')).toBe(true)
+    })
+    expect(store.hasSegmentMask3D(segRef, 'seg-3')).toBe(false)
+    expect(maskReadSegments).toEqual(['seg-1', 'seg-2'])
+    expect(screen.getByTestId('clinical-ai-advisory-cache-limit-note')).toBeTruthy()
+
+    // 2. Hiding seg-1 makes seg-2 & seg-3 the 2 visible targets -> seg-3 loads and evicts hidden seg-1
+    fireEvent.click(screen.getByTestId('clinical-ai-surface-toggle-seg-1'))
+    await waitFor(() => {
+      expect(store.hasSegmentMask3D(segRef, 'seg-3')).toBe(true)
+      expect(store.hasSegmentMask3D(segRef, 'seg-2')).toBe(true)
+      expect(store.hasSegmentMask3D(segRef, 'seg-1')).toBe(false)
+    })
+    expect(screen.queryByTestId('clinical-ai-advisory-cache-limit-note')).toBeNull()
+
+    // 3. Re-enabling seg-1 restores seg-1 from actual cache residency (never blocked by a stale hydrated flag)
+    fireEvent.click(screen.getByTestId('clinical-ai-surface-toggle-seg-1'))
+    await waitFor(() => {
+      expect(store.hasSegmentMask3D(segRef, 'seg-1')).toBe(true)
+      expect(store.hasSegmentMask3D(segRef, 'seg-2')).toBe(true)
+      expect(store.hasSegmentMask3D(segRef, 'seg-3')).toBe(false)
+    })
+
+    // 4. Toggling contours off, externally evicting seg-1 via LRU overflow, and toggling contours back on restores seg-1
+    const contourToggle = screen.getByTestId('clinical-ai-advisory-contour-toggle')
+    fireEvent.click(contourToggle) // off
+    expect(contourToggle.getAttribute('aria-pressed')).toBe('false')
+    act(() => {
+      store.setSegmentMask3D({ id: 'other-seg', revision: 1 }, 'other-1', new Uint8Array(64))
+      store.setSegmentMask3D({ id: 'other-seg', revision: 1 }, 'other-2', new Uint8Array(64))
+    })
+    expect(store.hasSegmentMask3D(segRef, 'seg-1')).toBe(false)
+    expect(store.hasSegmentMask3D(segRef, 'seg-2')).toBe(false)
+
+    fireEvent.click(contourToggle) // on -> reloads evicted visible targets seg-1 & seg-2
+    await waitFor(() => {
+      expect(store.hasSegmentMask3D(segRef, 'seg-1')).toBe(true)
+      expect(store.hasSegmentMask3D(segRef, 'seg-2')).toBe(true)
+    })
+
+    // 5. External eviction while contours remain ON triggers automatic restoration of the evicted visible target
+    act(() => {
+      store.invalidateSegmentMask(segRef, 'seg-2')
+    })
+    await waitFor(() => {
+      expect(store.hasSegmentMask3D(segRef, 'seg-2')).toBe(true)
+      expect(store.hasSegmentMask3D(segRef, 'seg-1')).toBe(true)
+    })
+
+    view.unmount()
+    store.dispose()
   })
 })

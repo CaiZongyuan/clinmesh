@@ -39,6 +39,7 @@ export interface NativeVolumeStoreSnapshot {
   readonly firstSliceReady: boolean
   readonly volumeReady: boolean
   readonly maskVersion: number
+  readonly maskEvictionVersion: number
   readonly descriptor: CoreVolumeDescriptor | null
   readonly autoWindowLevel: { readonly width: number; readonly level: number } | null
   readonly error: Error | null
@@ -175,6 +176,7 @@ export class NativeVolumeStore {
   #error: Error | null = null
   #disposed = false
   #maskVersion = 0
+  #maskEvictionVersion = 0
   readonly #maxMaskCacheBytes: number
   #maskCacheBytes = 0
   readonly #masks3D = new Map<string, Uint8Array>()
@@ -260,6 +262,7 @@ export class NativeVolumeStore {
         firstSliceReady: this.#firstSliceReady,
         volumeReady: this.#volumeReady,
         maskVersion: this.#maskVersion,
+        maskEvictionVersion: this.#maskEvictionVersion,
         descriptor: this.#descriptor,
         autoWindowLevel: this.#autoWindowLevel,
         error: this.#error,
@@ -605,10 +608,16 @@ export class NativeVolumeStore {
 
   #evictMasksIfNeeded(protectedKey?: string): void {
     if (this.#maskCacheBytes <= this.#maxMaskCacheBytes) return
+    let evicted = false
     for (const key of this.#masks3D.keys()) {
       if (this.#maskCacheBytes <= this.#maxMaskCacheBytes) break
       if (key === protectedKey) continue
-      this.#deleteMaskLru(key)
+      if (this.#deleteMaskLru(key)) {
+        evicted = true
+      }
+    }
+    if (evicted) {
+      this.#maskEvictionVersion += 1
     }
   }
 
@@ -620,6 +629,16 @@ export class NativeVolumeStore {
     }
   }
 
+  getMaxResidentMaskCount(voxelCount?: number): number {
+    const effectiveVoxels = voxelCount ?? (this.#slicePixels * this.#nz)
+    if (effectiveVoxels <= 0) return 1
+    return Math.max(1, Math.floor(this.#maxMaskCacheBytes / effectiveVoxels))
+  }
+
+  hasSegmentMask3D(segRef: ArtifactRef, segmentId: string): boolean {
+    return this.#masks3D.has(this.#maskCacheKey(segRef, segmentId))
+  }
+
   setSegmentMask3D(segRef: ArtifactRef, segmentId: string, mask3D: Uint8Array): void {
     this.#putMaskLru(this.#maskCacheKey(segRef, segmentId), mask3D)
     this.#maskVersion += 1
@@ -629,6 +648,7 @@ export class NativeVolumeStore {
   invalidateSegmentMask(segRef: ArtifactRef, segmentId: string): void {
     if (this.#deleteMaskLru(this.#maskCacheKey(segRef, segmentId))) {
       this.#maskVersion += 1
+      this.#maskEvictionVersion += 1
       this.#emit()
     }
   }
@@ -650,6 +670,7 @@ export class NativeVolumeStore {
     }
     if (evicted > 0) {
       this.#maskVersion += 1
+      this.#maskEvictionVersion += 1
       this.#emit()
     }
     return evicted

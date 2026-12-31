@@ -57,6 +57,8 @@ export interface UseClinicalAiAdvisoryResult {
   readonly toggleSurfaceVisible: (segmentId: string) => void
   readonly overlayContours: boolean
   readonly toggleOverlayContours: () => void
+  readonly deferredContourCount: number
+  readonly maxResidentContours: number | null
   readonly generateAdvisory: (force?: boolean) => Promise<void>
   readonly cancelAdvisory: () => void
   readonly reloadCachedAdvisory: () => void
@@ -83,10 +85,15 @@ export function useClinicalAiAdvisory({
   const [advisoryBusy, setAdvisoryBusy] = useState(false)
   const [advisoryError, setAdvisoryError] = useState<string | null>(null)
   const [parsedSurfaces, setParsedSurfaces] = useState<Record<string, ParsedMsbgSurface>>({})
-  const [surfaceVisibility, setSurfaceVisibility] = useState<Record<string, boolean>>({})
+  const [surfaceDisplay, setSurfaceDisplay] = useState<{
+    readonly visibility: Record<string, boolean>
+    readonly priorityOrder: readonly string[]
+  }>({ visibility: {}, priorityOrder: [] })
   const [overlayContours, setOverlayContours] = useState(true)
+  const [maskEvictionTick, setMaskEvictionTick] = useState(0)
   const advisoryAbortRef = useRef<AbortController | null>(null)
-  const hydratedMasksRef = useRef<Set<string>>(new Set())
+  const selfWritingMaskRef = useRef(false)
+  const surfaceVisibility = surfaceDisplay.visibility
 
   const advisorySession = advisory?.ready && advisory.session?.readOnly === true ? advisory.session : null
   const {
@@ -107,9 +114,20 @@ export function useClinicalAiAdvisory({
     [advisory?.segmentationRef],
   )
 
-  // Clear hydrated mask cache whenever the underlying MPR store is recreated
+  // Observe external LRU/invalidation evictions on the shared volume store so evicted
+  // visible contours are reloaded from actual cache residency rather than a stale flag.
   useEffect(() => {
-    hydratedMasksRef.current.clear()
+    if (!store) return
+    let lastEvictionVersion = store.getSnapshot().maskEvictionVersion
+    return store.subscribe(() => {
+      const nextEvictionVersion = store.getSnapshot().maskEvictionVersion
+      if (nextEvictionVersion !== lastEvictionVersion) {
+        lastEvictionVersion = nextEvictionVersion
+        if (!selfWritingMaskRef.current) {
+          setMaskEvictionTick(t => t + 1)
+        }
+      }
+    })
   }, [store])
 
   // Check if a cached Zone 2 AI 3D advisory already exists for this verified study & model (zero compute)
@@ -118,8 +136,7 @@ export function useClinicalAiAdvisory({
     setAdvisory(null)
     setAdvisoryError(null)
     setParsedSurfaces({})
-    setSurfaceVisibility({})
-    hydratedMasksRef.current.clear()
+    setSurfaceDisplay({ visibility: {}, priorityOrder: [] })
 
     void getMedicalSpatialStudyAiAdvisory(studyId, { modelId: selectedModelId, signal: controller.signal })
       .then((res) => {
@@ -184,32 +201,77 @@ export function useClinicalAiAdvisory({
     }
   }, [advisory, advisoryClient, advisorySession])
 
-  // Hydrate 3D segmentation masks into the MPR store for semi-transparent contour overlay across all 3 planes
+  const gridNx = gridDims?.[0] ?? 0
+  const gridNy = gridDims?.[1] ?? 0
+  const gridNz = gridDims?.[2] ?? 0
+
+  const visibleSurfaces = useMemo(() => {
+    if (!advisory?.ready) return []
+    const visible = advisory.surfaces.filter(s => surfaceDisplay.visibility[s.segmentId] ?? true)
+    if (surfaceDisplay.priorityOrder.length === 0) return visible
+    const rank = new Map(surfaceDisplay.priorityOrder.map((id, idx) => [id, idx]))
+    return [...visible].sort((a, b) => {
+      const ra = rank.get(a.segmentId)
+      const rb = rank.get(b.segmentId)
+      if (ra !== undefined && rb !== undefined) return ra - rb
+      if (ra !== undefined) return -1
+      if (rb !== undefined) return 1
+      return 0
+    })
+  }, [advisory, surfaceDisplay.priorityOrder, surfaceDisplay.visibility])
+
+  const maxResidentContours = useMemo(() => {
+    if (!store) return null
+    const totalVoxels = gridNx * gridNy * gridNz
+    if (totalVoxels <= 0) return null
+    return store.getMaxResidentMaskCount(totalVoxels)
+  }, [gridNx, gridNy, gridNz, store])
+
+  const deferredContourCount = overlayContours && maxResidentContours !== null
+    ? Math.max(0, visibleSurfaces.length - maxResidentContours)
+    : 0
+
+  // Hydrate currently visible 3D segmentation masks into the MPR store according to actual
+  // cache residency and LRU capacity so evicted structures recover cleanly without thrashing.
   useEffect(() => {
-    if (!overlayContours || !store || !gridDims || !advisory?.ready || !advisorySession || !advisoryClient || !advisorySegRef) {
+    if (!overlayContours || !store || !advisorySession || !advisoryClient || !advisorySegRef) {
       return
     }
-    const [nx, ny, nz] = gridDims
-    const slicePixels = nx * ny
-    const totalVoxels = slicePixels * nz
-    if (totalVoxels === 0) return
+    const slicePixels = gridNx * gridNy
+    const totalVoxels = slicePixels * gridNz
+    if (totalVoxels <= 0 || visibleSurfaces.length === 0) return
+
+    const capacity = store.getMaxResidentMaskCount(totalVoxels)
+    const targetSurfaces = visibleSurfaces.slice(0, capacity)
+    if (targetSurfaces.length === 0) return
+
+    // Touch already-resident visible targets so hidden or lower-priority masks evict first.
+    for (const surface of targetSurfaces) {
+      if (store.hasSegmentMask3D(advisorySegRef, surface.segmentId)) {
+        store.getSegmentMask3D(advisorySegRef, surface.segmentId)
+      }
+    }
+
+    const missingSurfaces = targetSurfaces.filter(
+      surface => !store.hasSegmentMask3D(advisorySegRef, surface.segmentId),
+    )
+    if (missingSurfaces.length === 0) return
 
     const controller = new AbortController()
-    const batchSlices = Math.min(32, Math.max(8, nz))
+    const batchSlices = Math.min(32, Math.max(8, gridNz))
 
     void (async () => {
-      for (const surface of advisory.surfaces) {
+      for (const surface of missingSurfaces) {
         if (controller.signal.aborted) return
-        const maskKey = `${advisorySegRef.id}@${advisorySegRef.revision}:${surface.segmentId}`
-        if (hydratedMasksRef.current.has(maskKey) || store.getSegmentMask3D(advisorySegRef, surface.segmentId) !== null) {
+        if (store.hasSegmentMask3D(advisorySegRef, surface.segmentId)) {
           continue
         }
         try {
           const full = new Uint8Array(totalVoxels)
           let hasAny = false
-          for (let zStart = 0; zStart < nz; zStart += batchSlices) {
+          for (let zStart = 0; zStart < gridNz; zStart += batchSlices) {
             if (controller.signal.aborted) return
-            const zEnd = Math.min(nz, zStart + batchSlices)
+            const zEnd = Math.min(gridNz, zStart + batchSlices)
             const res = await advisoryClient.readSegmentationMask({
               projectId: advisorySession.projectId,
               segmentation: advisorySegRef,
@@ -229,11 +291,11 @@ export function useClinicalAiAdvisory({
                 full.set(res.rawBytes.subarray(srcStart, srcStart + slicePixels), dstOffset)
               } else {
                 const stride = res.rowStrideBytes
-                const sliceOffset = localZ * ny * stride
-                for (let y = 0; y < ny; y += 1) {
+                const sliceOffset = localZ * gridNy * stride
+                for (let y = 0; y < gridNy; y += 1) {
                   const rowByteOffset = sliceOffset + y * stride
-                  const rowDst = dstOffset + y * nx
-                  for (let x = 0; x < nx; x += 1) {
+                  const rowDst = dstOffset + y * gridNx
+                  for (let x = 0; x < gridNx; x += 1) {
                     const byteVal = res.rawBytes[rowByteOffset + (x >> 3)] ?? 0
                     full[rowDst + x] = (byteVal >> (x & 7)) & 1
                   }
@@ -242,8 +304,17 @@ export function useClinicalAiAdvisory({
             }
           }
           if (controller.signal.aborted) return
-          hydratedMasksRef.current.add(maskKey)
-          store.setSegmentMask3D(advisorySegRef, surface.segmentId, hasAny ? full : new Uint8Array(totalVoxels))
+          for (const target of targetSurfaces) {
+            if (target.segmentId !== surface.segmentId && store.hasSegmentMask3D(advisorySegRef, target.segmentId)) {
+              store.getSegmentMask3D(advisorySegRef, target.segmentId)
+            }
+          }
+          selfWritingMaskRef.current = true
+          try {
+            store.setSegmentMask3D(advisorySegRef, surface.segmentId, hasAny ? full : new Uint8Array(totalVoxels))
+          } finally {
+            selfWritingMaskRef.current = false
+          }
         } catch {
           // Non-fatal: 3D surface stays interactive even if contour overlay fails to load.
         }
@@ -253,7 +324,18 @@ export function useClinicalAiAdvisory({
     return () => {
       controller.abort()
     }
-  }, [advisory, advisoryClient, advisorySegRef, advisorySession, gridDims, overlayContours, store])
+  }, [
+    advisoryClient,
+    advisorySegRef,
+    advisorySession,
+    gridNx,
+    gridNy,
+    gridNz,
+    maskEvictionTick,
+    overlayContours,
+    store,
+    visibleSurfaces,
+  ])
 
   const generateAdvisory = useCallback(async (force = false) => {
     if (!writeAllowed || advisoryBusy) return
@@ -279,9 +361,8 @@ export function useClinicalAiAdvisory({
         setAdvisoryError(zh ? 'AI 建议会话未处于只读模式，已拒绝加载。' : 'Refused non-read-only AI advisory session.')
         return
       }
-      hydratedMasksRef.current.clear()
       setParsedSurfaces({})
-      setSurfaceVisibility({})
+      setSurfaceDisplay({ visibility: {}, priorityOrder: [] })
       setAdvisory(result)
     } catch (error) {
       if (controller.signal.aborted) return
@@ -306,7 +387,15 @@ export function useClinicalAiAdvisory({
   }, [])
 
   const toggleSurfaceVisible = useCallback((segmentId: string) => {
-    setSurfaceVisibility(prev => ({ ...prev, [segmentId]: !(prev[segmentId] ?? true) }))
+    setSurfaceDisplay((prev) => {
+      const nextVisible = !(prev.visibility[segmentId] ?? true)
+      return {
+        visibility: { ...prev.visibility, [segmentId]: nextVisible },
+        priorityOrder: nextVisible
+          ? [segmentId, ...prev.priorityOrder.filter(id => id !== segmentId)]
+          : prev.priorityOrder,
+      }
+    })
   }, [])
 
   const toggleOverlayContours = useCallback(() => {
@@ -355,6 +444,8 @@ export function useClinicalAiAdvisory({
     toggleSurfaceVisible,
     overlayContours,
     toggleOverlayContours,
+    deferredContourCount,
+    maxResidentContours,
     generateAdvisory,
     cancelAdvisory,
     reloadCachedAdvisory,
@@ -509,6 +600,17 @@ export function ClinicalAiAdvisoryQuadrant({
             role="alert"
           >
             {state.advisoryError}
+          </div>
+        ) : null}
+
+        {state.deferredContourCount > 0 && state.maxResidentContours !== null ? (
+          <div
+            className="shrink-0 border-b border-white/10 bg-white/5 px-2.5 py-1 text-[10px] text-white/70"
+            data-testid="clinical-ai-advisory-cache-limit-note"
+          >
+            {zh
+              ? `受单次掩膜缓存上限约束，三平面优先叠加前 ${state.maxResidentContours} 个可见轮廓；隐藏其余结构或重选即可即时恢复显示。`
+              : `MPR contours prioritize the top ${state.maxResidentContours} visible structures within cache budget; hide another or re-toggle to restore.`}
           </div>
         ) : null}
 

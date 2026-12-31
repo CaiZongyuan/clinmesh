@@ -2529,7 +2529,30 @@ export function ResearchWorkbench({
                         onRunRegionGrow={handleRunRegionGrow}
                         onCancelP1Op={handleCancelP1Op}
                         onSelectSegment={setActiveSegmentId}
-                        onToggleSegmentVisible={segId => setSegmentVisibility(prev => ({ ...prev, [segId]: !(prev[segId] ?? true) }))}
+                        onToggleSegmentVisible={(segId) => {
+                          const nextVisible = !(segmentVisibility[segId] ?? true)
+                          const nextVisibility = { ...segmentVisibility, [segId]: nextVisible }
+                          setSegmentVisibility(nextVisibility)
+                          if (volumeStore && activeSegmentationRef) {
+                            const visibleIds = segmentSummaries
+                              .filter(seg => nextVisibility[seg.segmentId] ?? true)
+                              .map(seg => seg.segmentId)
+                            const prioritized = nextVisible
+                              ? [segId, ...visibleIds.filter(id => id !== segId)]
+                              : visibleIds
+                            const targets = prioritized.slice(0, volumeStore.getMaxResidentMaskCount())
+                            for (const id of targets) {
+                              if (volumeStore.hasSegmentMask3D(activeSegmentationRef, id)) {
+                                volumeStore.getSegmentMask3D(activeSegmentationRef, id)
+                              }
+                            }
+                            for (const id of targets) {
+                              if (!volumeStore.hasSegmentMask3D(activeSegmentationRef, id)) {
+                                void volumeStore.hydrateSegmentMask(activeSegmentationRef, id)
+                              }
+                            }
+                          }
+                        }}
                         onUndo={handleUndo}
                         overlays={segments}
                         p1ProgressPct={p1ProgressPct}
