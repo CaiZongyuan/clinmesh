@@ -1,9 +1,10 @@
 import {
+  diagnosisGroupItemSchema,
   diagnosisSetGroupPayloadSchema,
-  prescriptionSheetGroupPayloadSchema,
   type ClinicalChangesetView,
 } from '@clinmesh/contracts/clinical-proposal'
 import type {
+  ClinicalPromptRuleOutItem,
   OutpatientAdviceCandidate,
   OutpatientAdviceRevision,
 } from '@clinmesh/contracts/clinical-prompt-cards'
@@ -16,9 +17,10 @@ import type {
 import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import { diagnosisRoleLabel, diagnosisStatusLabel, hasAdoptedGroupContent } from '../clinical-proposal/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { reportRecords, reportStatus } from '../../shell/outpatient-report-records.ts'
+import { reportRecords, reportResultHighlights, reportStatus, type ReportRecord } from '../../shell/outpatient-report-records.ts'
 
-export type AdviceOverviewCardKey = 'keyInfo' | 'diagnosis' | 'workup' | 'treatment'
+/** 右栏的五行，按诊疗先后排列；没有内容的行不出现。 */
+export type AdviceRowKey = 'report' | 'ask' | 'diagnosis' | 'workup' | 'treatment'
 
 export type AdviceOverviewTone = 'secondary' | 'info' | 'success' | 'warning' | 'destructive'
 
@@ -37,7 +39,6 @@ export interface AdviceStageNextAction {
   readonly id: string
   readonly label: string
   readonly target: 'record' | 'diagnosis' | 'laboratory' | 'prescription' | 'consultation' | 'completion'
-  readonly kind: 'primary' | 'secondary'
 }
 
 export interface AdviceOverviewDiagnosisEntry {
@@ -73,6 +74,17 @@ export interface AdviceOverviewOrderedWorkupEntry {
   readonly purpose?: string | undefined
 }
 
+/** 专病包排危清单里仍缺的检查；只由规则结果与本次申请计算，不经模型。 */
+export interface AdviceRuleOutGap {
+  readonly id: string
+  readonly label: string
+  readonly state: 'missing' | 'repeat'
+  readonly note: string
+  readonly catalogItemId?: string | undefined
+  /** 可直接加入待签的检验行；功能检查或目录无对应项目时为空，改去检验页选择。 */
+  readonly laboratory?: { readonly catalogItemId: string; readonly indicationCode: string } | undefined
+}
+
 export interface AdviceOverviewEvidenceEntry {
   readonly id: string
   readonly label: string
@@ -93,20 +105,16 @@ export interface AdviceOverviewMedicationEntry {
 export interface OutpatientAdviceOverviewModel {
   readonly stage: OutpatientAdviceStage
   readonly stageMeta: string
-  readonly defaultOpen: Readonly<Record<AdviceOverviewCardKey, boolean>>
-  readonly workingPhrases: readonly string[]
-  readonly nextActions: readonly AdviceStageNextAction[]
+  readonly nextAction?: AdviceStageNextAction | undefined
   readonly keyInfo: {
-    readonly collapsedHint: string
     readonly deterministicSummary: string
     readonly judgment?: string | undefined
     readonly questions: readonly string[]
     readonly missing: readonly string[]
-    readonly updated: boolean
   }
   readonly diagnosis: {
-    readonly collapsedHint: string
-    readonly intro?: string | undefined
+    readonly hint: string
+    readonly status: string
     readonly rationale?: string | undefined
     readonly missingEvidence?: string | undefined
     readonly supersededNote?: string | undefined
@@ -115,37 +123,31 @@ export interface OutpatientAdviceOverviewModel {
     readonly draftEntries: readonly AdviceOverviewDiagnosisEntry[]
     readonly assessmentItems: readonly AdviceOverviewDiagnosisAssessmentItem[]
     readonly candidateAnnotations: Readonly<Record<string, AdviceOverviewCandidateAnnotation>>
-    readonly updated: boolean
   }
   readonly workup: {
-    readonly collapsedHint: string
+    readonly hint: string
+    readonly status: string
     readonly goal?: string | undefined
-    readonly strategy?: string | undefined
+    readonly gaps: readonly AdviceRuleOutGap[]
+    readonly suggestionCount: number
     readonly orderedPending: readonly AdviceOverviewOrderedWorkupEntry[]
+    /** 报告条目里看不到的依据：外院采信所见、与上次的对比，以及报告未列出的异常。 */
     readonly evidenceHighlights: readonly AdviceOverviewEvidenceEntry[]
+    readonly abnormalValues: readonly string[]
     readonly reportCount: number
     readonly unreadReportCount: number
-    readonly updated: boolean
+    readonly reportHint: string
   }
   readonly treatment: {
-    readonly collapsedHint: string
-    readonly goal?: string | undefined
+    readonly status: string
     readonly strategy?: string | undefined
     readonly attentionNote?: string | undefined
     readonly admissionAssessmentHint?: string | undefined
     readonly medicationNotes: readonly string[]
     readonly allergyLabels: readonly string[]
     readonly issuedMedications: readonly AdviceOverviewMedicationEntry[]
-    readonly draftMedications: readonly AdviceOverviewMedicationEntry[]
     readonly hasNoMedication: boolean
-    readonly updated: boolean
   }
-}
-
-function truncateText(text: string, maxLen: number): string {
-  const clean = text.trim().replace(/\s+/gu, ' ')
-  if (clean.length <= maxLen) return clean
-  return `${clean.slice(0, maxLen - 1)}…`
 }
 
 function normalizeDiagnosisText(value: string): string {
@@ -196,6 +198,25 @@ function readLatestNoteField(
   const fromSigned = latestSigned?.content[field]
   if (typeof fromSigned === 'string' && fromSigned.trim().length > 0) return fromSigned.trim()
   return ''
+}
+
+/** 报告条目已显示的文字，用来避免把同一结果再列一遍。 */
+function reportTexts(report: NonNullable<ReportRecord['request']['report']>): string[] {
+  if ('impression' in report) return [report.impression]
+  if ('diagnosis' in report) return [report.diagnosis]
+  return [report.conclusion, ...('specimenId' in report ? reportResultHighlights(report.results).shown.flatMap(item =>
+    [item.display, 'unit' in item ? `${item.value} ${item.unit.display}` : ''].filter(Boolean)) : [])]
+}
+
+/** 去掉摘要里只复述报告结果的句子；含判断的句子原样保留，全部去掉时返回 undefined。 */
+function dropReportedResults(summary: string, reported: readonly string[]): string | undefined {
+  const tokens = [...new Set(reported.flatMap(text => text.split(/[；;。]/u)).map(text => text.trim()).filter(Boolean))]
+    .toSorted((left, right) => right.length - left.length)
+  const kept = (summary.match(/[^；;。]+[；;。]*/gu) ?? []).filter(clause => {
+    const rest = tokens.reduce((text, token) => text.replaceAll(token, ''), clause)
+    return rest === clause || rest.replace(/正常|异常|结果|提示|[为是示]/gu, '').replace(/[\p{P}\p{S}\s]/gu, '') !== ''
+  }).join('').trim()
+  return kept.replace(/[；;]+$/u, '。') || undefined
 }
 
 function deriveStage(
@@ -252,73 +273,37 @@ function stageMetaLabel(
   stage: OutpatientAdviceStage,
   reportCount: number,
   unreadReportCount: number,
+  staged: StagedDrafts,
+  gapCount: number,
   zh: boolean,
 ): string {
   switch (stage) {
     case 'initial-interview':
       return zh ? '首诊问诊中' : 'Initial interview'
     case 'sign-first-emr':
-      return zh ? '待核对并签署首版病历' : 'Sign 1st EMR'
+      return zh ? '待签首版病历' : 'Sign 1st EMR'
     case 'preliminary-diagnosis':
-      return zh ? '首版病历已签 · 待录初诊' : 'v1 signed · Record Dx'
+      return staged.diagnosis
+        ? (zh ? '初步诊断待签' : 'Diagnosis pending sign-off')
+        : (zh ? '待录初步诊断' : 'v1 signed · Record Dx')
     case 'order-investigations':
-      return zh ? '初诊已录 · 待开检验检查' : 'Prelim Dx · Order workup'
+      return staged.investigation
+        ? (zh ? '检查待签' : 'Orders pending sign-off')
+        : (zh ? '初诊已录 · 待开检查' : 'Prelim Dx · Order workup')
     case 'awaiting-reports':
-      return zh ? '检查已开 · 等待报告回报' : 'Orders placed · Awaiting reports'
+      return zh ? '检查已开 · 等报告' : 'Orders placed · Awaiting reports'
     case 'confirm-diagnosis':
       return zh
-        ? `${reportCount} 份报告已回报${unreadReportCount > 0 ? ` · ${unreadReportCount} 待查看` : ' · 待确证主诊断'}`
+        ? unreadReportCount > 0
+          ? `${reportCount} 份报告已回 · ${unreadReportCount} 份待看`
+          : gapCount > 0 ? '报告已看 · 待补排危检查' : '报告已看 · 待确证主诊断'
         : `${reportCount} report(s) returned`
     case 'revise-emr':
       return zh ? '主诊断已确诊 · 待签修订病历' : 'Dx confirmed · Revise EMR'
     case 'treatment-plan':
-      return zh ? '主诊断已确诊 · 待定用药方案' : 'Dx confirmed · Treatment plan'
+      return zh ? '主诊断已确诊 · 待定用药' : 'Dx confirmed · Treatment plan'
     case 'complete-encounter':
-      return zh ? '诊疗闭环已齐备 · 待完诊' : 'Ready to complete'
-  }
-}
-
-const WORKING_PHRASES_EN: readonly string[] = [
-  'Checking latest consultation facts & record…',
-  'Reviewing clinical pathway & safety rules…',
-  'Verifying guideline passages & catalog options…',
-  'Refreshing patient overview & draft suggestions…',
-]
-const WORKING_PHRASES_INTAKE_ZH: readonly string[] = [
-  '正在核对问诊事实与病历主诉…',
-  '正在梳理建议补问与缺失信息…',
-  '正在对照专病触发线索与安全边界…',
-]
-const WORKING_PHRASES_WORKUP_ZH: readonly string[] = [
-  '正在对照专病路径核对鉴别与排查项…',
-  '正在核验本院可开立检验检查选项…',
-  '正在刷新总体情况与单轨草稿建议…',
-]
-const WORKING_PHRASES_CONFIRM_ZH: readonly string[] = [
-  '正在综合本院报告结论核对主诊断…',
-  '正在核对辅助检查与病历修订要点…',
-  '正在对照离线指南条款更新判断…',
-]
-const WORKING_PHRASES_PLAN_ZH: readonly string[] = [
-  '正在核对过敏史与临床安全红线…',
-  '正在对照指南核验处置与随访要点…',
-  '正在刷新诊疗建议与完诊进度…',
-]
-
-function stageWorkingPhrases(stage: OutpatientAdviceStage, zh: boolean): readonly string[] {
-  if (!zh) return WORKING_PHRASES_EN
-  switch (stage) {
-    case 'initial-interview':
-    case 'sign-first-emr':
-      return WORKING_PHRASES_INTAKE_ZH
-    case 'preliminary-diagnosis':
-    case 'order-investigations':
-      return WORKING_PHRASES_WORKUP_ZH
-    case 'confirm-diagnosis':
-    case 'revise-emr':
-      return WORKING_PHRASES_CONFIRM_ZH
-    default:
-      return WORKING_PHRASES_PLAN_ZH
+      return zh ? '诊疗已齐备 · 待完诊' : 'Ready to complete'
   }
 }
 
@@ -337,64 +322,135 @@ export function isInvestigationOptionAdded(
   return { ordered, manuallyAdded }
 }
 
-function deriveNextActions(
+/** 同一诊断已签且候选没有给出新结论（确诊或排除）时，不再重复列出。 */
+export function isDiagnosisAlreadySigned(
+  item: Pick<OutpatientAdviceCandidate, 'kind' | 'draftId'>,
+  detail: DoctorCaseDetail | undefined,
+  changeset: ClinicalChangesetView | null | undefined,
+): boolean {
+  if (item.kind !== 'differential' || !item.draftId) return false
+  const value = changeset?.groups.flatMap(group => group.agentDrafts).find(draft => draft.draftId === item.draftId)?.value
+  const suggested = diagnosisGroupItemSchema.safeParse(value).data
+  const signed = suggested && detail?.diagnosis?.confirmation?.entries.find(entry => entry.catalogItemId === suggested.catalogItemId)
+  if (!signed) return false
+  const next = suggested.verificationStatus ?? 'provisional'
+  return next === signed.verificationStatus || (signed.verificationStatus !== 'refuted' && next !== 'confirmed' && next !== 'refuted')
+}
+
+interface StagedDrafts {
+  readonly diagnosis: boolean
+  readonly investigation: boolean
+  readonly prescription: boolean
+}
+
+/** 已加入、尚未签批的内容；有它时下一步是去签批，而不是再去录入或开具。 */
+function deriveStagedDrafts(changeset: ClinicalChangesetView | null | undefined): StagedDrafts {
+  const has = (...kinds: string[]) => (changeset?.groups ?? []).some(group => group.status === 'draft' && kinds.includes(group.groupKind)
+    && (group.groupKind === 'medication-conclusion'
+      ? group.payload.decision === 'no-medication'
+      : Array.isArray(group.payload.items) && group.payload.items.length > 0))
+  return {
+    diagnosis: has('diagnosis-set'),
+    investigation: has('investigation-batch'),
+    prescription: has('prescription-sheet', 'medication-conclusion'),
+  }
+}
+
+function deriveRuleOutGaps(
+  items: readonly ClinicalPromptRuleOutItem[],
+  detail: DoctorCaseDetail | undefined,
+  changeset: ClinicalChangesetView | null | undefined,
+  zh: boolean,
+): AdviceRuleOutGap[] {
+  const awaiting = new Set<string>()
+  for (const request of detail?.laboratoryRequests?.requests ?? []) {
+    if (request.status !== 'cancelled' && !request.report && request.catalogItemId) awaiting.add(request.catalogItemId)
+  }
+  for (const request of detail?.examinationRequests?.requests ?? []) {
+    if (request.status !== 'cancelled' && !request.report) awaiting.add(request.service.id)
+  }
+  for (const group of changeset?.groups ?? []) {
+    if (group.status !== 'draft' || group.groupKind !== 'investigation-batch' || !Array.isArray(group.payload.items)) continue
+    for (const row of group.payload.items) {
+      const id = row?.catalogItemId ?? row?.serviceId
+      if (typeof id === 'string') awaiting.add(id)
+    }
+  }
+  return items.flatMap(item => {
+    if (item.status === 'resulted' || item.dismissal || (item.catalogItemId && awaiting.has(item.catalogItemId))) return []
+    const result = item.latestResult
+    // 已回但异常：清单仍未满足，但再开一次并不能排除，交由报告与诊断行处理。
+    if (result?.abnormal === true) return []
+    const required = result?.requiredCount ?? 1
+    if (result && result.count >= required) return []
+    // 有申请却没有结果，也不在本次待回报里（如服务端事实先到）：不催促重复开立。
+    if (!result && item.status === 'ordered') return []
+    const indicationCode = item.allowedIndicationCodes?.includes('clinical-evaluation') ? 'clinical-evaluation' : item.allowedIndicationCodes?.[0]
+    return [{
+      id: item.id,
+      label: item.labelZh.replace(/（[^（）]*）$/u, ''),
+      state: result ? 'repeat' as const : 'missing' as const,
+      note: result
+        ? (zh ? `至少查 ${required} 次，已查 ${result.count} 次` : `${result.count} of ${required} done`)
+        : (zh ? '还没开' : 'Not ordered'),
+      ...(item.catalogItemId ? { catalogItemId: item.catalogItemId } : {}),
+      ...(item.catalogItemKind === 'laboratory' && item.catalogItemId && indicationCode
+        ? { laboratory: { catalogItemId: item.catalogItemId, indicationCode } }
+        : {}),
+    }]
+  })
+}
+
+/** 从排危提醒原文取出要排除的急症名称；识别不出时原样返回，由界面截断。 */
+export function ruleOutHeadline(label: string): string {
+  return /[:：]\s*([^:：，。；]+、[^:：，。；]+)/u.exec(label)?.[1]?.trim() ?? label
+}
+
+function deriveNextAction(
   stage: OutpatientAdviceStage,
   detail: DoctorCaseDetail | undefined,
   completion: EncounterCompletionPreview | undefined,
   unreadReportCount: number,
+  staged: StagedDrafts,
+  gapCount: number,
   zh: boolean,
-): AdviceStageNextAction[] {
-  if (detail === undefined || detail.encounter.status !== 'in-progress') return []
+): AdviceStageNextAction | undefined {
+  if (detail === undefined || detail.encounter.status !== 'in-progress') return undefined
   switch (stage) {
     case 'initial-interview':
-      return [
-        { id: 'next-consult', label: zh ? '展开诊室问诊继续追问' : 'Open consultation', target: 'consultation', kind: 'primary' },
-        { id: 'next-record', label: zh ? '去病历页录入' : 'Go to EMR', target: 'record', kind: 'secondary' },
-      ]
+      return { id: 'next-consult', label: zh ? '继续问诊' : 'Continue interview', target: 'consultation' }
     case 'sign-first-emr':
-      return [
-        { id: 'next-sign-emr', label: zh ? '去病历页核对签署' : 'Review & sign EMR', target: 'record', kind: 'primary' },
-        { id: 'next-consult', label: zh ? '继续询问患者' : 'Ask patient', target: 'consultation', kind: 'secondary' },
-      ]
+      return { id: 'next-sign-emr', label: zh ? '去核对并签署病历' : 'Review & sign EMR', target: 'record' }
     case 'preliminary-diagnosis':
-      return [
-        { id: 'next-dx', label: zh ? '去诊断页录入初诊' : 'Record preliminary Dx', target: 'diagnosis', kind: 'primary' },
-      ]
+      return staged.diagnosis
+        ? { id: 'next-dx-sign', label: zh ? '去核对并签批诊断' : 'Review & sign diagnosis', target: 'diagnosis' }
+        : { id: 'next-dx', label: zh ? '去录入初步诊断' : 'Record preliminary Dx', target: 'diagnosis' }
     case 'order-investigations':
-      return [
-        { id: 'next-lab', label: zh ? '去检验检查页开具' : 'Order investigations', target: 'laboratory', kind: 'primary' },
-        { id: 'next-dx', label: zh ? '核对诊断' : 'Review diagnosis', target: 'diagnosis', kind: 'secondary' },
-      ]
+      return staged.investigation
+        ? { id: 'next-lab-sign', label: zh ? '去核对并签批检查' : 'Review & sign orders', target: 'laboratory' }
+        : { id: 'next-lab', label: zh ? '去开检查' : 'Order investigations', target: 'laboratory' }
     case 'awaiting-reports':
-      return [
-        { id: 'next-lab', label: zh ? '查看已开申请进度' : 'View pending orders', target: 'laboratory', kind: 'secondary' },
-      ]
+      return staged.investigation
+        ? { id: 'next-lab-sign', label: zh ? '去核对并签批检查' : 'Review & sign orders', target: 'laboratory' }
+        : { id: 'next-lab-progress', label: zh ? '查看检查进度' : 'View pending orders', target: 'laboratory' }
     case 'confirm-diagnosis':
-      return unreadReportCount > 0
-        ? [
-            { id: 'next-lab-read', label: zh ? `去检验页阅读报告（${unreadReportCount}）` : `Read reports (${unreadReportCount})`, target: 'laboratory', kind: 'primary' },
-            { id: 'next-dx-confirm', label: zh ? '去诊断页确证主诊断' : 'Confirm primary Dx', target: 'diagnosis', kind: 'secondary' },
-          ]
-        : [
-            { id: 'next-dx-confirm', label: zh ? '去诊断页确证主诊断' : 'Confirm primary Dx', target: 'diagnosis', kind: 'primary' },
-            { id: 'next-revise-emr', label: zh ? '去病历页核对修订' : 'Revise EMR', target: 'record', kind: 'secondary' },
-          ]
+      if (unreadReportCount > 0) return { id: 'next-lab-read', label: zh ? '去阅读报告' : 'Read reports', target: 'laboratory' }
+      if (staged.investigation) return { id: 'next-lab-sign', label: zh ? '去核对并签批检查' : 'Review & sign orders', target: 'laboratory' }
+      if (gapCount > 0) return { id: 'next-lab-gap', label: zh ? '去补齐排危检查' : 'Complete rule-out tests', target: 'laboratory' }
+      return staged.diagnosis
+        ? { id: 'next-dx-sign', label: zh ? '去核对并签批诊断' : 'Review & sign diagnosis', target: 'diagnosis' }
+        : { id: 'next-dx-confirm', label: zh ? '去确证主诊断' : 'Confirm primary Dx', target: 'diagnosis' }
     case 'revise-emr':
-      return [
-        { id: 'next-revise-emr', label: zh ? '去病历页签署修订' : 'Sign EMR revision', target: 'record', kind: 'primary' },
-        { id: 'next-rx', label: zh ? '去处方页准备方案' : 'Prepare prescription', target: 'prescription', kind: 'secondary' },
-      ]
+      return { id: 'next-revise-emr', label: zh ? '去修订并签署病历' : 'Sign EMR revision', target: 'record' }
     case 'treatment-plan':
-      return [
-        { id: 'next-rx', label: zh ? '去处方页签发或定结论' : 'Finalize medication', target: 'prescription', kind: 'primary' },
-      ]
+      return staged.prescription
+        ? { id: 'next-rx-sign', label: zh ? '去核对并签批用药' : 'Review & sign medication', target: 'prescription' }
+        : { id: 'next-rx', label: zh ? '去定用药结论' : 'Finalize medication', target: 'prescription' }
     case 'complete-encounter': {
       const done = completion?.items.filter(item => item.status === 'complete').length
       const total = completion?.items.length
       const suffix = done !== undefined && total !== undefined ? ` ${done}/${total}` : ''
-      return [
-        { id: 'next-complete', label: zh ? `去完诊核对${suffix}` : `Review visit${suffix}`, target: 'completion', kind: 'primary' },
-      ]
+      return { id: 'next-complete', label: zh ? `去完诊核对${suffix}` : `Review visit${suffix}`, target: 'completion' }
     }
   }
 }
@@ -410,14 +466,14 @@ export interface DeriveOutpatientAdviceOverviewInput {
   readonly differentialCandidates: readonly OutpatientAdviceCandidate[]
   readonly investigationCandidates: readonly OutpatientAdviceCandidate[]
   readonly managementCandidates: readonly OutpatientAdviceCandidate[]
-  readonly prescriptionDraftCount: number
+  readonly ruleOutItems?: readonly ClinicalPromptRuleOutItem[] | undefined
   readonly locale: WorkspaceLocale
 }
 
 /**
- * 纯前端双轨临床总览投影模型（零隐藏 Case Truth、严禁中西医标注）：
+ * 纯前端右栏分行投影模型（零隐藏 Case Truth、严禁中西医标注）：
  * 以确定性实时 HIS 状态（`detail` / `changeset` / `workingDocument`）打底，
- * 叠加服务端版本化循证建议（`revision.general` / `candidates` / `updatedSections`），
+ * 叠加服务端版本化循证建议（`revision.general` / `candidates`）与专病包规则算出的排危清单，
  * 严守普通号未启用专病包不输出诊断与处置的合规红线。
  */
 export function deriveOutpatientAdviceOverview(
@@ -434,7 +490,7 @@ export function deriveOutpatientAdviceOverview(
     differentialCandidates,
     investigationCandidates,
     managementCandidates,
-    prescriptionDraftCount,
+    ruleOutItems = [],
     locale,
   } = input
   const zh = locale === 'zh-CN'
@@ -443,7 +499,7 @@ export function deriveOutpatientAdviceOverview(
   const localReports = detail
     ? reportRecords(detail, locale).flatMap(record => {
         const status = reportStatus(record, detail)
-        return record.request.report && status ? [{ title: record.title, status }] : []
+        return record.request.report && status ? [{ status, texts: reportTexts(record.request.report) }] : []
       })
     : []
   const reportCount = localReports.length
@@ -494,8 +550,10 @@ export function deriveOutpatientAdviceOverview(
   }
 
   const stage = deriveStage(detail, workingDocument, changeset, reportCount, orderedPending.length)
-  const stageMeta = stageMetaLabel(stage, reportCount, unreadReportCount, zh)
-  const updatedSet = new Set(revision?.updatedSections ?? [])
+  const staged = deriveStagedDrafts(changeset)
+  // 首轮检查由专病包候选承担；报告回来后才提示清单里仍缺的项目。
+  const gaps = hasActiveSpecialtyPack && reportCount > 0 ? deriveRuleOutGaps(ruleOutItems, detail, changeset, zh) : []
+  const stageMeta = stageMetaLabel(stage, reportCount, unreadReportCount, staged, gaps.length, zh)
 
   // 1. Key Info
   const deterministicParts: string[] = []
@@ -531,7 +589,7 @@ export function deriveOutpatientAdviceOverview(
   const general = revision?.general
   const llmOverview = revision?.clinicalOverview
   const llmKeyInfo = llmOverview?.keyInfo
-  // 前端兜底隔离：普通号未启用专病包时严禁消费或透出诊断、检查与治疗四卡模型字段。
+  // 前端兜底隔离：普通号未启用专病包时严禁消费或透出诊断、检查与治疗模型字段。
   const llmDiagnosis = hasActiveSpecialtyPack ? llmOverview?.diagnosis : undefined
   const llmWorkup = hasActiveSpecialtyPack ? llmOverview?.workup : undefined
   const llmTreatment = hasActiveSpecialtyPack ? llmOverview?.treatment : undefined
@@ -540,14 +598,6 @@ export function deriveOutpatientAdviceOverview(
   const keyInfoMissing = (llmKeyInfo?.infoGaps && llmKeyInfo.infoGaps.length > 0
     ? llmKeyInfo.infoGaps
     : general?.missing) ?? []
-  const keyInfoCollapsedHint = truncateText(
-    keyInfoSummary
-    || readLatestNoteField(detail, workingDocument, 'chiefComplaint')
-    || detail?.presentation?.chiefComplaint
-    || deterministicSummary,
-    24,
-  )
-
   // 2. Confirmed & Draft Diagnoses
   const llmDxItems = llmDiagnosis?.items ?? []
   const consumedDxItemIndexes = new Set<number>()
@@ -668,40 +718,30 @@ export function deriveOutpatientAdviceOverview(
     : undefined
 
   const canShowDxGuidance = hasActiveSpecialtyPack || confirmedEntries.length > 0 || draftEntries.length > 0
-  const deterministicDxIntro = !canShowDxGuidance
-    ? undefined
-    : stage === 'preliminary-diagnosis'
-      ? (zh ? '首版病历已签，可结合主诉与体征形成初步诊断并标记待排鉴别。' : 'v1 EMR signed; record preliminary diagnosis and differentials.')
-      : stage === 'confirm-diagnosis'
-        ? (zh ? '本院客观报告已回报，请结合结果核实主诊断并为排除项关联依据。' : 'Local reports returned; confirm primary Dx and link evidence for ruled-out items.')
-        : stage === 'revise-emr' || stage === 'treatment-plan' || stage === 'complete-encounter'
-          ? (zh ? '主诊断已确证，可复核鉴别诊断闭环状态。' : 'Primary diagnosis confirmed; review remaining differentials.')
-          : (zh ? '结合问诊与外院已核验资料，先明确重点排查方向。' : 'Review interview and verified records to guide diagnosis.')
-  const dxIntro = canShowDxGuidance ? (llmDiagnosis?.intro ?? deterministicDxIntro) : undefined
   const dxRationale = canShowDxGuidance ? revision?.guidance?.rationale?.trim() || undefined : undefined
-  const dxMissingEvidence = canShowDxGuidance ? revision?.guidance?.limitation?.trim() || undefined : undefined
+  const limitation = revision?.guidance?.limitation?.trim()
+  // 与“还需问”里的缺失信息逐字相同时不重复。
+  const dxMissingEvidence = canShowDxGuidance && limitation && limitation !== keyInfoMissing.join('；') ? limitation : undefined
 
-  const dxTotal = confirmedEntries.length + draftEntries.length + (hasActiveSpecialtyPack ? differentialCandidates.length + assessmentItems.length : 0)
-  const dxCollapsedHint = confirmedEntries.length > 0
-    ? `${confirmedEntries[0]!.display}${dxTotal > 1 ? (zh ? ` 等 ${dxTotal} 项` : ` +${dxTotal - 1}`) : ''}`
-    : draftEntries.length > 0
-      ? `${draftEntries[0]!.display}${zh ? '（待签）' : ' (draft)'}`
-      : hasActiveSpecialtyPack && assessmentItems.length > 0
-        ? `${truncateText(assessmentItems[0]!.label, 16)}${assessmentItems.length > 1 ? (zh ? ` 等 ${assessmentItems.length} 项` : ` +${assessmentItems.length - 1}`) : ''}`
-        : hasActiveSpecialtyPack && differentialCandidates.length > 0
-          ? `${truncateText(differentialCandidates[0]!.label, 16)}${differentialCandidates.length > 1 ? (zh ? ` 等 ${differentialCandidates.length} 项` : ` +${differentialCandidates.length - 1}`) : ''}`
-          : hasActiveSpecialtyPack
-            ? (zh ? '待形成初步诊断' : 'Pending preliminary Dx')
-            : (zh ? '普通号 · 未启专病' : 'General · No active pack')
+  const dxFirst = confirmedEntries.find(entry => entry.roleLabel === (zh ? '主诊断' : 'Primary')) ?? confirmedEntries[0] ?? draftEntries[0]
+  const dxSuggestions = hasActiveSpecialtyPack
+    ? [...differentialCandidates.filter(item => !isDiagnosisAlreadySigned(item, detail, changeset)).map(item => item.label), ...assessmentItems.map(item => item.label)]
+    : []
+  const dxStatus = dxFirst?.statusLabel
+    ?? (dxSuggestions.length > 0 ? (zh ? `待核实 ${dxSuggestions.length} 条` : `${dxSuggestions.length} to verify`) : (zh ? '未录入' : 'None recorded'))
+  const dxOthers = Math.max(0, confirmedEntries.length + draftEntries.length - (dxFirst ? 1 : 0)) + dxSuggestions.length - (dxFirst || dxSuggestions.length === 0 ? 0 : 1)
+  const dxName = dxFirst?.display ?? dxSuggestions[0]
+  const dxHint = dxName
+    ? `${dxName}${dxFirst ? ` · ${dxFirst.statusLabel}` : ''}${dxOthers > 0 ? (zh ? `，另 ${dxOthers} 条` : `, +${dxOthers}`) : ''}`
+    : dxStatus
 
   // 3. Workup (exclude diagnosis facts & deduplicate unit when value already carries it)
-  const evidenceHighlights: AdviceOverviewEvidenceEntry[] = (revision?.evidence ?? [])
+  const evidenceEntries: (AdviceOverviewEvidenceEntry & { readonly external: boolean })[] = (revision?.evidence ?? [])
     .filter(item =>
       !item.sourceLabel?.includes('诊断')
       && !item.recordId.startsWith('Condition/')
       && !item.factId.includes(':Condition:'),
     )
-    .slice(0, 6)
     .map(item => {
       const valueTrim = item.value.trim()
       const unitTrim = item.unit?.trim()
@@ -710,6 +750,7 @@ export function deriveOutpatientAdviceOverview(
         : undefined
       return {
         id: `${item.factId}:${item.version}`,
+        external: item.external,
         label: item.label,
         value: valueTrim,
         ...(dedupUnit ? { unit: dedupUnit } : {}),
@@ -718,29 +759,47 @@ export function deriveOutpatientAdviceOverview(
         ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
       }
     })
-  const showWorkupGuidance = hasActiveSpecialtyPack || reportCount > 0 || orderedPending.length > 0 || stage === 'order-investigations' || stage === 'awaiting-reports' || stage === 'confirm-diagnosis'
-  const deterministicWorkupGoal = !showWorkupGuidance
-    ? undefined
-    : reportCount > 0
-      ? (zh ? '目标：逐份核对已回报告与异常指标，形成客观诊断依据' : 'Goal: Review returned reports and abnormal findings')
-      : orderedPending.length > 0
-        ? (zh ? '目标：跟进已开检验检查回报进度并及时复核' : 'Goal: Track pending workup results')
-        : (zh ? '目标：完善核心检验检查以支持主诊断确证与高危排除' : 'Goal: Order core investigations to confirm Dx and rule out high-risk causes')
-  const deterministicWorkupStrategy = !showWorkupGuidance
-    ? undefined
-    : reportCount > 0
-      ? (zh ? '策略：先打开待查看报告全文，全部查看后同步核对病历辅助检查与评估' : 'Strategy: Read unread reports, then reconcile EMR findings and assessment')
-      : (zh ? '策略：优先勾选本院可开立的核心检验与功能检查，跨类别自动分单签批' : 'Strategy: Prioritize core lab/exam items; cross-category orders split cleanly on sign')
-  const workupGoal = showWorkupGuidance ? (llmWorkup?.goal ?? deterministicWorkupGoal) : undefined
-  const workupStrategy = showWorkupGuidance ? (llmWorkup?.strategy ?? deterministicWorkupStrategy) : undefined
-
-  const workupCollapsedHint = reportCount > 0
-    ? (zh ? `${reportCount} 份报告${unreadReportCount > 0 ? ` · ${unreadReportCount} 待查看` : ' · 已查看'}` : `${reportCount} report(s)`)
-    : hasActiveSpecialtyPack && investigationCandidates.length > 0
-      ? (zh ? `推荐检查 ${investigationCandidates.length} 项` : `${investigationCandidates.length} suggested`)
-      : orderedPending.length > 0
-        ? (zh ? `已开待回报 ${orderedPending.length} 项` : `${orderedPending.length} pending`)
-        : (zh ? '暂无检查与报告' : 'No orders or reports')
+  const reportedTexts = localReports.flatMap(item => item.texts)
+  const evidenceHighlights: AdviceOverviewEvidenceEntry[] = evidenceEntries
+    .filter(item => item.external || reportCount === 0 || item.comparisonSummary !== undefined
+      || (item.abnormal === true && !reportedTexts.some(text => text === item.label || (item.unit ? text === `${item.value} ${item.unit}` : text.includes(item.value)))))
+    .slice(0, 6)
+    .map(({ external: _external, ...item }) => item)
+  const summaryWithoutReportedResults = reportCount > 0 && keyInfoSummary !== undefined
+    ? dropReportedResults(keyInfoSummary, [
+        ...reportedTexts,
+        ...evidenceEntries.filter(item => !item.external).flatMap(item => [item.label, item.value, item.unit ?? '']),
+      ])
+    : keyInfoSummary
+  const abnormalEntries = evidenceEntries.filter(item => item.abnormal === true)
+  const abnormalFindings = abnormalEntries.slice(0, 6).map(item => item.label)
+  const reportHint = unreadReportCount > 0
+    ? (zh ? `${unreadReportCount} 份待看` : `${unreadReportCount} unread`)
+    : abnormalFindings.length > 0
+      ? (zh ? `异常：${abnormalFindings.join('、')}` : `Abnormal: ${abnormalFindings.join(', ')}`)
+      : (zh ? `${reportCount} 份已看` : `${reportCount} read`)
+  const workupGoal = llmWorkup?.goal ?? llmWorkup?.strategy
+  const openInvestigations = hasActiveSpecialtyPack
+    ? investigationCandidates.filter(item => {
+        const { ordered, manuallyAdded } = isInvestigationOptionAdded(item, detail, changeset)
+        return !ordered && !manuallyAdded
+      })
+    : []
+  const joinNames = (names: readonly string[]) => names.join(zh ? '、' : ', ')
+  const workupStatus = gaps.length > 0
+    ? (zh ? `还缺 ${gaps.length} 项` : `${gaps.length} missing`)
+    : orderedPending.length > 0
+      ? (zh ? `${orderedPending.length} 项等报告` : `${orderedPending.length} pending`)
+      : openInvestigations.length > 0
+        ? (zh ? `建议 ${openInvestigations.length} 项` : `${openInvestigations.length} suggested`)
+        : staged.investigation
+          ? (zh ? '待签' : 'Pending sign-off')
+          : reportCount > 0 ? (zh ? `已回 ${reportCount} 项` : `${reportCount} resulted`) : (zh ? '未开' : 'None ordered')
+  const workupHint = gaps.length > 0
+    ? (zh ? `还缺：${joinNames(gaps.map(item => item.label))}` : `Missing: ${joinNames(gaps.map(item => item.label))}`)
+    : orderedPending.length > 0
+      ? (zh ? `${orderedPending.length} 项已开 · 等报告` : workupStatus)
+      : openInvestigations.length > 0 ? joinNames(openInvestigations.map(item => item.label)) : workupStatus
 
   // 4. Treatment & Safety
   const allergyLabels = (detail?.allergies ?? []).map(item => item.display || item.code).filter(Boolean)
@@ -773,32 +832,8 @@ export function deriveOutpatientAdviceOverview(
       ...(prescriptionBadge !== undefined ? { prescriptionBadge } : {}),
     }))
   })
-  const openRxGroup = changeset?.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')
-  const openRxItems = openRxGroup ? (prescriptionSheetGroupPayloadSchema.safeParse(openRxGroup.payload).data?.items ?? []) : []
-  const draftMedications: AdviceOverviewMedicationEntry[] = openRxItems.map(item => {
-    const med = catalog?.medications.find(m => m.id === item.catalogItemId)
-    return {
-      id: `draft-rx:${item.rowId}`,
-      display: med ? (zh ? med.nameZh : (med.nameEn ?? med.nameZh)) : item.catalogItemId,
-      detail: [item.doseText, item.frequencyCode, item.routeCode, item.courseDays ? `${item.courseDays}${zh ? '天' : 'd'}` : '']
-        .filter(Boolean)
-        .join(' · '),
-    }
-  })
   const hasNoMedication = Boolean(detail?.medicationConclusion?.noMedication && !detail.medicationConclusion.noMedication.withdrawal)
-  const showTreatmentGuidance = hasActiveSpecialtyPack || issuedMedications.length > 0 || draftMedications.length > 0 || hasNoMedication || stage === 'treatment-plan' || stage === 'complete-encounter'
-  const deterministicTreatmentGoal = !showTreatmentGuidance
-    ? undefined
-    : issuedMedications.length > 0 || hasNoMedication
-      ? (zh ? '目标：复核用药结论、随访宣教与完诊核对项' : 'Goal: Verify medication conclusion, follow-up, and completion checklist')
-      : (zh ? '目标：在确证主诊断与核实过敏/禁忌后拟定安全用药或无需用药结论' : 'Goal: Formulate safe prescription or no-medication conclusion after confirming Dx')
-  const deterministicTreatmentStrategy = !showTreatmentGuidance
-    ? undefined
-    : allergyLabels.length > 0
-      ? (zh ? '策略：严格避开已记录过敏药物，开方签批前核对剂量、疗程与不良反应提示' : 'Strategy: Avoid recorded allergens and verify dose/course prior to signing')
-      : (zh ? '策略：遵循循证指南优先选用本院常备目录药品，并明确复诊与急诊警示指征' : 'Strategy: Follow guideline-directed therapy and set clear follow-up red flags')
-  const treatmentGoal = showTreatmentGuidance ? (llmTreatment?.goal ?? deterministicTreatmentGoal) : undefined
-  const treatmentStrategy = showTreatmentGuidance ? (llmTreatment?.strategy ?? deterministicTreatmentStrategy) : undefined
+  const treatmentStrategy = llmTreatment?.strategy ?? llmTreatment?.goal
   const medicationNotes = llmTreatment?.medicationNotes ?? []
   const attentionNote = hasActiveSpecialtyPack ? revision?.guidance?.attention?.trim() || undefined : undefined
   const acuity = detail?.triage?.acuityCode ?? ''
@@ -813,89 +848,58 @@ export function deriveOutpatientAdviceOverview(
     : undefined
   const admissionAssessmentHint = llmTreatment?.dispositionAlert ?? deterministicAdmissionAssessmentHint
 
-  const treatmentCollapsedHint = issuedMedications.length > 0
-    ? (activePrescriptions.length > 1
-        ? (zh ? `已签发 ${activePrescriptions.length} 张处方（${issuedMedications.length} 种药）` : `${activePrescriptions.length} Rx issued (${issuedMedications.length} meds)`)
-        : (zh ? `已签发 ${issuedMedications.length} 种用药` : `${issuedMedications.length} issued`))
+  const treatmentStatus = issuedMedications.length > 0
+    ? (zh ? `${issuedMedications.length} 种已签发` : `${issuedMedications.length} issued`)
     : hasNoMedication
       ? (zh ? '已确认无需用药' : 'No medication confirmed')
-      : draftMedications.length > 0
-        ? (zh ? `待签处方 ${draftMedications.length} 种` : `${draftMedications.length} Rx draft(s)`)
-        : hasActiveSpecialtyPack && managementCandidates.length > 0
-          ? (zh ? `排危核实 ${managementCandidates.length} 项` : `${managementCandidates.length} rule-out check(s)`)
-          : prescriptionDraftCount > 0
-            ? (zh ? `处方草稿 ${prescriptionDraftCount} 项` : `${prescriptionDraftCount} Rx draft(s)`)
-            : allergyLabels.length > 0
-              ? (zh ? `过敏警示 ${allergyLabels.length} 项` : `${allergyLabels.length} allergy alert(s)`)
-              : (zh ? '待确证主诊断后拟定' : 'Pending confirmed Dx')
-
-  // Stage-aware default open: keep general visit calm & non-leaking while ensuring active candidates & reports are immediately visible
-  const defaultOpen: Record<AdviceOverviewCardKey, boolean> = {
-    keyInfo: true,
-    diagnosis: confirmedEntries.length > 0
-      || draftEntries.length > 0
-      || (hasActiveSpecialtyPack && (differentialCandidates.length > 0 || assessmentItems.length > 0)),
-    workup: reportCount > 0 || orderedPending.length > 0 || (hasActiveSpecialtyPack && investigationCandidates.length > 0),
-    treatment: issuedMedications.length > 0
-      || draftMedications.length > 0
-      || hasNoMedication
-      || prescriptionDraftCount > 0
-      || (hasActiveSpecialtyPack && (managementCandidates.length > 0 || medicationNotes.length > 0 || Boolean(llmTreatment?.dispositionAlert)))
-      || stage === 'treatment-plan'
-      || stage === 'complete-encounter',
-  }
+      : staged.prescription ? (zh ? '用药待签' : 'Pending sign-off') : (zh ? '暂无用药' : 'No medication yet')
 
   return {
     stage,
     stageMeta,
-    defaultOpen,
-    workingPhrases: stageWorkingPhrases(stage, zh),
-    nextActions: deriveNextActions(stage, detail, completion, unreadReportCount, zh),
+    nextAction: deriveNextAction(stage, detail, completion, unreadReportCount, staged, gaps.length, zh),
     keyInfo: {
-      collapsedHint: keyInfoCollapsedHint,
       deterministicSummary,
-      judgment: keyInfoSummary,
+      judgment: summaryWithoutReportedResults,
       questions: general?.questions ?? [],
       missing: keyInfoMissing,
-      updated: updatedSet.has('judgment') || updatedSet.has('questions') || updatedSet.has('missing'),
     },
     diagnosis: {
-      collapsedHint: dxCollapsedHint,
-      ...(dxIntro ? { intro: dxIntro } : {}),
+      hint: dxHint,
+      status: dxStatus,
       ...(dxRationale ? { rationale: dxRationale } : {}),
       ...(dxMissingEvidence ? { missingEvidence: dxMissingEvidence } : {}),
       ...(supersededNote ? { supersededNote } : {}),
       keyEvidence: canShowDxGuidance
-        ? evidenceHighlights.filter(item => item.abnormal === true).slice(0, 3)
+        ? abnormalEntries.slice(0, 3).map(({ external: _external, ...item }) => item)
         : [],
       confirmedEntries,
       draftEntries,
       assessmentItems,
       candidateAnnotations,
-      updated: updatedSet.has('differential'),
     },
     workup: {
-      collapsedHint: workupCollapsedHint,
+      hint: workupHint,
+      status: workupStatus,
+      suggestionCount: openInvestigations.length,
+      gaps,
       ...(workupGoal ? { goal: workupGoal } : {}),
-      ...(workupStrategy ? { strategy: workupStrategy } : {}),
       orderedPending,
       evidenceHighlights,
+      abnormalValues: abnormalEntries.map(item => item.value),
       reportCount,
       unreadReportCount,
-      updated: updatedSet.has('investigation'),
+      reportHint,
     },
     treatment: {
-      collapsedHint: treatmentCollapsedHint,
-      ...(treatmentGoal ? { goal: treatmentGoal } : {}),
+      status: treatmentStatus,
       ...(treatmentStrategy ? { strategy: treatmentStrategy } : {}),
       ...(attentionNote ? { attentionNote } : {}),
       ...(admissionAssessmentHint ? { admissionAssessmentHint } : {}),
       medicationNotes,
       allergyLabels,
       issuedMedications,
-      draftMedications,
       hasNoMedication,
-      updated: updatedSet.has('management'),
     },
   }
 }

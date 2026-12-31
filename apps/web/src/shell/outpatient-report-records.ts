@@ -1,4 +1,4 @@
-import { outpatientReportStatus, type DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { outpatientReportStatus, type DoctorCaseDetail, type LaboratoryReport } from '@clinmesh/contracts/his'
 
 export type ReportRecord = { kind: 'laboratory' | 'examination' | 'imaging' | 'pathology'; title: string; request: NonNullable<DoctorCaseDetail['laboratoryRequests']>['requests'][number]
   | NonNullable<DoctorCaseDetail['examinationRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['imagingRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['pathologyRequests']>['requests'][number] }
@@ -10,6 +10,13 @@ export function reportRecords(detail: DoctorCaseDetail, locale: string): ReportR
     ...(detail.imagingRequests?.requests ?? []).map(request => ({ kind: 'imaging' as const, request, title: request.service.name })),
     ...(detail.pathologyRequests?.requests ?? []).map(request => ({ kind: 'pathology' as const, request, title: request.service.name })),
   ]
+}
+
+/** 检验报告一行能说清的结果：优先列异常项，没有异常时只在项目很少时列出。 */
+export function reportResultHighlights(results: LaboratoryReport['results']) {
+  const abnormal = results.filter(item => item.interpretation !== 'normal')
+  const shown = abnormal.length > 0 ? abnormal.slice(0, 3) : results.length <= 2 ? results : []
+  return { shown, moreAbnormal: abnormal.length > 0 ? abnormal.length - shown.length : 0, abnormal: abnormal.length > 0 }
 }
 
 export function reportRecordId(record: ReportRecord): string {

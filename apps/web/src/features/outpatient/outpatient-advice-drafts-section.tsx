@@ -11,36 +11,26 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { toast } from '@clinmesh/ui/components/toast'
 import { cn } from '@clinmesh/ui/lib/utils'
-import {
-  ArrowRightIcon,
-  BookOpenIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-  CircleAlertIcon,
-  GitCompareArrowsIcon,
-  HistoryIcon,
-  RotateCcwIcon,
-  ShieldAlertIcon,
-  Undo2Icon,
-} from 'lucide-react'
+import { ChevronRightIcon, CircleAlertIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type {
   ClinicalChangesetInvestigationKind,
   ClinicalChangesetView,
   EditGroupInput,
 } from '@clinmesh/contracts/clinical-proposal'
+import type { OutpatientAdviceCandidate } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { CaseLaboratoryCatalogSearch, ClinicalCatalog, ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import type { ClinicalChangesetController } from '../clinical-proposal/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { AdviceCandidatesList, matchCandidateDraft } from './advice-candidates.tsx'
+import { ADVICE_ADD_BUTTON_CLASS, ADVICE_LINK_BUTTON_CLASS, AdviceCode, AdviceDone, AdviceEvidence, AdviceItem } from './advice-row.tsx'
 import {
-  ADVICE_DRAFT_DOMAIN_ORDER,
   buildOutpatientAdviceDraftCards,
   buildOutpatientDismissedDraftCards,
   type AdviceDismissedDraftCardItem,
   type AdviceDraftCardItem,
-  type AdviceDraftDomain,
 } from './outpatient-advice-drafts-model.ts'
+import type { AdviceOverviewCandidateAnnotation, AdviceRuleOutGap } from './outpatient-advice-overview-model.ts'
 
 export interface AdviceDraftLocateTarget {
   readonly section: 'record' | 'diagnosis' | 'laboratory' | 'prescription'
@@ -49,17 +39,18 @@ export interface AdviceDraftLocateTarget {
   readonly rowId?: string | undefined
 }
 
-function domainLabel(domain: AdviceDraftDomain, zh: boolean): string {
-  switch (domain) {
-    case 'diagnosis':
-      return zh ? '诊断' : 'Diagnosis'
-    case 'investigation':
-      return zh ? '检验检查' : 'Investigations'
-    case 'prescription':
-      return zh ? '处方' : 'Prescription'
-    case 'record':
-      return zh ? '病历录入' : 'Medical Record'
-  }
+/** 同一份待签变更按右栏位置取不同部分：顶部提醒、三个诊疗行、底部汇总。 */
+export type AdviceDraftsView = 'notices' | 'diagnosis' | 'investigation' | 'prescription' | 'summary'
+
+export interface AdviceDomainSuggestions {
+  readonly caseId: string
+  readonly pack: { readonly titleZh: string; readonly titleEn: string; readonly version: string }
+  readonly items: readonly OutpatientAdviceCandidate[]
+  readonly gaps?: readonly AdviceRuleOutGap[] | undefined
+  readonly annotations?: Readonly<Record<string, AdviceOverviewCandidateAnnotation>> | undefined
+  readonly detail: DoctorCaseDetail | undefined
+  readonly disabled: boolean
+  readonly addAllSlot?: HTMLElement | null | undefined
 }
 
 function precheckSourceLabel(source: string, zh: boolean): string {
@@ -70,8 +61,12 @@ function precheckSourceLabel(source: string, zh: boolean): string {
 }
 
 export function OutpatientAdviceDraftsSection({
+  view,
   items,
   dismissedItems = [],
+  suggestions,
+  changeset,
+  evidence,
   zh,
   disabled,
   onAdopt,
@@ -82,8 +77,13 @@ export function OutpatientAdviceDraftsSection({
   onRedoAdopted,
   onLocate,
 }: {
+  readonly view: AdviceDraftsView
   readonly items: readonly AdviceDraftCardItem[]
   readonly dismissedItems?: readonly AdviceDismissedDraftCardItem[] | undefined
+  readonly suggestions?: AdviceDomainSuggestions | undefined
+  readonly changeset?: ClinicalChangesetView | null | undefined
+  /** 待签诊断的依据，按行 ID 对应。 */
+  readonly evidence?: ReadonlyMap<string, AdviceOverviewCandidateAnnotation> | undefined
   readonly zh: boolean
   readonly disabled: boolean
   readonly onAdopt: (groupId: string, draftId: string) => void | Promise<unknown>
@@ -94,29 +94,14 @@ export function OutpatientAdviceDraftsSection({
   readonly onRedoAdopted?: ((item: AdviceDraftCardItem) => void | Promise<unknown>) | undefined
   readonly onLocate?: ((target: AdviceDraftLocateTarget) => void) | undefined
 }): React.JSX.Element | null {
-  const [filter, setFilter] = useState<'all' | AdviceDraftDomain>('all')
-  const [expandedGroups, setExpandedGroups] = useState<Partial<Record<AdviceDraftDomain, boolean>>>({})
   const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({})
-  const [dismissedDrawerOpen, setDismissedDrawerOpen] = useState(false)
+  const [openList, setOpenList] = useState<'adopted' | 'dismissed' | null>(null)
   const [conflictDialogItem, setConflictDialogItem] = useState<AdviceDraftCardItem | null>(null)
   const [blockedDialogItem, setBlockedDialogItem] = useState<AdviceDraftCardItem | null>(null)
   const [undoConfirmItem, setUndoConfirmItem] = useState<AdviceDraftCardItem | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
 
-  if (items.length === 0 && dismissedItems.length === 0) return null
-
   const effectiveDisabled = disabled || actionBusy
-
-  const filterChips: ReadonlyArray<{ key: 'all' | AdviceDraftDomain; label: string }> = [
-    { key: 'all', label: zh ? '全部' : 'All' },
-    { key: 'diagnosis', label: zh ? '诊断' : 'Dx' },
-    { key: 'investigation', label: zh ? '检验检查' : 'Orders' },
-    { key: 'prescription', label: zh ? '处方' : 'Rx' },
-    { key: 'record', label: zh ? '病历' : 'EMR' },
-  ]
-
-  const visibleDomains = filter === 'all' ? ADVICE_DRAFT_DOMAIN_ORDER : [filter]
-  const filteredItems = items.filter(item => filter === 'all' || item.domain === filter)
 
   const showActionError = (error: unknown) => {
     const message = error instanceof Error && error.message.trim().length > 0
@@ -217,467 +202,290 @@ export function OutpatientAdviceDraftsSection({
     }
   }
 
-  const renderStatusBadge = (item: AdviceDraftCardItem) => {
-    switch (item.status) {
-      case 'blocked':
-        return <Badge className="px-2 py-0.5 text-xs" variant="destructive">{zh ? '安全拦截' : 'Blocked'}</Badge>
-      case 'conflict':
-        return <Badge className="px-2 py-0.5 text-xs" variant="warning">{zh ? '手改冲突' : 'Conflict'}</Badge>
-      case 'stale':
-        return <Badge className="px-2 py-0.5 text-xs" variant="warning">{zh ? '待核对' : 'Review'}</Badge>
-      case 'adopted':
-        return <Badge className="px-2 py-0.5 text-xs" variant="success">{zh ? '已入中栏草稿' : 'In draft'}</Badge>
-      default:
-        return <Badge className="px-2 py-0.5 text-xs" variant="info">{zh ? '待采纳' : 'Pending'}</Badge>
-    }
+  const locateItem = (item: AdviceDraftCardItem) => onLocate?.({
+    section: item.section,
+    investigationKind: item.investigationKind,
+    fieldPath: item.fieldPath,
+    rowId: item.rowId,
+  })
+
+  const requestUndo = (item: AdviceDraftCardItem) => {
+    if (item.undoInfo?.wasDoctorEdited) setUndoConfirmItem(item)
+    else void executeUndo(item).catch(() => {})
   }
 
-  const cardAccentClass = (status: AdviceDraftCardItem['status']) => {
-    switch (status) {
-      case 'blocked':
-        return 'border-l-[3px] border-l-destructive'
-      case 'conflict':
-      case 'stale':
-        return 'border-l-[3px] border-l-warning bg-warning/5'
-      case 'adopted':
-        return 'border-l-[3px] border-l-success bg-success/5'
-      default:
-        return 'border-l-[3px] border-l-info'
-    }
-  }
-
-  return (
-    <section
-      aria-label={zh ? '待核对建议与草稿明细' : 'Pending suggestions and draft details'}
-      className="flex shrink-0 flex-col gap-2 pt-0.5"
-      data-testid="clinical-drafts-section"
+  const undoButton = (item: AdviceDraftCardItem) => item.undoInfo && onUndoAdopted ? (
+    <Button
+      agentResponsibility
+      className="h-6 px-1.5 text-xs text-muted-foreground"
+      data-testid={`draft-undo-btn-${item.id}`}
+      disabled={effectiveDisabled}
+      onClick={() => requestUndo(item)}
+      size="xs"
+      type="button"
+      variant="ghost"
     >
-      {items.length > 0 ? (
-        <>
-          <div className="flex items-center justify-between gap-2 px-0.5 text-xs font-semibold text-muted-foreground">
-            <span>
-              {zh ? '待核对建议 / 单轨草稿明细' : 'Suggestions & Single-Track Drafts'}（{items.length}）
-            </span>
-          </div>
+      {zh ? '撤销' : 'Undo'}
+    </Button>
+  ) : null
 
-          <div
-            aria-label={zh ? '按临床域筛选草稿明细' : 'Filter draft details by domain'}
-            className="flex flex-wrap gap-1.5"
-            role="group"
-          >
-            {filterChips.map(chip => {
-              const count = items.filter(item => chip.key === 'all' || item.domain === chip.key).length
-              const active = filter === chip.key
-              return (
-                <Button
-                  aria-pressed={active}
-                  className={cn(
-                    'h-6.5 gap-1 rounded-full px-2.5 text-xs',
-                    active
-                      ? 'border-info/50 bg-info/10 text-info hover:bg-info/15 hover:text-info'
-                      : 'text-muted-foreground',
-                  )}
-                  data-testid={`advice-drafts-filter-${chip.key}`}
-                  key={chip.key}
-                  onClick={() => {
-                    setFilter(chip.key)
-                    if (chip.key !== 'all') {
-                      setExpandedGroups(prev => ({ ...prev, [chip.key]: true }))
-                    }
-                  }}
-                  size="xs"
-                  type="button"
-                  variant="outline"
-                >
-                  <span>{chip.label}</span>
-                  {count > 0 ? <span className="font-semibold tabular-nums">{count}</span> : null}
-                </Button>
-              )
-            })}
-          </div>
+  const dismissButton = (item: AdviceDraftCardItem) => item.canDismiss && item.draftId ? (
+    <Button
+      agentResponsibility
+      className="h-6 px-1.5 text-xs text-muted-foreground"
+      data-testid={`draft-dismiss-btn-${item.draftId}`}
+      disabled={effectiveDisabled}
+      onClick={() => { void runDismissWithToast(item.groupId, item.draftId!, item.title).catch(() => {}) }}
+      size="xs"
+      type="button"
+      variant="ghost"
+    >
+      {zh ? '忽略' : 'Dismiss'}
+    </Button>
+  ) : null
 
-          {filteredItems.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-2.5 text-center text-xs text-muted-foreground">
-              {zh
-                ? `当前「${filter === 'all' ? '全部' : domainLabel(filter, true)}」分类暂无待核对草稿条目。`
-                : 'No active draft items in this category.'}
-            </div>
-          ) : (
-            visibleDomains.map(domain => {
-              const group = filteredItems.filter(item => item.domain === domain)
-              if (group.length === 0) return null
-              const blockedCount = group.filter(item => item.status === 'blocked').length
-              const conflictCount = group.filter(item => item.status === 'conflict' || item.status === 'stale').length
-              const pendingCount = group.filter(item => item.status === 'pending').length
-              const adoptedCount = group.filter(item => item.status === 'adopted').length
-              const hasAlert = blockedCount > 0 || conflictCount > 0
-              const isOpen = expandedGroups[domain] !== undefined
-                ? expandedGroups[domain]
-                : (hasAlert || filter === domain)
+  const locateButton = (item: AdviceDraftCardItem) => onLocate ? (
+    <Button className={ADVICE_LINK_BUTTON_CLASS} onClick={() => locateItem(item)} size="xs" type="button" variant="link">
+      {zh ? '去核对' : 'Inspect'}
+    </Button>
+  ) : null
 
-              const groupBadge = blockedCount > 0
-                ? <Badge className="px-2 py-0.5 text-xs" variant="destructive">{zh ? `安全拦截 ${blockedCount}` : `Blocked ${blockedCount}`}</Badge>
-                : conflictCount > 0
-                  ? <Badge className="px-2 py-0.5 text-xs" variant="warning">{zh ? `需核对 ${conflictCount}` : `Review ${conflictCount}`}</Badge>
-                  : pendingCount > 0
-                    ? <Badge className="px-2 py-0.5 text-xs" variant="info">{zh ? `待采纳 ${pendingCount}` : `Pending ${pendingCount}`}</Badge>
-                    : <Badge className="px-2 py-0.5 text-xs" variant="success">{zh ? `已入草稿 ${adoptedCount}` : `Draft ${adoptedCount}`}</Badge>
-
-              return (
-                <section
-                  className={cn(
-                    'overflow-hidden rounded-lg border bg-card',
-                    blockedCount > 0
-                      ? 'border-destructive/45'
-                      : conflictCount > 0
-                        ? 'border-warning/50'
-                        : 'border-border',
-                  )}
-                  data-group-open={isOpen ? 'true' : 'false'}
-                  data-testid={`draft-group-${domain}`}
-                  key={domain}
-                >
-                  <Button
-                    aria-expanded={isOpen}
-                    className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left text-[13px] font-semibold text-foreground hover:bg-muted/40"
-                    data-testid={`draft-group-toggle-${domain}`}
-                    onClick={() => setExpandedGroups(prev => ({ ...prev, [domain]: !isOpen }))}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      {isOpen
-                        ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                        : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
-                      <span className="truncate">{domainLabel(domain, zh)}（{group.length}）</span>
-                    </span>
-                    <span className="shrink-0">{groupBadge}</span>
-                  </Button>
-
-                  {isOpen ? (
-                    <div className="flex flex-col gap-2 border-t border-border/70 bg-muted/20 p-2">
-                      {group.map(item => {
-                        const isEvOpen = Boolean(expandedEvidence[item.id])
-                        const hasEvidence = Boolean(
-                          item.evidenceSections?.rationale
-                          || (item.evidenceSections?.caseBasis?.length ?? 0) > 0
-                          || item.evidenceSections?.guidelineRef
-                          || item.citation,
-                        )
-                        return (
-                          <article
-                            className={cn(
-                              'flex flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-[12.5px] transition-colors',
-                              cardAccentClass(item.status),
-                            )}
-                            data-draft-status={item.status}
-                            data-testid={`advice-draft-card-${item.id}`}
-                            key={item.id}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-foreground">
-                                {item.title}
-                                {item.code ? (
-                                  <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">
-                                    ({item.code})
-                                  </span>
-                                ) : null}
-                              </div>
-                              <div className="shrink-0">{renderStatusBadge(item)}</div>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge className="px-1.5 py-0 text-[11px]" variant="secondary">{item.domainTag}</Badge>
-                              <Badge className="px-1.5 py-0 text-[11px]" variant="outline">{item.sourceLabel}</Badge>
-                              {item.sourceCatalogLabel ? (
-                                <Badge className="px-1.5 py-0 text-[11px]" variant="outline">{item.sourceCatalogLabel}</Badge>
-                              ) : null}
-                              {item.referencePriceText ? (
-                                <Badge className="px-1.5 py-0 text-[11px] tabular-nums" variant="secondary">
-                                  {item.referencePriceText}
-                                </Badge>
-                              ) : null}
-                            </div>
-
-                            <div className="rounded-md border border-border/80 bg-muted/40 px-2.5 py-1.5 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap">
-                              {item.preview}
-                            </div>
-
-                            {item.catalogUnavailableHint ? (
-                              <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-dashed border-warning/40 bg-warning/10 px-2 py-1.5 text-xs text-warning">
-                                <span className="min-w-0 flex-1">{item.catalogUnavailableHint}</span>
-                                {onLocate ? (
-                                  <Button
-                                    className="h-6 shrink-0 px-2 text-xs text-warning"
-                                    onClick={() => onLocate({
-                                      section: item.section,
-                                      investigationKind: item.investigationKind,
-                                    })}
-                                    size="xs"
-                                    type="button"
-                                    variant="ghost"
-                                  >
-                                    {zh ? '去目录手动选' : 'Pick in catalog'}
-                                  </Button>
-                                ) : null}
-                              </div>
-                            ) : null}
-
-                            {item.trackConflictText ? (
-                              <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs text-warning">
-                                <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                                <span>{item.trackConflictText}</span>
-                              </div>
-                            ) : null}
-
-                            {item.alertText ? (
-                              <div
-                                className={cn(
-                                  'flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-xs leading-relaxed',
-                                  item.status === 'blocked'
-                                    ? 'border-destructive/35 bg-destructive/10 text-destructive'
-                                    : 'border-warning/40 bg-warning/10 text-warning',
-                                )}
-                              >
-                                <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                                <span>{item.alertText}</span>
-                              </div>
-                            ) : null}
-
-                            {isEvOpen && hasEvidence ? (
-                              <div
-                                className="flex flex-col gap-1 rounded-r-md border-l-2 border-info/50 bg-muted/30 px-2.5 py-1.5 text-xs leading-relaxed text-muted-foreground"
-                                data-testid={`draft-evidence-${item.id}`}
-                              >
-                                {item.evidenceSections?.rationale ? (
-                                  <p className="m-0">
-                                    <strong className="text-foreground">{zh ? '推荐理由：' : 'Rationale: '}</strong>
-                                    {item.evidenceSections.rationale}
-                                  </p>
-                                ) : null}
-                                {(item.evidenceSections?.caseBasis?.length ?? 0) > 0 ? (
-                                  <div>
-                                    <strong className="text-foreground">{zh ? '病例依据：' : 'Case basis: '}</strong>
-                                    <span>{item.evidenceSections!.caseBasis!.join('；')}</span>
-                                  </div>
-                                ) : null}
-                                {(item.evidenceSections?.guidelineRef ?? item.citation) ? (
-                                  <p className="m-0">
-                                    <strong className="text-foreground">{zh ? '指南参考：' : 'Guideline: '}</strong>
-                                    {item.evidenceSections?.guidelineRef ?? item.citation}
-                                  </p>
-                                ) : null}
-                              </div>
-                            ) : null}
-
-                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                              <div className="flex items-center gap-1">
-                                {hasEvidence ? (
-                                  <Button
-                                    aria-expanded={isEvOpen}
-                                    className="h-6.5 px-2 text-xs text-muted-foreground"
-                                    data-testid={`draft-evidence-toggle-${item.id}`}
-                                    onClick={() => setExpandedEvidence(prev => ({ ...prev, [item.id]: !prev[item.id] }))}
-                                    size="xs"
-                                    type="button"
-                                    variant="ghost"
-                                  >
-                                    <BookOpenIcon aria-hidden="true" className="size-3" />
-                                    {isEvOpen ? (zh ? '收起依据' : 'Hide') : (zh ? '依据' : 'Source')}
-                                  </Button>
-                                ) : null}
-                                {onLocate ? (
-                                  <Button
-                                    className="h-6.5 px-2 text-xs text-muted-foreground"
-                                    onClick={() => onLocate({
-                                      section: item.section,
-                                      investigationKind: item.investigationKind,
-                                      fieldPath: item.fieldPath,
-                                      rowId: item.rowId,
-                                    })}
-                                    size="xs"
-                                    type="button"
-                                    variant="ghost"
-                                  >
-                                    {zh ? '定位中栏' : 'Locate'}
-                                  </Button>
-                                ) : null}
-                              </div>
-
-                              <div className="flex items-center gap-1">
-                                {item.canDismiss && item.draftId ? (
-                                  <Button
-                                    agentResponsibility
-                                    className="h-6.5 px-2 text-xs"
-                                    data-testid={`draft-dismiss-btn-${item.draftId}`}
-                                    disabled={effectiveDisabled}
-                                    onClick={() => { void runDismissWithToast(item.groupId, item.draftId!, item.title).catch(() => {}) }}
-                                    size="xs"
-                                    type="button"
-                                    variant="ghost"
-                                  >
-                                    {zh ? '忽略' : 'Dismiss'}
-                                  </Button>
-                                ) : null}
-                                {item.status === 'conflict' && item.conflictResolution && onResolveConflict ? (
-                                  <Button
-                                    className="h-6.5 gap-1 border-warning/50 bg-warning/10 px-2 text-xs text-warning hover:bg-warning/15 hover:text-warning"
-                                    data-testid={`draft-conflict-btn-${item.draftId ?? item.id}`}
-                                    disabled={effectiveDisabled}
-                                    onClick={() => setConflictDialogItem(item)}
-                                    size="xs"
-                                    type="button"
-                                    variant="outline"
-                                  >
-                                    <GitCompareArrowsIcon aria-hidden="true" className="size-3" />
-                                    {zh ? '对比处理' : 'Compare'}
-                                  </Button>
-                                ) : null}
-                                {item.status === 'blocked' && (item.precheckIssues?.length ?? 0) > 0 ? (
-                                  <Button
-                                    className="h-6.5 gap-1 border-destructive/40 bg-destructive/10 px-2 text-xs text-destructive hover:bg-destructive/15 hover:text-destructive"
-                                    data-testid={`draft-blocked-btn-${item.draftId ?? item.id}`}
-                                    onClick={() => setBlockedDialogItem(item)}
-                                    size="xs"
-                                    type="button"
-                                    variant="outline"
-                                  >
-                                    <ShieldAlertIcon aria-hidden="true" className="size-3" />
-                                    {zh ? '查看拦截原因' : 'View reason'}
-                                  </Button>
-                                ) : null}
-                                {item.canAdopt && item.draftId ? (
-                                  <Button
-                                    agentResponsibility
-                                    className="h-6.5 gap-1 px-2 text-xs"
-                                    data-testid={`draft-adopt-btn-${item.draftId}`}
-                                    disabled={effectiveDisabled}
-                                    onClick={() => { void Promise.resolve(onAdopt(item.groupId, item.draftId!)).catch(showActionError) }}
-                                    size="xs"
-                                    type="button"
-                                    variant="default"
-                                  >
-                                    <CheckIcon aria-hidden="true" className="size-3" />
-                                    {zh ? '采纳' : 'Adopt'}
-                                  </Button>
-                                ) : null}
-                                {item.status === 'adopted' && item.undoInfo && onUndoAdopted ? (
-                                  <Button
-                                    agentResponsibility
-                                    className="h-6.5 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
-                                    data-testid={`draft-undo-btn-${item.id}`}
-                                    disabled={effectiveDisabled}
-                                    onClick={() => {
-                                      if (item.undoInfo?.wasDoctorEdited) {
-                                        setUndoConfirmItem(item)
-                                      } else {
-                                        void executeUndo(item).catch(() => {})
-                                      }
-                                    }}
-                                    size="xs"
-                                    type="button"
-                                    variant="ghost"
-                                  >
-                                    <Undo2Icon aria-hidden="true" className="size-3" />
-                                    {zh ? '撤销' : 'Undo'}
-                                  </Button>
-                                ) : null}
-                                {item.status === 'adopted' && onLocate ? (
-                                  <Button
-                                    className="h-6.5 gap-1 border-info/40 bg-info/10 px-2 text-xs text-info hover:bg-info/15 hover:text-info"
-                                    onClick={() => onLocate({
-                                      section: item.section,
-                                      investigationKind: item.investigationKind,
-                                      fieldPath: item.fieldPath,
-                                      rowId: item.rowId,
-                                    })}
-                                    size="xs"
-                                    type="button"
-                                    variant="outline"
-                                  >
-                                    {zh ? '去核对' : 'Inspect'}
-                                    <ArrowRightIcon aria-hidden="true" className="size-3" />
-                                  </Button>
-                                ) : null}
-                              </div>
-                            </div>
-                          </article>
-                        )
-                      })}
-                    </div>
-                  ) : null}
-                </section>
-              )
-            })
-          )}
-        </>
-      ) : null}
-
-      {/* Dismissed Suggestions History Drawer (same-visit server-backed restore) */}
-      {dismissedItems.length > 0 ? (
-        <section
-          className="overflow-hidden rounded-lg border border-dashed border-border bg-muted/20"
-          data-testid="dismissed-drafts-drawer"
-        >
+  const renderNotice = (item: AdviceDraftCardItem) => {
+    const blocked = item.status === 'blocked'
+    const name = item.fieldLabel ?? item.title
+    const hasBlockedDialog = blocked && (item.precheckIssues?.length ?? 0) > 0
+    const hasConflictDialog = !blocked && Boolean(item.conflictResolution && onResolveConflict)
+    return (
+      <div
+        className={cn(
+          'mx-3.5 mb-2 flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs leading-relaxed',
+          blocked ? 'border-destructive/35 bg-destructive/10 text-destructive' : 'border-warning/40 bg-warning/10 text-warning',
+        )}
+        data-draft-status={item.status}
+        data-testid={`advice-draft-card-${item.id}`}
+        key={item.id}
+      >
+        <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+        <p className="m-0 min-w-0 flex-1 break-words">
+          <strong className="block">
+            {blocked ? (zh ? `${name}已拦截` : `${name} blocked`) : (zh ? `${name}有冲突` : `${name} conflicts`)}
+          </strong>
+          {item.alertText}
+        </p>
+        {hasConflictDialog ? (
           <Button
-            aria-expanded={dismissedDrawerOpen}
-            className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:bg-muted/40 hover:text-foreground"
-            data-testid="dismissed-drafts-toggle"
-            onClick={() => setDismissedDrawerOpen(prev => !prev)}
-            size="sm"
+            className="h-6 px-1.5 text-xs text-warning"
+            data-testid={`draft-conflict-btn-${item.draftId ?? item.id}`}
+            disabled={effectiveDisabled}
+            onClick={() => setConflictDialogItem(item)}
+            size="xs"
             type="button"
             variant="ghost"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <HistoryIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              <span>{zh ? `已忽略的建议（${dismissedItems.length}）` : `Dismissed suggestions (${dismissedItems.length})`}</span>
-            </span>
-            {dismissedDrawerOpen
-              ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0" />}
+            {zh ? '对比处理' : 'Compare'}
           </Button>
-          {dismissedDrawerOpen ? (
-            <div className="flex flex-col gap-1.5 border-t border-border/60 p-2">
-              {dismissedItems.map(entry => (
-                <div
-                  className="flex items-start justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 py-2 text-xs"
-                  data-testid={`dismissed-draft-row-${entry.draftId}`}
-                  key={entry.id}
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge className="px-1.5 py-0 text-[10px]" variant="secondary">{entry.domainTag}</Badge>
-                      <span className="font-medium text-foreground">
-                        {entry.title}
-                        {entry.code ? <span className="ml-1 font-mono text-[11px] font-normal text-muted-foreground">({entry.code})</span> : null}
-                      </span>
-                    </div>
-                    <p className="m-0 line-clamp-2 text-muted-foreground">{entry.preview}</p>
-                  </div>
-                  {onRestore ? (
-                    <Button
-                      agentResponsibility
-                      className="h-6.5 shrink-0 gap-1 px-2 text-xs"
-                      data-testid={`restore-dismissed-btn-${entry.draftId}`}
-                      disabled={effectiveDisabled}
-                      onClick={() => { void runRestoreWithToast(entry.groupId, entry.draftId, entry.title).catch(() => {}) }}
-                      size="xs"
-                      type="button"
-                      variant="outline"
-                    >
-                      <RotateCcwIcon aria-hidden="true" className="size-3" />
-                      {zh ? '恢复建议' : 'Restore'}
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
+        ) : hasBlockedDialog ? (
+          <Button
+            className="h-6 px-1.5 text-xs text-destructive"
+            data-testid={`draft-blocked-btn-${item.draftId ?? item.id}`}
+            onClick={() => setBlockedDialogItem(item)}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            {zh ? '查看原因' : 'View reason'}
+          </Button>
+        ) : (
+          <span className="flex shrink-0 items-center">{dismissButton(item)}{locateButton(item)}</span>
+        )}
+      </div>
+    )
+  }
 
-      {/* S1 Conflict Resolution Dialog: Doctor manual edit vs Agent draft */}
+  const renderDraft = (item: AdviceDraftCardItem) => {
+    const note = item.rowId ? evidence?.get(item.rowId) : undefined
+    const sections = item.evidenceSections
+    const caseBasis = sections?.caseBasis ?? []
+    const guideline = sections?.guidelineRef ?? item.citation
+    const hasEvidence = Boolean(sections?.rationale || caseBasis.length > 0 || guideline)
+    const evidenceOpen = Boolean(expandedEvidence[item.id])
+    return (
+      <AdviceItem
+        aside={item.status === 'adopted' ? (
+          <>
+            {undoButton(item)}
+            <AdviceDone>{zh ? '待签' : 'To sign'}</AdviceDone>
+          </>
+        ) : item.status === 'stale' ? (
+          <>
+            {dismissButton(item)}
+            <span className="text-warning">{zh ? '资料已变化' : 'Outdated'}</span>
+          </>
+        ) : (
+          <>
+            {dismissButton(item)}
+            {item.canAdopt && item.draftId ? (
+              <Button
+                agentResponsibility
+                className={ADVICE_ADD_BUTTON_CLASS}
+                data-testid={`draft-adopt-btn-${item.draftId}`}
+                disabled={effectiveDisabled}
+                onClick={() => { void Promise.resolve(onAdopt(item.groupId, item.draftId!)).catch(showActionError) }}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                {zh ? '加入' : 'Add'}
+              </Button>
+            ) : null}
+          </>
+        )}
+        key={item.id}
+        status={item.status}
+        testId={`advice-draft-card-${item.id}`}
+        title={<>{item.title}<AdviceCode code={item.code} /></>}
+      >
+        <p className="m-0 break-words whitespace-pre-wrap">
+          {[item.preview, item.sourceCatalogLabel, item.referencePriceText].filter(Boolean).join(' · ')}
+        </p>
+        {item.trackConflictText ? <p className="m-0 text-warning">{item.trackConflictText}</p> : null}
+        {item.alertText ? <p className="m-0 text-warning">{item.alertText}</p> : null}
+        {item.catalogUnavailableHint ? <p className="m-0 text-warning">{item.catalogUnavailableHint}</p> : null}
+        <AdviceEvidence missingEvidence={note?.missingEvidence} rationale={note?.rationale} zh={zh} />
+        {evidenceOpen && hasEvidence ? (
+          <div className="flex flex-col gap-0.5" data-testid={`draft-evidence-${item.id}`}>
+            {sections?.rationale ? <p className="m-0"><strong className="font-medium text-foreground">{zh ? '推荐理由：' : 'Rationale: '}</strong>{sections.rationale}</p> : null}
+            {caseBasis.length > 0 ? <p className="m-0"><strong className="font-medium text-foreground">{zh ? '病例依据：' : 'Case basis: '}</strong><span>{caseBasis.join('；')}</span></p> : null}
+            {guideline ? <p className="m-0"><strong className="font-medium text-foreground">{zh ? '指南参考：' : 'Guideline: '}</strong><span>{guideline}</span></p> : null}
+          </div>
+        ) : null}
+        <div className="-ml-1 flex flex-wrap items-center">
+          {hasEvidence ? (
+            <Button
+              aria-expanded={evidenceOpen}
+              className={ADVICE_LINK_BUTTON_CLASS}
+              data-testid={`draft-evidence-toggle-${item.id}`}
+              onClick={() => setExpandedEvidence(prev => ({ ...prev, [item.id]: !prev[item.id] }))}
+              size="xs"
+              type="button"
+              variant="link"
+            >
+              {evidenceOpen ? (zh ? '收起依据' : 'Hide evidence') : (zh ? '依据' : 'Evidence')}
+            </Button>
+          ) : null}
+          {item.catalogUnavailableHint && onLocate ? (
+            <Button className={ADVICE_LINK_BUTTON_CLASS} onClick={() => locateItem(item)} size="xs" type="button" variant="link">
+              {zh ? '去目录手动选' : 'Pick in catalog'}
+            </Button>
+          ) : locateButton(item)}
+        </div>
+      </AdviceItem>
+    )
+  }
+
+  const renderDomain = (domain: 'diagnosis' | 'investigation' | 'prescription') => {
+    const domainItems = items.filter(item => item.domain === domain && (item.status === 'pending' || item.status === 'stale' || item.status === 'adopted'))
+    const claimed = new Set(suggestions?.items.flatMap(candidate => {
+      const match = matchCandidateDraft(candidate, domainItems, changeset)
+      return match ? [match.id] : []
+    }))
+    return (
+      <>
+        {suggestions ? (
+          <AdviceCandidatesList
+            {...suggestions}
+            disabled={suggestions.disabled || effectiveDisabled}
+            draftItems={domainItems}
+            onLocate={onLocate ? locateItem : undefined}
+            onOpenInvestigations={onLocate ? () => onLocate({ section: 'laboratory' }) : undefined}
+            onUndo={onUndoAdopted ? requestUndo : undefined}
+            zh={zh}
+          />
+        ) : null}
+        {domainItems.filter(item => !claimed.has(item.id)).map(renderDraft)}
+        {items.filter(item => item.domain === domain && item.status === 'blocked').map(item => (
+          <AdviceItem aside={<span className="text-destructive">{zh ? '已拦截' : 'Blocked'}</span>} key={item.id} title={item.title} />
+        ))}
+      </>
+    )
+  }
+
+  const renderSummary = () => {
+    const record = items.filter(item => item.domain === 'record')
+    const toReview = record.filter(item => item.status === 'pending' || item.status === 'stale').length
+    const adopted = record.filter(item => item.status === 'adopted')
+    if (toReview + adopted.length + dismissedItems.length === 0) return null
+    const listToggle = (list: 'adopted' | 'dismissed', label: string) => (
+      <Button
+        aria-expanded={openList === list}
+        className="h-7 gap-0.5 px-0 text-xs text-muted-foreground hover:bg-transparent aria-expanded:bg-transparent"
+        data-testid={`${list}-drafts-toggle`}
+        onClick={() => setOpenList(current => current === list ? null : list)}
+        size="xs"
+        type="button"
+        variant="ghost"
+      >
+        {label}
+        <ChevronRightIcon aria-hidden="true" className={cn('size-3', openList === list && 'rotate-90')} />
+      </Button>
+    )
+    return (
+      <div className="border-t border-border px-3.5 py-1.5" data-testid="advice-drafts-summary">
+        <div className="flex flex-wrap items-center gap-x-4">
+          {toReview > 0 ? (
+            <Button
+              className="h-7 gap-0.5 px-0 text-xs text-muted-foreground hover:bg-transparent"
+              data-testid="record-drafts-link"
+              disabled={!onLocate}
+              onClick={() => onLocate?.({ section: 'record' })}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              {zh ? `病历 ${toReview} 条待核对` : `${toReview} EMR drafts to review`}
+              <ChevronRightIcon aria-hidden="true" className="size-3" />
+            </Button>
+          ) : null}
+          {adopted.length > 0 ? listToggle('adopted', zh ? `病历已采纳 ${adopted.length} 条` : `${adopted.length} EMR drafts adopted`) : null}
+          {dismissedItems.length > 0 ? listToggle('dismissed', zh ? `已忽略 ${dismissedItems.length} 条` : `${dismissedItems.length} dismissed`) : null}
+        </div>
+        {openList === 'adopted' ? adopted.map(item => (
+          <AdviceItem aside={undoButton(item)} key={item.id} title={item.fieldLabel ?? item.title} />
+        )) : null}
+        {openList === 'dismissed' ? dismissedItems.map(entry => (
+          <AdviceItem
+            aside={onRestore ? (
+              <Button
+                agentResponsibility
+                className="h-6 px-1.5 text-xs text-info"
+                data-testid={`restore-dismissed-btn-${entry.draftId}`}
+                disabled={effectiveDisabled}
+                onClick={() => { void runRestoreWithToast(entry.groupId, entry.draftId, entry.title).catch(() => {}) }}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                {zh ? '恢复' : 'Restore'}
+              </Button>
+            ) : undefined}
+            key={entry.id}
+            testId={`dismissed-draft-row-${entry.draftId}`}
+            title={<>{entry.title}<AdviceCode code={entry.code} /></>}
+          >
+            <p className="m-0 line-clamp-2">{entry.domainTag} · {entry.preview}</p>
+          </AdviceItem>
+        )) : null}
+      </div>
+    )
+  }
+
+  return (
+    <>
+      {view === 'notices' ? items.filter(item => item.status === 'blocked' || item.status === 'conflict').map(renderNotice)
+        : view === 'summary' ? renderSummary()
+          : renderDomain(view)}
+
+      {/* 手改冲突：默认保留医生内容 */}
       <AlertDialog
         onOpenChange={open => { if (!open) setConflictDialogItem(null) }}
         open={conflictDialogItem !== null}
@@ -696,8 +504,8 @@ export function OutpatientAdviceDraftsSection({
             </AlertDialogTitle>
             <AlertDialogDescription>
               {zh
-                ? '检测到中栏该字段存在医生手改内容。请选择将智能体建议追加至末尾，或覆盖当前内容（绝不静默覆盖）。'
-                : 'Manual clinician edits detected in this field. Choose whether to append or overwrite.'}
+                ? '检测到中栏该字段存在医生手改内容。默认保留您的内容；也可以把建议追加到末尾，或用建议覆盖。'
+                : 'Manual clinician edits detected in this field. Your text is kept by default; you may append or overwrite.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {conflictDialogItem?.conflictResolution ? (
@@ -718,6 +526,17 @@ export function OutpatientAdviceDraftsSection({
           ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel size="sm">{zh ? '取消' : 'Cancel'}</AlertDialogCancel>
+            <Button
+              agentResponsibility
+              data-testid="conflict-overwrite-btn"
+              disabled={effectiveDisabled}
+              onClick={() => { void handleResolveConflictAction('overwrite').catch(() => {}) }}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              {zh ? '覆盖为建议内容' : 'Overwrite'}
+            </Button>
             {conflictDialogItem?.conflictResolution?.canAppend ? (
               <Button
                 agentResponsibility
@@ -733,20 +552,24 @@ export function OutpatientAdviceDraftsSection({
             ) : null}
             <Button
               agentResponsibility
-              data-testid="conflict-overwrite-btn"
+              data-testid="conflict-keep-btn"
               disabled={effectiveDisabled}
-              onClick={() => { void handleResolveConflictAction('overwrite').catch(() => {}) }}
+              onClick={() => {
+                const target = conflictDialogItem
+                if (!target?.draftId) return
+                setConflictDialogItem(null)
+                void runDismissWithToast(target.groupId, target.draftId, target.title).catch(() => {})
+              }}
               size="sm"
               type="button"
-              variant="default"
             >
-              {zh ? '覆盖为建议内容' : 'Overwrite'}
+              {zh ? '保留我的' : 'Keep mine'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* S1 Safety Blocked Detail Dialog */}
+      {/* 安全拦截原因 */}
       <AlertDialog
         onOpenChange={open => { if (!open) setBlockedDialogItem(null) }}
         open={blockedDialogItem !== null}
@@ -824,7 +647,7 @@ export function OutpatientAdviceDraftsSection({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* S3 Undo Confirmation Dialog when doctor manually edited the adopted row */}
+      {/* 撤销医生改过的条目前确认 */}
       <AlertDialog
         onOpenChange={open => { if (!open) setUndoConfirmItem(null) }}
         open={undoConfirmItem !== null}
@@ -861,11 +684,15 @@ export function OutpatientAdviceDraftsSection({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </section>
+    </>
   )
 }
 
 export function OutpatientAdviceDraftsPanel({
+  view,
+  suggestions,
+  evidence,
+  withdrawnDraftIds,
   changeset,
   controller,
   adviceCitations,
@@ -878,14 +705,12 @@ export function OutpatientAdviceDraftsPanel({
   serviceLookupPending,
   locale,
   disabled,
-  onAdopt,
-  onDismiss,
-  onRestore,
-  onResolveConflict,
-  onUndoAdopted,
-  onRedoAdopted,
   onLocate,
 }: {
+  readonly view: AdviceDraftsView
+  readonly suggestions?: AdviceDomainSuggestions | undefined
+  readonly evidence?: ReadonlyMap<string, AdviceOverviewCandidateAnnotation> | undefined
+  readonly withdrawnDraftIds?: ReadonlySet<string> | undefined
   readonly changeset: ClinicalChangesetView | null | undefined
   readonly controller?: ClinicalChangesetController | undefined
   readonly adviceCitations?: ReadonlyMap<string, string> | undefined
@@ -898,12 +723,6 @@ export function OutpatientAdviceDraftsPanel({
   readonly serviceLookupPending?: Readonly<Partial<Record<ClinicalChangesetInvestigationKind, boolean>>> | undefined
   readonly locale: WorkspaceLocale
   readonly disabled: boolean
-  readonly onAdopt?: ((groupId: string, draftId: string) => void | Promise<unknown>) | undefined
-  readonly onDismiss?: ((groupId: string, draftId: string) => void | Promise<unknown>) | undefined
-  readonly onRestore?: ((groupId: string, draftId: string) => void | Promise<unknown>) | undefined
-  readonly onResolveConflict?: ((item: AdviceDraftCardItem, mode: 'append' | 'overwrite') => void | Promise<unknown>) | undefined
-  readonly onUndoAdopted?: ((item: AdviceDraftCardItem) => void | Promise<unknown>) | undefined
-  readonly onRedoAdopted?: ((item: AdviceDraftCardItem) => void | Promise<unknown>) | undefined
   readonly onLocate?: ((target: AdviceDraftLocateTarget) => void) | undefined
 }): React.JSX.Element | null {
   const lookup = useMemo(() => ({
@@ -919,15 +738,15 @@ export function OutpatientAdviceDraftsPanel({
   }), [adviceCitations, catalog, detail, workingDocument, laboratoryCatalog, resolvedLaboratoryItems, locale, serviceNames, serviceLookupPending])
 
   const items = useMemo(
-    () => buildOutpatientAdviceDraftCards(changeset, lookup),
-    [changeset, lookup],
+    () => buildOutpatientAdviceDraftCards(changeset, lookup).filter(item => !item.draftId || !withdrawnDraftIds?.has(item.draftId)),
+    [changeset, lookup, withdrawnDraftIds],
   )
   const dismissedItems = useMemo(
     () => buildOutpatientDismissedDraftCards(changeset, lookup),
     [changeset, lookup],
   )
 
-  const handleResolveConflict = onResolveConflict ?? (controller ? async (item: AdviceDraftCardItem, mode: 'append' | 'overwrite') => {
+  const handleResolveConflict = controller ? async (item: AdviceDraftCardItem, mode: 'append' | 'overwrite') => {
     if (!item.conflictResolution || !item.draftId) return
     const { fieldPath, currentValue, proposedValue } = item.conflictResolution
     const nextValue = mode === 'append' && currentValue.length > 0
@@ -944,9 +763,9 @@ export function OutpatientAdviceDraftsPanel({
         adoptedFromDraftId: item.draftId,
       }],
     }])
-  } : undefined)
+  } : undefined
 
-  const handleUndoAdopted = onUndoAdopted ?? (controller ? async (item: AdviceDraftCardItem) => {
+  const handleUndoAdopted = controller ? async (item: AdviceDraftCardItem) => {
     if (!item.undoInfo) return
     const { undoInfo } = item
     if (undoInfo.kind === 'delete-row' && undoInfo.rowId) {
@@ -980,9 +799,9 @@ export function OutpatientAdviceDraftsPanel({
         operations: [{ kind: 'clear', fieldPath: undoInfo.fieldPath }],
       }])
     }
-  } : undefined)
+  } : undefined
 
-  const handleRedoAdopted = onRedoAdopted ?? (controller ? async (item: AdviceDraftCardItem) => {
+  const handleRedoAdopted = controller ? async (item: AdviceDraftCardItem) => {
     if (!item.undoInfo) return
     const { undoInfo } = item
     if (undoInfo.kind === 'delete-row' && undoInfo.rowId && undoInfo.rowSnapshot) {
@@ -1015,19 +834,23 @@ export function OutpatientAdviceDraftsPanel({
         operations: [{ kind: 'set', fieldPath: undoInfo.fieldPath, value: undoInfo.previousNoteValue }],
       }])
     }
-  } : undefined)
+  } : undefined
 
   return (
     <OutpatientAdviceDraftsSection
+      changeset={changeset}
+      evidence={evidence}
+      suggestions={suggestions}
+      view={view}
       disabled={disabled}
       dismissedItems={dismissedItems}
       items={items}
-      onAdopt={onAdopt ?? ((groupId, draftId) => controller?.adoptMutation.mutateAsync({ scope: 'entry', groupId, draftId }))}
-      onDismiss={onDismiss ?? ((groupId, draftId) => controller?.dismissMutation.mutateAsync({ mode: 'entries', groupId, draftIds: [draftId] }))}
+      onAdopt={(groupId, draftId) => controller?.adoptMutation.mutateAsync({ scope: 'entry', groupId, draftId })}
+      onDismiss={(groupId, draftId) => controller?.dismissMutation.mutateAsync({ mode: 'entries', groupId, draftIds: [draftId] })}
       onLocate={onLocate}
       onRedoAdopted={handleRedoAdopted}
       onResolveConflict={handleResolveConflict}
-      onRestore={onRestore ?? (controller ? (groupId, draftId) => controller.restoreMutation.mutateAsync({ groupId, draftIds: [draftId] }) : undefined)}
+      onRestore={controller ? (groupId, draftId) => controller.restoreMutation.mutateAsync({ groupId, draftIds: [draftId] }) : undefined}
       onUndoAdopted={handleUndoAdopted}
       zh={locale === 'zh-CN'}
     />

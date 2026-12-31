@@ -2,6 +2,8 @@
 
 Status: implemented
 
+四卡总览、按域筛选的草稿明细和可折叠操作台已由[门诊右栏分行](./2026-12-31-outpatient-advice-rows.md)取代；顶栏页签、专病伴随位置、指南抽屉、单轨草稿、同诊次恢复与懒加载预算仍以本记录为准。
+
 ## Problem
 
 门诊医生工作台右栏（`workspace-shell.tsx` + `advice-cards.tsx`）先前采用两行顶部标题加扁平白色卡片流，存在五处体验与信息架构短板：
