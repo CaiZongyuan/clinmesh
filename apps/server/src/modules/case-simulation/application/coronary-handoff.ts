@@ -1,3 +1,4 @@
+import type { ClinicalDocumentContent } from '@clinmesh/contracts/his'
 import {
   coronaryActiveRunSchema,
   type CoronaryActiveRun,
@@ -11,10 +12,27 @@ import type { ClinicalProposalPort } from '../../clinical-proposal/ports.ts'
 import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
 import type { IdentityPort, PatientChannelPort } from '../../identity/ports.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
-import { coronaryGoldenCases } from '../domain/coronary-golden-cases.ts'
+import type { CompiledAuthoredCase } from '../domain/authored-case-pack-compiler.ts'
+import { coronaryGoldenCases, isChestCt3dGoldenCase } from '../domain/coronary-golden-cases.ts'
 import { AuthoredCasePackError } from '../domain/errors.ts'
 import { HandoffRepository, type ActorHandoffRunRow, type Handoff } from '../infra/handoff-repository.ts'
+import type { ImagingPreparationService } from './imaging-preparation-service.ts'
 import type { SyntheticCaseVisitService } from './synthetic-case-visit-service.ts'
+
+const CHEST_CT_3D_INITIAL_DOCUMENT: ClinicalDocumentContent = {
+  allergyHistory: '否认已知药物及食物过敏史。',
+  assessment: '慢性刺激性咳嗽伴偶发痰中带血丝，待查。',
+  auxiliaryExamination: '暂无本院近期辅助检查结果，拟行胸部 CT 平扫进一步评估。',
+  chiefComplaint: '持续刺激性干咳三周伴偶发痰中带血丝。',
+  disposition: '完善胸部 CT 平扫检查，结合影像结果进一步明确病因并制定诊疗方案。',
+  familyHistory: '否认特殊遗传及传染病家族史。',
+  followUp: '胸部 CT 平扫回报后及时复诊评估，如出现咯血加重、胸痛或呼吸困难请随时急诊。',
+  historyOfPresentIllness: '患者 58 岁男性，3 周前无明显诱因出现持续性刺激性干咳，夜间及晨起略明显，偶见痰中带血丝，无明显高热、剧烈胸痛或喘憋，今来门诊进一步评估。',
+  menstrualHistory: '男性不适用。',
+  obstetricHistory: '既往婚育史无特殊。',
+  physicalExamination: '神志清楚，步入诊室，查体合作。体温 36.6℃，脉搏 78 次/分，呼吸 18 次/分，血压 138/84 mmHg，血氧饱和度 98%。双肺呼吸音清，未闻及明显干湿性啰音，心律齐，腹软无压痛。',
+  priorMedicalHistory: '原发性高血压病史，规律口服苯磺酸氨氯地平片 5 mg 每日一次，既往诊室血压约 142/86 mmHg。否认糖尿病、心脏病及胸部手术史。',
+}
 
 const investigationDraftLabelByKind = {
   laboratory: '检验申请',
@@ -35,6 +53,8 @@ export class CoronaryHandoff {
     readonly active: (scope: Handoff) => boolean,
     readonly patientChannel?: PatientChannelPort | undefined,
     readonly clinicalProposal?: ClinicalProposalPort | undefined,
+    readonly imagingPreparation?: ImagingPreparationService | undefined,
+    readonly dispatchPending?: (() => Promise<void>) | undefined,
   ) { this.repository = new HandoffRepository(db) }
 
   inspectCaseRunState(actor: ActorContext, outpatientCaseId: string | null): {
@@ -237,6 +257,309 @@ export class CoronaryHandoff {
       .map(row => this.#buildRunSummary(actor, row, false))
   }
 
+  #inspectExistingActiveRuns(
+    actor: ActorContext,
+    draftId: CoronarySelection['draftId'],
+    excludeCaseId?: string,
+    markCompletedFinished = false,
+  ): Array<{ row: ActorHandoffRunRow; summary: CoronaryActiveRun }> {
+    const existingRows = this.repository.listByActor(actor, 'active', draftId)
+      .filter(row => excludeCaseId === undefined || row.caseId !== excludeCaseId)
+    const activeExisting: Array<{ row: ActorHandoffRunRow; summary: CoronaryActiveRun }> = []
+    for (const row of existingRows) {
+      const summary = this.#buildRunSummary(actor, row, true)
+      if (summary.encounterStatus === 'completed') {
+        if (markCompletedFinished) this.repository.setStage(actor, row.caseId, 'finished')
+        continue
+      }
+      activeExisting.push({ row, summary })
+    }
+    return activeExisting
+  }
+
+  #assertActiveRunsCanProceed(
+    activeExisting: ReadonlyArray<{ row: ActorHandoffRunRow; summary: CoronaryActiveRun }>,
+    options?: { readonly restart?: boolean | undefined; readonly confirmPending?: boolean | undefined },
+  ): void {
+    if (activeExisting.length === 0) return
+    const primary = activeExisting[0]!
+    if (activeExisting.length > 1 || options?.restart !== true) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_ALREADY_ACTIVE',
+        '该病例已有进行中的体验，请选择继续上次或重新开始',
+        409,
+        { activeRun: primary.summary },
+      )
+    }
+    const pendingItems = activeExisting.flatMap(entry => entry.summary.pendingItems)
+    if (pendingItems.length > 0 && options?.confirmPending !== true) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_RESTART_CONFIRMATION_REQUIRED',
+        '这次体验还有未完成事项，请确认后再重新开始',
+        409,
+        { activeRun: primary.summary, pendingItems },
+      )
+    }
+  }
+
+  assertNoUnconfirmedActiveConflict(
+    actor: ActorContext,
+    selection: CoronarySelection,
+    options?: { readonly restart?: boolean | undefined; readonly confirmPending?: boolean | undefined },
+  ): void {
+    const activeExisting = this.#inspectExistingActiveRuns(actor, selection.draftId)
+    this.#assertActiveRunsCanProceed(activeExisting, options)
+  }
+
+  #resolveChestCt3dActors(actor: ActorContext): {
+    readonly adminActor: ActorContext
+    readonly doctorActor: ActorContext
+  } {
+    if (!this.diagnostics || !this.billing || !this.imagingPreparation) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_IMAGING_UNAVAILABLE',
+        '当前工作区未启用完整的门诊、放射或收费模块，无法启动三维影像演示病例',
+        409,
+      )
+    }
+    const scope = {
+      workspaceId: actor.workspaceId,
+      epoch: actor.epoch,
+      scenarioRunId: actor.scenarioRunId,
+    }
+    const adminActor = actor.roleCode === 'administrator'
+      ? actor
+      : this.identity.resolveSeededRoleActor?.(scope, 'administrator')
+    const doctorActor = actor.roleCode === 'outpatient-doctor'
+      ? actor
+      : this.identity.resolveSeededRoleActor?.(scope, 'outpatient-doctor')
+    if (adminActor === undefined || doctorActor === undefined) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_IMAGING_UNAVAILABLE',
+        '当前工作区缺少管理员或门诊医生演练岗位，无法启动三维影像演示病例',
+        409,
+      )
+    }
+    return { adminActor, doctorActor }
+  }
+
+  #resolveChestCt3dPrimaryDiagnosis(doctorActor: ActorContext) {
+    const diagnoses = this.outpatient.clinicalCatalog(doctorActor).diagnoses
+    const primary = diagnoses.find(item => item.id === 'diagnosis-cough')
+      ?? diagnoses.find(item => item.code === 'R05')
+    if (primary === undefined) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_CATALOG_CONFLICT',
+        '当前门诊诊断目录缺少主诊断 R05（咳嗽），无法完成三维影像病例准备',
+        409,
+      )
+    }
+    return primary
+  }
+
+  async preflightChestCt3d(actor: ActorContext, compiledCase: CompiledAuthoredCase): Promise<void> {
+    const { doctorActor } = this.#resolveChestCt3dActors(actor)
+    this.#resolveChestCt3dPrimaryDiagnosis(doctorActor)
+    const installed = await this.imagingPreparation!.isChestCtAssetInstalledForCase({
+      birthDate: compiledCase.definition.patient.birthDate,
+      gender: compiledCase.definition.patient.gender,
+      historyResources: compiledCase.goldenCase.externalHistory.visibleResources.map(item => ({
+        resource: item.resource,
+        sourceReference: item.sourceReference,
+      })),
+      indexEncounterReference: compiledCase.goldenCase.caseTruth.indexEncounterReference,
+      indexResources: compiledCase.goldenCase.caseTruth.hiddenResources.map(item => ({
+        resource: item.resource,
+        sourceReference: item.sourceReference,
+      })),
+      sourceHash: compiledCase.source.hash,
+    })
+    if (!installed) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_IMAGING_ASSET_NOT_INSTALLED',
+        '本地尚未安装胸部 CT 影像素材，请先运行 pnpm imaging:sync 安装后再启动三维影像演示病例',
+        409,
+      )
+    }
+  }
+
+  async completeChestCt3dDemoSetup(input: {
+    readonly actor: ActorContext
+    readonly syntheticCaseId: string
+    readonly outpatientCaseId: string
+    readonly encounterId: string
+  }): Promise<void> {
+    const { actor, syntheticCaseId, outpatientCaseId, encounterId } = input
+    const { adminActor, doctorActor } = this.#resolveChestCt3dActors(actor)
+    const diagnostics = this.diagnostics!
+    const billing = this.billing!
+    const imagingPreparation = this.imagingPreparation!
+
+    diagnostics.ensureBaselineServices?.()
+
+    // 1. 绑定本病例对应的胸部 CT 平扫（与胸片）影像素材
+    const currentPrep = imagingPreparation.getCasePreparation(adminActor, syntheticCaseId)
+    if (!currentPrep.bindings.some(binding => binding.examCode === 'chest-ct-plain')) {
+      await imagingPreparation.prepareBatch({
+        caseIds: [syntheticCaseId],
+        context: adminActor,
+        idempotencyKey: `chest-ct-3d-img-prep-${syntheticCaseId}`,
+      })
+    }
+    const verifiedPrep = imagingPreparation.getCasePreparation(adminActor, syntheticCaseId)
+    if (!verifiedPrep.bindings.some(binding => binding.examCode === 'chest-ct-plain')) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_IMAGING_ASSET_NOT_INSTALLED',
+        '本地尚未安装胸部 CT 影像素材，请先运行 pnpm imaging:sync 安装后再启动三维影像演示病例',
+        409,
+      )
+    }
+
+    // 2. 门诊医生接诊（归属发起医生；管理员发起时归属演示门诊医生）
+    let detail = this.outpatient.doctorCaseDetail(doctorActor, outpatientCaseId)
+    if (detail.status === 'awaiting-doctor') {
+      this.outpatient.startFirstVisit({
+        context: doctorActor,
+        encounterId,
+        expectedVersions: {
+          [`Encounter/${encounterId}`]: detail.encounter.versionId,
+          [`Task/${detail.taskId}`]: detail.taskVersion,
+        },
+        idempotencyKey: `chest-ct-3d-start-${syntheticCaseId}`,
+      })
+      detail = this.outpatient.doctorCaseDetail(doctorActor, outpatientCaseId)
+    }
+
+    // 3. 签署首版临床中性结构化病历（零隐藏诊断泄漏）
+    if ((detail.clinicalDocument?.signed.length ?? 0) === 0) {
+      const expectedVersions = { [`Encounter/${encounterId}`]: detail.encounter.versionId }
+      const saved = this.outpatient.saveClinicalDocumentDraft({
+        bypassChangesetOwnershipGuard: true,
+        context: doctorActor,
+        document: CHEST_CT_3D_INITIAL_DOCUMENT,
+        encounterId,
+        expectedDraftVersion: detail.clinicalDocument?.draft?.version ?? 0,
+        expectedVersions,
+        idempotencyKey: `chest-ct-3d-doc-draft-${syntheticCaseId}`,
+      }).data
+      const preview = this.outpatient.previewStructuredClinicalDocumentSign({
+        context: doctorActor,
+        encounterId,
+        expectedDraftVersion: saved.draftVersion,
+        expectedVersions,
+        idempotencyKey: `chest-ct-3d-doc-preview-${syntheticCaseId}`,
+      }).data
+      this.outpatient.signStructuredClinicalDocument({
+        commitToken: preview.commitToken,
+        context: doctorActor,
+        encounterId,
+        expectedVersions,
+        idempotencyKey: `chest-ct-3d-doc-sign-${syntheticCaseId}`,
+        previewId: preview.previewId,
+      })
+      detail = this.outpatient.doctorCaseDetail(doctorActor, outpatientCaseId)
+    }
+
+    // 4. 确认中性症状主诊断（R05 咳嗽）
+    if (detail.diagnosis?.confirmation === undefined) {
+      const primary = this.#resolveChestCt3dPrimaryDiagnosis(doctorActor)
+      const expectedVersions = { [`Encounter/${encounterId}`]: detail.encounter.versionId }
+      const draft = this.outpatient.saveDiagnosisDraft({
+        bypassChangesetOwnershipGuard: true,
+        context: doctorActor,
+        encounterId,
+        entries: [{ catalogItemId: primary.id, role: 'primary' }],
+        expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
+        expectedVersions,
+        idempotencyKey: `chest-ct-3d-diag-draft-${syntheticCaseId}`,
+      }).data
+      this.outpatient.confirmDiagnosis({
+        context: doctorActor,
+        encounterId,
+        expectedDraftVersion: draft.draftVersion,
+        expectedVersions,
+        idempotencyKey: `chest-ct-3d-diag-confirm-${syntheticCaseId}`,
+      })
+      detail = this.outpatient.doctorCaseDetail(doctorActor, outpatientCaseId)
+    }
+
+    // 5. 开立胸部 CT 平扫（imaging-chest-ct-plain）
+    let imagingState = diagnostics.imagingState(doctorActor, outpatientCaseId)
+    let ctRequest = imagingState.requests.find(
+      item => item.service.examCode === 'chest-ct-plain' && item.status !== 'cancelled',
+    )
+    if (ctRequest === undefined) {
+      const expectedVersions = { [`Encounter/${encounterId}`]: detail.encounter.versionId }
+      const draft = diagnostics.saveImagingDraft({
+        bypassChangesetOwnershipGuard: true,
+        context: doctorActor,
+        encounterId,
+        expectedDraftVersion: imagingState.draftVersion,
+        expectedVersions,
+        idempotencyKey: `chest-ct-3d-img-draft-${syntheticCaseId}`,
+        indication: '持续刺激性干咳三周伴偶发痰中带血丝，排查肺部病变',
+        serviceId: 'imaging-chest-ct-plain',
+      }).data
+      ctRequest = (await diagnostics.issueImagingRequest({
+        context: doctorActor,
+        encounterId,
+        expectedDraftVersion: draft.draftVersion,
+        expectedVersions,
+        idempotencyKey: `chest-ct-3d-img-issue-${syntheticCaseId}`,
+      })).data.request
+    }
+
+    // 6. 自动完成门诊放射预付费放行
+    if (ctRequest.status === 'issued') {
+      const cashier = this.#cashier(actor, outpatientCaseId)
+      const bill = billing.billingCase({
+        context: cashier,
+        caseId: outpatientCaseId,
+        page: 1,
+        pageSize: 100,
+      })
+      const charge = bill.charges.find(item => item.requestId === ctRequest!.id)
+      if (charge !== undefined && charge.status === 'billable' && charge.category === 'imaging') {
+        const payExpectedVersions = { [`ChargeItem/${charge.chargeItemId}`]: String(charge.chargeVersion) }
+        const preview = billing.previewPayment({
+          context: cashier,
+          caseId: outpatientCaseId,
+          category: charge.category,
+          chargeItemId: charge.chargeItemId,
+          expectedVersions: payExpectedVersions,
+          idempotencyKey: `chest-ct-3d-pay-preview-${charge.chargeItemId}`,
+          simulatorRule: 'success',
+        }).data
+        billing.confirmPayment({
+          commitToken: preview.commitToken,
+          context: cashier,
+          expectedVersions: payExpectedVersions,
+          idempotencyKey: `chest-ct-3d-pay-confirm-${charge.chargeItemId}`,
+          previewId: preview.previewId,
+        })
+      }
+    }
+
+    // 7. 派发放射 outbox 直至正式胸部 CT 平扫报告发布（含有效 studyId）
+    await this.dispatchPending?.()
+    imagingState = diagnostics.imagingState(doctorActor, outpatientCaseId)
+    ctRequest = imagingState.requests.find(
+      item => item.service.examCode === 'chest-ct-plain' && item.status !== 'cancelled',
+    )
+    if (
+      ctRequest === undefined
+      || ctRequest.status === 'generation-failed'
+      || (ctRequest.status !== 'reported' && ctRequest.status !== 'acknowledged')
+      || !ctRequest.report?.studyId
+    ) {
+      throw new AuthoredCasePackError(
+        'GOLDEN_CASE_IMAGING_REPORT_FAILED',
+        '胸部 CT 平扫报告生成失败，请核对本地影像素材安装状态（pnpm imaging:check）',
+        409,
+      )
+    }
+  }
+
   select(
     actor: ActorContext,
     current: SyntheticCaseInstance,
@@ -245,68 +568,51 @@ export class CoronaryHandoff {
   ): { previsitEntryPath?: string } | undefined {
     const { workspaceId, epoch, scenarioRunId } = actor
     const { caseId, activeBriefRevision } = current
-    const existingRows = this.repository.listByActor(actor, 'active', selection.draftId)
-      .filter(row => row.caseId !== caseId)
-
-    const activeExisting: Array<{ row: ActorHandoffRunRow; summary: CoronaryActiveRun }> = []
-    for (const row of existingRows) {
-      const summary = this.#buildRunSummary(actor, row, true)
-      if (summary.encounterStatus === 'completed') {
-        this.repository.setStage(actor, row.caseId, 'finished')
-        continue
-      }
-      activeExisting.push({ row, summary })
+    const activeExisting = this.#inspectExistingActiveRuns(actor, selection.draftId, caseId, true)
+    this.#assertActiveRunsCanProceed(activeExisting, options)
+    // Archive only this actor's existing active run(s) for the same draftId; never touch other cases or other actors.
+    for (const entry of activeExisting) {
+      this.repository.setStage(actor, entry.row.caseId, 'ended')
     }
 
-    if (activeExisting.length > 0) {
-      const primary = activeExisting[0]!
-      if (activeExisting.length > 1 || options?.restart !== true) {
-        throw new AuthoredCasePackError(
-          'GOLDEN_CASE_ALREADY_ACTIVE',
-          '该病例已有进行中的体验，请选择继续上次或重新开始',
-          409,
-          { activeRun: primary.summary },
-        )
-      }
-      const pendingItems = activeExisting.flatMap(entry => entry.summary.pendingItems)
-      if (pendingItems.length > 0 && options?.confirmPending !== true) {
-        throw new AuthoredCasePackError(
-          'GOLDEN_CASE_RESTART_CONFIRMATION_REQUIRED',
-          '这次体验还有未完成事项，请确认后再重新开始',
-          409,
-          { activeRun: primary.summary, pendingItems },
-        )
-      }
-      // Archive only this actor's existing active run(s) for the same draftId; never touch other cases or other actors.
-      for (const entry of activeExisting) {
-        this.repository.setStage(actor, entry.row.caseId, 'ended')
-      }
-    }
+    const instantCt = isChestCt3dGoldenCase(selection.draftId)
+    const normalizedSelection: CoronarySelection = instantCt
+      ? { ...selection, previsitMode: 'human', participation: 'human', handoff: selection.handoff ?? 'automatic' }
+      : selection
 
-    if (!this.repository.insert(actor, caseId, selection)) return undefined
-    if (selection.handoff !== 'automatic' || !activeBriefRevision) return undefined
-    const previsitMode = selection.previsitMode ?? selection.participation
+    if (!this.repository.insert(actor, caseId, normalizedSelection)) return undefined
+    if (normalizedSelection.handoff !== 'automatic' || !activeBriefRevision) return undefined
+    const previsitMode = instantCt ? 'human' : (normalizedSelection.previsitMode ?? normalizedSelection.participation)
     const scope = { workspaceId, epoch, scenarioRunId }
     const context = this.identity.resolveSystemActor({
       ...scope, actorId: 'system:simulation-registrar', operation: 'synthetic-case.start-outpatient-visit',
       resource: 'synthetic-case', systemScope: { requestId: caseId },
     })
     const choices = this.outpatient.registrationCatalog(context)
-    const departmentId = choices.departments.find(item => item.id === 'department-cardiology' || item.nameZh === '心血管内科')?.id
-      ?? choices.departments[0]!.id
-    const locationId = choices.locations.find(item => item.id === 'location-outpatient-cardiology-302')?.id
-      ?? choices.locations[0]!.id
+    const departmentId = instantCt
+      ? (choices.departments.find(item => item.id === 'department-general-medicine')?.id ?? choices.departments[0]!.id)
+      : (choices.departments.find(item => item.id === 'department-cardiology' || item.nameZh === '心血管内科')?.id
+        ?? choices.departments[0]!.id)
+    const locationId = instantCt
+      ? (choices.locations.find(item => item.id === 'location-outpatient')?.id ?? choices.locations[0]!.id)
+      : (choices.locations.find(item => item.id === 'location-outpatient-cardiology-302')?.id
+        ?? choices.locations[0]!.id)
+    const visitTypeId = instantCt
+      ? (choices.visitTypes.find(item => item.id === 'visit-general')?.id ?? choices.visitTypes[0]!.id)
+      : 'visit-specialist-cad'
     const visit = this.visits.start({
       context, caseId, idempotencyKey: 'register-' + caseId, previsitMode,
       request: {
         activeBriefRevision, expectedCaseRevision: current.revision,
         departmentId, locationId,
-        visitDate: choices.virtualDate, visitTypeId: 'visit-specialist-cad',
+        visitDate: choices.virtualDate, visitTypeId,
       },
     }).data
-    const triageChiefComplaint = selection.draftId === 'chest-b'
-      ? '间断活动后胸闷两周'
-      : '快走或上坡时胸闷三周'
+    const triageChiefComplaint = instantCt
+      ? '持续刺激性干咳三周伴偶发痰中带血丝'
+      : selection.draftId === 'chest-b'
+        ? '间断活动后胸闷两周'
+        : '快走或上坡时胸闷三周'
     this.outpatient.recordTriage({
       context: this.identity.resolveSystemActor({
         ...scope, actorId: 'system:simulation-triage', operation: 'encounter.record-triage',
@@ -315,13 +621,17 @@ export class CoronaryHandoff {
       encounterId: visit.encounterId, idempotencyKey: 'triage-' + caseId,
       expectedVersions: { [`Encounter/${visit.encounterId}`]: '1', [`Task/${visit.queueTaskId}`]: '1' },
       triage: {
-        acuityCode: 'level-3', bloodPressure: { diastolicMmHg: 80, systolicMmHg: 122 },
+        acuityCode: 'level-3',
+        bloodPressure: instantCt ? { diastolicMmHg: 84, systolicMmHg: 138 } : { diastolicMmHg: 80, systolicMmHg: 122 },
         chiefComplaint: triageChiefComplaint,
-        oxygenSaturationPct: 98, pulseBpm: 76, respirationBpm: 18, temperatureC: 36.7,
+        oxygenSaturationPct: 98,
+        pulseBpm: instantCt ? 78 : 76,
+        respirationBpm: 18,
+        temperatureC: instantCt ? 36.6 : 36.7,
       },
     })
     this.repository.setStage(actor, caseId, 'doctor')
-    if (previsitMode === 'human' && this.patientChannel && (actor.actorKind ?? 'human') === 'human') {
+    if (!instantCt && previsitMode === 'human' && this.patientChannel && (actor.actorKind ?? 'human') === 'human') {
       try {
         const issued = this.patientChannel.issue(
           actor,

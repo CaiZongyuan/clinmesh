@@ -112,7 +112,7 @@ export const pciCaseSourceResponseSchema = commandResponseSchema(pciCaseSourceSc
 export const authoredCasePackPrepareRequestSchema = inpatientPciDataPrepareRequestSchema
 export const coronaryVersion = '2026-12-15.r1'
 export const coronarySelectionSchema = z.object({
-  draftId: z.enum(['chest-a', 'chest-b']),
+  draftId: z.enum(['chest-a', 'chest-b', 'chest-ct-3d']),
   version: z.literal(coronaryVersion),
   runId: z.uuid(),
   handoff: z.enum(['automatic', 'manual']).optional(),

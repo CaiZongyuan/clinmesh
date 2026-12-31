@@ -214,7 +214,7 @@ export interface CaseSimulationPort {
     context: ActorContext,
     input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
-  ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
+  ): Promise<CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>>
   materializeCasePack(input: {
     readonly context: ActorContext
     readonly request: MaterializeCasePackRequest

@@ -211,6 +211,30 @@ export class ImagingPreparationService {
     })
   }
 
+  async isChestCtAssetInstalledForCase(candidate: {
+    birthDate: string
+    gender: string
+    historyResources: SourceResource[]
+    indexEncounterReference: string
+    indexResources: SourceResource[]
+    sourceHash: string
+  }): Promise<boolean> {
+    let catalog: ImagingMatchingCatalog | undefined
+    try {
+      catalog = await this.#matchingCatalog()
+    } catch {
+      catalog = undefined
+    }
+    if (catalog === undefined) return false
+    const ctExam = matchCaseImaging({ ...candidate, bound: [], catalog })
+      .find(exam => exam.examCode === 'chest-ct-plain')
+    const assetEntry = ctExam?.status === 'ready' && ctExam.assetId !== undefined
+      ? catalog.assets.get(ctExam.assetId)
+      : undefined
+    if (assetEntry === undefined) return false
+    return this.#library.installed(assetEntry.asset)
+  }
+
   async generationTargets(context: ActorContext) {
     this.#assertAdministrator(context)
     const catalog = await this.#matchingCatalog()

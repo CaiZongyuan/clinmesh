@@ -29,6 +29,8 @@ const options = coronarySelectionSchema.shape.draftId.options
 const caseCards = {
   'chest-a': {
     indexLabel: '01',
+    clinicZh: '心血管内科门诊',
+    clinicEn: 'Cardiology Clinic',
     ariaZh: '病例一 · 劳力性胸闷三周伴外院资料',
     ariaEn: 'Case 1 · Three weeks of exertional chest tightness',
     titleZh: '病例一 · 劳力性胸闷三周',
@@ -37,10 +39,14 @@ const caseCards = {
     summaryEn: '56M · Three weeks of exertional chest tightness with outside coronary record.',
     goalZh: '预问诊 · 外院核验 · 检查复核',
     goalEn: 'Intake · Outside review · Testing',
+    badgeZh: '门诊',
+    badgeEn: 'Outpatient',
     wavePath: 'M0 28H34L42 25L49 28H74L82 35L90 6L100 48L108 28H126Q138 12 152 28H198L206 33L214 8L224 47L232 28H250Q262 13 276 28H308',
   },
   'chest-b': {
     indexLabel: '02',
+    clinicZh: '心血管内科门诊',
+    clinicEn: 'Cardiology Clinic',
     ariaZh: '病例二 · 间断活动后胸闷两周伴外院资料',
     ariaEn: 'Case 2 · Two weeks of intermittent exertional chest tightness',
     titleZh: '病例二 · 间断活动后胸闷两周',
@@ -49,10 +55,30 @@ const caseCards = {
     summaryEn: '46F · Two weeks of intermittent exertional chest tightness with outside coronary record evaluation.',
     goalZh: '预问诊 · 外院核验 · 鉴别评估',
     goalEn: 'Intake · Outside review · Differential',
+    badgeZh: '门诊',
+    badgeEn: 'Outpatient',
     wavePath: 'M0 36Q32 37 52 22T102 22T152 22T202 22T252 22T308 22',
+  },
+  'chest-ct-3d': {
+    indexLabel: '03',
+    clinicZh: '胸部影像 · 三维 MPR',
+    clinicEn: 'Chest CT · 3D MPR',
+    ariaZh: '周明远 · 持续刺激性干咳三周（胸部 CT 三维影像演示）',
+    ariaEn: 'Zhou Mingyuan · Persistent dry cough (3D chest CT demo)',
+    titleZh: '周明远 · 持续干咳三周',
+    titleEn: 'Zhou Mingyuan · Persistent dry cough (3 wk)',
+    summaryZh: '58 岁男性 · 刺激性干咳三周伴偶发痰血，一键直达已出报告的胸部 CT 平扫，直接展示三维 MPR 阅片。',
+    summaryEn: '58M · Three weeks of persistent dry cough; one-click jump to a reported chest CT for instant 3D MPR viewing.',
+    goalZh: '一键直达 · 胸部 CT · 三维 MPR',
+    goalEn: 'One-click · Chest CT · 3D MPR',
+    badgeZh: '开盒即看',
+    badgeEn: 'Instant 3D',
+    wavePath: 'M24 27C24 14 46 8 76 8C106 8 128 14 128 27C128 40 106 46 76 46C46 46 24 40 24 27ZM156 27H292M224 8V46M186 15L262 39',
   },
 } as const satisfies Record<CoronarySelection['draftId'], {
   indexLabel: string
+  clinicZh: string
+  clinicEn: string
   ariaZh: string
   ariaEn: string
   titleZh: string
@@ -61,8 +87,25 @@ const caseCards = {
   summaryEn: string
   goalZh: string
   goalEn: string
+  badgeZh: string
+  badgeEn: string
   wavePath: string
 }>
+
+function isChestCt3dDraft(draftId: CoronarySelection['draftId']): boolean {
+  return draftId === 'chest-ct-3d'
+}
+
+export type GoldenCaseContinueOptions = {
+  readonly initialSection?: 'record' | 'diagnosis' | 'laboratory' | 'prescription' | undefined
+  readonly investigationCategory?: 'laboratory' | 'imaging' | 'examination' | 'pathology' | undefined
+}
+
+function continueOptionsForDraft(draftId: CoronarySelection['draftId']): GoldenCaseContinueOptions | undefined {
+  return isChestCt3dDraft(draftId)
+    ? { initialSection: 'laboratory', investigationCategory: 'imaging' }
+    : undefined
+}
 
 const PROGRESS_STAGES = [
   { key: 'registration', zh: '挂号', en: 'Reg', step: 0 },
@@ -179,7 +222,7 @@ type PromptState = {
 
 type Props = {
   renderPrevisit?: (registrationId: string) => React.ReactNode
-  onContinue?: (caseId: string) => void
+  onContinue?: (caseId: string, options?: GoldenCaseContinueOptions) => void
   onNavigate?: (path: string) => void
   inDialog?: boolean | undefined
   onCompactChange?: (compact: boolean) => void
@@ -230,10 +273,16 @@ function CaseSelection({
   const mountedRef = useRef(true)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
   const bridge = session.actor.roleCode === 'administrator' && external
+  const isInstantChestCt = isChestCt3dDraft(draftId)
   const selected = run?.draftId === draftId
-    && (run.previsitMode ?? run.participation) === previsitMode
-    && run.participation === participation
-    && mode === (run.handoff ?? 'manual')
+    && (
+      isInstantChestCt
+      || (
+        (run.previsitMode ?? run.participation) === previsitMode
+        && run.participation === participation
+        && mode === (run.handoff ?? 'manual')
+      )
+    )
     ? run : undefined
 
   const activeKey = ['golden-case-active', scope]
@@ -303,9 +352,10 @@ function CaseSelection({
       setPrompt(null)
       choose(selection)
 
+      const instantCt = isChestCt3dDraft(selection.draftId)
       const effectivePrevisit = selection.previsitMode ?? selection.participation
       const handoff = response.data.handoff
-      const rawEntryPath = effectivePrevisit === 'human' ? handoff?.patientEntryPath : undefined
+      const rawEntryPath = !instantCt && effectivePrevisit === 'human' ? handoff?.patientEntryPath : undefined
       const safePrevisitUrl = resolveSafePrevisitUrl(rawEntryPath)
 
       let previsitOpened = false
@@ -329,12 +379,15 @@ function CaseSelection({
         ['synthetic-patient-profiles'],
         ['registration-catalog', workspaceId, epoch],
         ['doctor-queue'],
+        ['doctor-case'],
         ['registration-synthetic-cases', workspaceId, epoch],
       ].map(key => client.invalidateQueries({ queryKey: key })))
 
       if (!mountedRef.current) return
-      if ((previsitOpened || effectivePrevisit === 'ai') && handoff?.outpatientCaseId) {
-        onContinue?.(handoff.outpatientCaseId)
+      if ((instantCt || previsitOpened || effectivePrevisit === 'ai') && handoff?.outpatientCaseId) {
+        const continueOptions = continueOptionsForDraft(selection.draftId)
+        if (continueOptions) onContinue?.(handoff.outpatientCaseId, continueOptions)
+        else onContinue?.(handoff.outpatientCaseId)
       }
     },
     onError: (err, { previsitTab }) => {
@@ -394,6 +447,9 @@ function CaseSelection({
   }, [])
 
   function openPrevisitPlaceholderTab(selection: CoronarySelection): Window | null {
+    if (isChestCt3dDraft(selection.draftId)) {
+      return null
+    }
     const effectivePrevisit = selection.previsitMode ?? selection.participation
     if (onNavigate || effectivePrevisit !== 'human' || selection.handoff !== 'automatic') {
       return null
@@ -413,6 +469,16 @@ function CaseSelection({
   }
 
   function buildFreshSelection(targetDraftId: CoronarySelection['draftId']): CoronarySelection {
+    if (isChestCt3dDraft(targetDraftId)) {
+      return {
+        draftId: targetDraftId,
+        previsitMode: 'human',
+        participation: 'human',
+        handoff: 'automatic',
+        version: coronaryVersion,
+        runId: newIdempotencyKey(),
+      }
+    }
     return {
       draftId: targetDraftId,
       previsitMode: bridge ? 'human' : previsitMode,
@@ -428,17 +494,19 @@ function CaseSelection({
     prepare.reset()
     setBlockedPrevisit(null)
     setDraftId(next.draftId)
-    const nextPrevisit = next.previsitMode ?? next.participation
-    const nextHandoff = next.handoff ?? 'manual'
     try { sessionStorage.setItem(scope, JSON.stringify(next)) } catch { /* The mounted session retains the intent. */ }
-    savePreferences(prefsScope, {
-      previsitMode: nextPrevisit,
-      participation: next.participation,
-      handoff: nextHandoff,
-    })
-    setPrevisitMode(nextPrevisit)
-    setParticipation(next.participation)
-    setMode(nextHandoff)
+    if (!isChestCt3dDraft(next.draftId)) {
+      const nextPrevisit = next.previsitMode ?? next.participation
+      const nextHandoff = next.handoff ?? 'manual'
+      savePreferences(prefsScope, {
+        previsitMode: nextPrevisit,
+        participation: next.participation,
+        handoff: nextHandoff,
+      })
+      setPrevisitMode(nextPrevisit)
+      setParticipation(next.participation)
+      setMode(nextHandoff)
+    }
     setRun(next)
   }
 
@@ -456,7 +524,9 @@ function CaseSelection({
     choose(target.selection)
     setPrompt(null)
     if (onContinue && target.outpatientCaseId) {
-      onContinue(target.outpatientCaseId)
+      const continueOptions = continueOptionsForDraft(target.draftId)
+      if (continueOptions) onContinue(target.outpatientCaseId, continueOptions)
+      else onContinue(target.outpatientCaseId)
       return
     }
     if (inDialog && target.outpatientCaseId) {
@@ -552,14 +622,15 @@ function CaseSelection({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold tracking-tight">{zh ? '黄金案例 · 心血管内科门诊评估' : 'Golden case · Cardiology outpatient assessment'}</h2>
+              <h2 className="text-base font-semibold tracking-tight">{zh ? '黄金案例 · 临床门诊演示' : 'Golden cases · Clinical outpatient demos'}</h2>
               <Badge variant="secondary">{zh ? '心血管内科' : 'Cardiology'}</Badge>
+              <Badge variant="secondary">{zh ? '三维影像' : '3D Imaging'}</Badge>
             </div>
           </div>
         </div>
 
-        {/* 2 neutral product-grade coronary case cards */}
-        <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2" role="group" aria-label={zh ? '病例' : 'Case'}>
+        {/* 3 neutral product-grade golden case cards */}
+        <div className="grid w-full grid-cols-1 gap-3 md:grid-cols-3" role="group" aria-label={zh ? '病例' : 'Case'}>
           {options.map(id => {
             const card = caseCards[id]
             const isSelected = id === draftId
@@ -583,7 +654,7 @@ function CaseSelection({
               >
                 <div className="flex w-full items-center justify-between gap-2">
                   <span className={cn('text-xs font-medium tabular-nums', isSelected ? 'text-info' : 'text-muted-foreground')}>
-                    {card.indexLabel} · {zh ? '心血管内科门诊' : 'Cardiology Clinic'}
+                    {card.indexLabel} · {zh ? card.clinicZh : card.clinicEn}
                   </span>
                   <div className="flex items-center gap-1.5">
                     {active ? (
@@ -629,112 +700,125 @@ function CaseSelection({
 
                 <div className={cn('flex w-full items-center justify-between pt-1 text-[11px]', isSelected ? 'text-info' : 'text-muted-foreground')}>
                   <span>{zh ? card.goalZh : card.goalEn}</span>
-                  <span>{zh ? '门诊' : 'Outpatient'}</span>
+                  <span>{zh ? card.badgeZh : card.badgeEn}</span>
                 </div>
               </Button>
             )
           })}
         </div>
 
-        {/* 3 independent segmented option groups + launch bar */}
+        {/* Option strip + launch bar (coronary cases show 3 segmented options; instant 3D CT case collapses them) */}
         {!bridge ? (
           <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-border bg-muted/20 p-3.5">
-            <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-foreground">{zh ? '预问诊' : 'Pre-visit intake'}</span>
-                <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '预问诊方式' : 'Pre-visit mode'}>
-                  {(['human', 'ai'] as const).map(value => (
-                    <Button
-                      key={value}
-                      agentResponsibility
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-pressed={value === previsitMode}
-                      disabled={prepare.isPending}
-                      onClick={() => {
-                        setPrevisitMode(value)
-                        savePreferences(prefsScope, { previsitMode: value, participation, handoff: mode })
-                      }}
-                      className={cn(
-                        'rounded-md',
-                        value === previsitMode
-                          ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {value === 'human'
-                        ? (zh ? '亲自体验预问诊（默认）' : 'Experience pre-visit (default)')
-                        : (zh ? 'AI 自动完成预问诊' : 'AI auto pre-visit')}
-                    </Button>
-                  ))}
-                </div>
+            {isInstantChestCt ? (
+              <div className="min-w-0 flex-1 space-y-1" data-testid="golden-case-instant-ct-summary">
+                <span className="block text-xs font-semibold text-foreground">
+                  {zh ? '一键三维影像演示（开盒即看）' : 'One-click 3D imaging demo (ready to view)'}
+                </span>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {zh
+                    ? '自动完成影像素材绑定、挂号、分诊、接诊、初诊病历与胸部 CT 平扫出片，启动后直达「检验」页签展示三维 MPR 阅片。'
+                    : 'Automatically prepares imaging assets, registration, triage, initial clinical note, and a reported chest CT, then opens the Investigations tab for 3D MPR.'}
+                </p>
               </div>
+            ) : (
+              <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-semibold text-foreground">{zh ? '预问诊' : 'Pre-visit intake'}</span>
+                  <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '预问诊方式' : 'Pre-visit mode'}>
+                    {(['human', 'ai'] as const).map(value => (
+                      <Button
+                        key={value}
+                        agentResponsibility
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-pressed={value === previsitMode}
+                        disabled={prepare.isPending}
+                        onClick={() => {
+                          setPrevisitMode(value)
+                          savePreferences(prefsScope, { previsitMode: value, participation, handoff: mode })
+                        }}
+                        className={cn(
+                          'rounded-md',
+                          value === previsitMode
+                            ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {value === 'human'
+                          ? (zh ? '亲自体验预问诊（默认）' : 'Experience pre-visit (default)')
+                          : (zh ? 'AI 自动完成预问诊' : 'AI auto pre-visit')}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
 
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-foreground">{zh ? '诊中患者' : 'In-clinic patient'}</span>
-                <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '诊中患者方式' : 'Consultation participant'}>
-                  {(['ai', 'human'] as const).map(value => (
-                    <Button
-                      key={value}
-                      agentResponsibility
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-pressed={value === participation}
-                      disabled={prepare.isPending}
-                      onClick={() => {
-                        setParticipation(value)
-                        savePreferences(prefsScope, { previsitMode, participation: value, handoff: mode })
-                      }}
-                      className={cn(
-                        'rounded-md',
-                        value === participation
-                          ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {value === 'ai' ? (zh ? 'AI 患者' : 'AI patient') : (zh ? '真人面对面' : 'Face-to-face')}
-                    </Button>
-                  ))}
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-semibold text-foreground">{zh ? '诊中患者' : 'In-clinic patient'}</span>
+                  <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '诊中患者方式' : 'Consultation participant'}>
+                    {(['ai', 'human'] as const).map(value => (
+                      <Button
+                        key={value}
+                        agentResponsibility
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-pressed={value === participation}
+                        disabled={prepare.isPending}
+                        onClick={() => {
+                          setParticipation(value)
+                          savePreferences(prefsScope, { previsitMode, participation: value, handoff: mode })
+                        }}
+                        className={cn(
+                          'rounded-md',
+                          value === participation
+                            ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {value === 'ai' ? (zh ? 'AI 患者' : 'AI patient') : (zh ? '真人面对面' : 'Face-to-face')}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-foreground">{zh ? '后台岗位' : 'Staff handoff'}</span>
-                <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '岗位办理' : 'Handoff'}>
-                  {(['automatic', 'manual'] as const).map(id => (
-                    <Button
-                      key={id}
-                      agentResponsibility
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-pressed={mode === id}
-                      disabled={prepare.isPending}
-                      onClick={() => {
-                        setMode(id)
-                        savePreferences(prefsScope, { previsitMode, participation, handoff: id })
-                      }}
-                      className={cn(
-                        'rounded-md',
-                        mode === id
-                          ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {id === 'automatic' ? (zh ? '自动交接' : 'Automatic') : (zh ? '逐岗核对' : 'Manual')}
-                    </Button>
-                  ))}
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-semibold text-foreground">{zh ? '后台岗位' : 'Staff handoff'}</span>
+                  <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '岗位办理' : 'Handoff'}>
+                    {(['automatic', 'manual'] as const).map(id => (
+                      <Button
+                        key={id}
+                        agentResponsibility
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-pressed={mode === id}
+                        disabled={prepare.isPending}
+                        onClick={() => {
+                          setMode(id)
+                          savePreferences(prefsScope, { previsitMode, participation, handoff: id })
+                        }}
+                        className={cn(
+                          'rounded-md',
+                          mode === id
+                            ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {id === 'automatic' ? (zh ? '自动交接' : 'Automatic') : (zh ? '逐岗核对' : 'Manual')}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2">
               {onContinue && resumable ? (
                 <Button type="button" agentResponsibility disabled={prepare.isPending || end.isPending} onClick={() => handleResume(resumable)}>
                   <PlayIcon aria-hidden="true" className="size-3.5" />
-                  <span>{zh ? '继续体验' : 'Continue'}</span>
+                  <span>{isInstantChestCt ? (zh ? '继续查看影像' : 'Open 3D CT') : (zh ? '继续体验' : 'Continue')}</span>
                 </Button>
               ) : null}
 
@@ -746,7 +830,13 @@ function CaseSelection({
                 onClick={start}
               >
                 {status ? <RotateCcwIcon aria-hidden="true" className="size-3.5" /> : <HeartPulseIcon aria-hidden="true" className="size-3.5" />}
-                <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status || activeRunForDraft ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
+                <span>
+                  {prepare.isPending
+                    ? (isInstantChestCt ? (zh ? '正在准备三维影像…' : 'Preparing 3D CT…') : (zh ? '正在准备…' : 'Preparing…'))
+                    : status || activeRunForDraft
+                      ? (isInstantChestCt ? (zh ? '重新准备' : 'Start again') : (zh ? '重新体验' : 'Start again'))
+                      : (isInstantChestCt ? (zh ? '一键开始展示' : 'Launch 3D CT demo') : (zh ? '开始体验' : 'Start'))}
+                </span>
               </Button>
 
               {selected && progress && !terminal && duplicates.length < 2 ? (
@@ -816,9 +906,16 @@ function CaseSelection({
         ) : null}
 
         {!terminal && (started || ready) ? (
-          <Badge role="status" variant="secondary">{started ? (zh ? '已挂号' : 'Registered') : (zh ? '已就绪' : 'Ready')}</Badge>
+          <Badge role="status" variant="secondary">{started ? (isInstantChestCt ? (zh ? '胸部 CT 报告已出片' : 'Chest CT ready') : (zh ? '已挂号' : 'Registered')) : (zh ? '已就绪' : 'Ready')}</Badge>
         ) : null}
-        {(previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
+        {isInstantChestCt && session.actor.roleCode === 'administrator' && started && !terminal && progress?.outpatientCaseId ? (
+          <p role="status" className="rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-xs text-foreground">
+            {zh
+              ? '周明远已完成胸部 CT 平扫出片，切换至「门诊医生」角色即可在「在诊」队列打开周明远「检验」页签展示三维 MPR 影像。'
+              : 'Zhou Mingyuan’s chest CT report is ready. Switch to the Outpatient Doctor role to open the Investigations tab and view 3D MPR.'}
+          </p>
+        ) : null}
+        {!isInstantChestCt && (previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
           ? renderPrevisit(progress.registrationId) : null}
 
         {blockedPrevisit ? (

@@ -23,7 +23,7 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 
 | 业务线 | 主要岗位 | 当前能力与合同 owner |
 | --- | --- | --- |
-| 仿真病例与黄金案例 | 门诊医生、管理员 | 全院沙盒支持门诊医生或管理员“选择黄金案例”（两例冠心病评估：外院 CTA 显著狭窄／未见明显狭窄），同人同例可继续或重新开始，启动时“今天”为真实今天、等待检查时自动快进；管理员另可准备固定 PCI 病例、五例心肾专病 `Authored Case Pack` 或外部导入的 `Golden Case` / `Case Pack`（`clinmesh.pack.v1`），在统一 Data Catalog 与声明式医院配置包（`Epoch` 版本冻结）下隔离管理，见[仿真、病例与素材](architecture/simulation.md)与[数据架构与素材边界](DATA.md) |
+| 仿真病例与黄金案例 | 门诊医生、管理员 | 全院沙盒支持门诊医生或管理员“选择黄金案例”（两例冠心病评估：外院 CTA 显著狭窄／未见明显狭窄；以及一键三维胸部 CT 演示病例周明远，自动完成影像绑定与胸部 CT 平扫出片并直达「检验」页签展示三维 MPR），同人同例可继续或重新开始，启动时“今天”为真实今天、等待检查时自动快进；管理员另可准备固定 PCI 病例、五例心肾专病 `Authored Case Pack` 或外部导入的 `Golden Case` / `Case Pack`（`clinmesh.pack.v1`），在统一 Data Catalog 与声明式医院配置包（`Epoch` 版本冻结）下隔离管理，见[仿真、病例与素材](architecture/simulation.md)与[数据架构与素材边界](DATA.md) |
 | 诊前预问诊与患者端 | 患者、门诊医生 | 独立 `previsit` 模块以“预问诊任务”产出冻结交接包并按版本引用就诊事实；独立 React 19 患者端 `apps/patient-h5`（`/p/`）承接预问诊（`/p/previsit`）、结果查看（`/p/results`）与随访（`/p/followup`），后两个在默认 `m1-outpatient` 演示配置下关闭，见[门诊业务流程](architecture/outpatient-workflows.md#诊前补充病史)与[患者检查结果页](architecture/frontend-architecture.md#患者检查结果页) |
 | 普通门诊 | 挂号员、分诊护士、门诊医生、收费员、药师 | 一个 Encounter 贯穿挂号、分诊、预问诊交接、诊中文字／语音问诊与后台事实整理、诊疗建议（通用层与专病层两层）、12 字段结构化病历签署与修订、诊断（初步／已确认／已排除）、医技检查与报告三态复核、处方或无需用药及收费发药结案，见[门诊业务流程](architecture/outpatient-workflows.md)与[处方、医嘱与药事](architecture/orders-and-pharmacy.md) |
 | 检验检查 | 门诊医生、住院医生、病区护士、系统执行者 | 检验申请与按采血管合管送检、报告三态（待查看、已查看待复核、已复核）与唯一阅读器；覆盖无像素心电／心超功能检查、胸片与胸部 CT 平扫阅片及乳腺切片病理会诊（病理会诊在默认 `m1-outpatient` 演示配置下关闭），见[检验、检查与报告](architecture/examinations-and-reports.md) |

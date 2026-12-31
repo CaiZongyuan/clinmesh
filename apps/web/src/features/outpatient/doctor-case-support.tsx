@@ -35,12 +35,20 @@ export interface CompletedCaseCorrectionNavigation {
   target: CompletedCaseCorrectionTarget
 }
 
+export interface GoldenLaunchTarget {
+  readonly caseId: string
+  readonly section: DoctorCaseSection
+  readonly investigationCategory?: InvestigationCategory | undefined
+}
+
 export interface DoctorCaseControllerProps extends DoctorWorkspaceProps {
   navigation: ReactNode
   queueView: DoctorQueueView
   onQueueViewChange: (view: DoctorQueueView) => void
   correctionNavigation: CompletedCaseCorrectionNavigation | undefined
   onCorrectionNavigationHandled: () => void
+  goldenLaunchTarget?: GoldenLaunchTarget | undefined
+  onGoldenLaunchTargetHandled?: (() => void) | undefined
   onSelectedCaseIdChange: (caseId: string | undefined) => void
   selectedCaseId: string | undefined
 }

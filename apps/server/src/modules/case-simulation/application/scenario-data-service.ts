@@ -18,7 +18,12 @@ import {
   type SyntheticPatientIdentity,
 } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandExecutor } from '../../../kernel/index.ts'
+import {
+  CommandReceiptNotFoundError,
+  type ActorContext,
+  type CommandEffect,
+  type CommandExecutor,
+} from '../../../kernel/index.ts'
 import type { AccessJudgmentPort, PatientChannelPort } from '../../identity/ports.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
 import {
@@ -39,6 +44,7 @@ import type { ScenarioGenerationJobRepository } from '../infra/scenario-generati
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 import { compiledDsapExtraGoldenCasePack } from '../domain/dsap-golden-case-pack.ts'
+import { isChestCt3dGoldenCase } from '../domain/coronary-golden-cases.ts'
 import { coronaryPack, coronaryScope } from './coronary-journey.ts'
 import { AuthoredCasePackService } from './authored-case-pack-service.ts'
 import {
@@ -168,7 +174,8 @@ export class ScenarioDataService {
         readAuditOperation: selection ? 'coronary-case.selection.read' : 'admin.golden-case-pack.read' },
     ).read(context)
     // Resolve the original materialization before looking at today's generated profile.
-    if (selection?.handoff && this.handoff) {
+    const tracksHandoff = Boolean(selection?.handoff || isChestCt3dGoldenCase(selection?.draftId))
+    if (selection && tracksHandoff && this.handoff) {
       const stored = this.handoff.repository.findRun(context, selection)
       if (stored) {
         const receipt = this.#commands.lookupCommandReceiptForScope(context, context.actorId,
@@ -183,7 +190,7 @@ export class ScenarioDataService {
       }
     }
     const selected = summary.cases[0]?.case
-    if (selection?.handoff && selected) summary.handoff = this.handoff?.repository.read(context, selected.caseId)
+    if (tracksHandoff && selected) summary.handoff = this.handoff?.repository.read(context, selected.caseId)
     return summary
   }
 
@@ -272,9 +279,53 @@ export class ScenarioDataService {
     })
   }
 
-  prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
-    const calendar = input.journey ? this.#calendar(context, input.selection) : undefined
+  async prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
+    const instantCt = input.journey === 'coronary-outpatient' && isChestCt3dGoldenCase(input.selection?.draftId)
+    const effectiveSelection: CoronarySelection | undefined = instantCt && input.selection
+      ? {
+          ...input.selection,
+          handoff: 'automatic',
+          participation: 'human',
+          previsitMode: 'human',
+        }
+      : input.selection
+    const effectiveInput = effectiveSelection === input.selection
+      ? input
+      : { ...input, selection: effectiveSelection }
+    const calendar = effectiveInput.journey ? this.#calendar(context, effectiveSelection) : undefined
     const pack = calendar?.pack ?? compiledDsapExtraGoldenCasePack
+    let hasCompletedReceipt = false
+    if (instantCt) {
+      const allowed = context.roleCode === 'administrator'
+        || (this.#allowCoronaryJourney && context.roleCode === 'outpatient-doctor' && context.actorKind !== 'agent')
+      if (!allowed) {
+        throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '只有管理员或门诊医生可以启动黄金案例演示', 403)
+      }
+      if (effectiveInput.expectedEpoch !== context.epoch) {
+        throw new AuthoredCasePackError('AUTHORED_CASE_PACK_EPOCH_CONFLICT', '专病病例包准备意图所属数据世代已变化', 409)
+      }
+      try {
+        const existingReceipt = this.#commands.readReceipt(
+          context,
+          'synthetic-case.golden-pack.prepare',
+          idempotencyKey,
+          'workspace',
+        )
+        hasCompletedReceipt = existingReceipt.status === 'completed'
+      } catch (error) {
+        if (!(error instanceof CommandReceiptNotFoundError)) throw error
+      }
+      if (!hasCompletedReceipt) {
+        if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
+          throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法启动三维影像黄金病例')
+        }
+        this.handoff.assertNoUnconfirmedActiveConflict(context, effectiveSelection!, {
+          restart: effectiveInput.restart,
+          confirmPending: effectiveInput.confirmPending,
+        })
+        await this.handoff.preflightChestCt3d(context, calendar!.pack.cases[0]!)
+      }
+    }
     let previsitEntryPath: string | undefined
     const result = new AuthoredCasePackService(
       this.#commands,
@@ -283,35 +334,44 @@ export class ScenarioDataService {
       this.#personas,
       pack,
       {
-        allowDoctorSelection: !!input.journey && !!input.selection && this.#allowCoronaryJourney,
+        allowDoctorSelection: !!effectiveInput.journey && !!effectiveSelection && this.#allowCoronaryJourney,
         selected: current => {
           if (calendar) this.#cases.saveVisitDate(context.workspaceId, context.epoch, calendar.scope, current.caseId, calendar.date)
-          if (input.selection?.handoff && input.journey) {
+          if (effectiveSelection?.handoff && effectiveInput.journey) {
             if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
               throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法自动交接')
             }
-            previsitEntryPath = this.handoff.select(context, current, input.selection, {
-              restart: input.restart,
-              confirmPending: input.confirmPending,
+            previsitEntryPath = this.handoff.select(context, current, effectiveSelection, {
+              restart: effectiveInput.restart,
+              confirmPending: effectiveInput.confirmPending,
             })?.previsitEntryPath
           }
         },
         prepareOperation: 'synthetic-case.golden-pack.prepare',
-        prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined,
+        prepareCatalog: effectiveInput.journey && !instantCt ? this.#prepareCoronaryClinic : undefined,
       },
-    ).prepare(context, input, idempotencyKey)
+    ).prepare(context, effectiveInput, idempotencyKey)
     const selectedCaseId = result.data.cases[0]?.case?.caseId
-    if (!input.journey || !input.selection?.handoff || !selectedCaseId || !this.handoff) {
+    if (!effectiveInput.journey || !effectiveSelection?.handoff || !selectedCaseId || !this.handoff) {
       return previsitEntryPath ? { ...result, previsitEntryPath } : result
     }
-    const handoff = this.handoff.repository.read(context, selectedCaseId)
+    let handoff = this.handoff.repository.read(context, selectedCaseId)
     if (!handoff) {
       return previsitEntryPath ? { ...result, previsitEntryPath } : result
     }
+    if (instantCt && !hasCompletedReceipt && handoff.outpatientCaseId && handoff.encounterId) {
+      await this.handoff.completeChestCt3dDemoSetup({
+        actor: context,
+        syntheticCaseId: selectedCaseId,
+        outpatientCaseId: handoff.outpatientCaseId,
+        encounterId: handoff.encounterId,
+      })
+      handoff = this.handoff.repository.read(context, selectedCaseId) ?? handoff
+    }
 
-    const effectivePrevisitMode = input.selection.previsitMode ?? input.selection.participation
-    let patientEntryPath = previsitEntryPath
-    if (!patientEntryPath && effectivePrevisitMode === 'human' && handoff.registrationId && this.#patientChannel?.issue !== undefined) {
+    const effectivePrevisitMode = effectiveSelection.previsitMode ?? effectiveSelection.participation
+    let patientEntryPath = instantCt ? undefined : previsitEntryPath
+    if (!instantCt && !patientEntryPath && effectivePrevisitMode === 'human' && handoff.registrationId && this.#patientChannel?.issue !== undefined) {
       try {
         const issued = this.#patientChannel.issue(
           context,

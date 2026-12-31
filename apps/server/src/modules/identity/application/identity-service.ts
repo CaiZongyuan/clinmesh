@@ -3103,7 +3103,7 @@ export class IdentityService implements IdentityPort {
 
   resolveSeededRoleActor(
     scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
-    roleCode: 'registrar' | 'pharmacist' | 'ward-nurse' | 'inpatient-doctor',
+    roleCode: 'administrator' | 'outpatient-doctor' | 'registrar' | 'pharmacist' | 'ward-nurse' | 'inpatient-doctor',
   ): ActorContext | undefined {
     const account = syntheticAccounts.find(item => item.roleCode === roleCode)
     if (account === undefined) return undefined

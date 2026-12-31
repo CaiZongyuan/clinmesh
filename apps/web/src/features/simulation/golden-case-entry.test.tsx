@@ -71,7 +71,7 @@ function exampleRun() {
 }
 
 describe('GoldenCaseEntry', () => {
-  it('仅呈现 2 张干净中性的冠心病黄金案例卡片，无病例 3、无支付故障开关、无答案泄漏标签，保留 previsitMode 默认亲自体验预问诊', async () => {
+  it('呈现 3 张干净中性的黄金案例卡片（两例冠心病 + 周明远三维 CT 演示），无支付故障开关、无答案泄漏标签，保留冠心病预问诊默认亲自体验', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
@@ -81,10 +81,11 @@ describe('GoldenCaseEntry', () => {
     const { container } = renderEntry()
     const caseGroup = await screen.findByRole('group', { name: '病例' })
     const caseButtons = caseGroup.querySelectorAll('button')
-    expect(caseButtons).toHaveLength(2)
+    expect(caseButtons).toHaveLength(3)
 
     const allText = container.textContent ?? ''
-    expect(allText).not.toMatch(/病例\s*3|病例三|支付故障|主例|对照|阳性|阴性|显著狭窄|重度狭窄|未见明显狭窄/)
+    expect(allText).not.toMatch(/支付故障|主例|对照|阳性|阴性|显著狭窄|重度狭窄|未见明显狭窄|非小细胞肺癌|肺癌|肿块/)
+    expect(screen.getByRole('button', { name: /周明远 · 持续刺激性干咳三周/ })).toBeTruthy()
 
     const humanPrevisitBtn = screen.getByRole('button', { name: /亲自体验预问诊/ })
     const aiPrevisitBtn = screen.getByRole('button', { name: 'AI 自动完成预问诊' })
@@ -92,6 +93,143 @@ describe('GoldenCaseEntry', () => {
     expect(aiPrevisitBtn.getAttribute('aria-pressed')).toBe('false')
     expect(screen.getByRole('group', { name: '诊中患者方式' })).toBeTruthy()
     expect(screen.getByRole('group', { name: '岗位办理' })).toBeTruthy()
+  })
+
+  it('选中周明远三维 CT 黄金病例时自动收起预问诊/诊中/交接选项，点击一键开始展示不弹新标签页并直达检验页签', async () => {
+    const prepareBodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        prepareBodies.push(JSON.parse(String(init.body)))
+        return Response.json({
+          auditId: 'audit-ct-3d',
+          requestId: 'req-ct-3d',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-ct-3d-instant',
+            packageVersion: '2026-12-15.r1',
+            name: '胸部影像门诊演示',
+            nameEn: 'Chest CT 3D outpatient demo',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-ct-3d',
+              title: '持续刺激性干咳三周伴胸部影像评估',
+              titleEn: 'Three weeks of persistent dry cough with chest CT evaluation',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-ct-3d',
+              sourceHash: 'c'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'case-zhou-ct-3d',
+              registrationId: 'reg-zhou-ct-3d',
+              encounterId: 'enc-zhou-ct-3d',
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const openSpy = vi.spyOn(window, 'open')
+    const onContinue = vi.fn()
+    renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: /周明远 · 持续刺激性干咳三周/ }))
+
+    // 冠心病三组选项收起，切换为一键三维影像演示说明与按钮
+    expect(screen.queryByRole('group', { name: '预问诊方式' })).toBeNull()
+    expect(screen.queryByRole('group', { name: '诊中患者方式' })).toBeNull()
+    expect(screen.queryByRole('group', { name: '岗位办理' })).toBeNull()
+    expect(screen.getByTestId('golden-case-instant-ct-summary')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: '一键开始展示' }))
+
+    expect(openSpy).not.toHaveBeenCalled()
+    await waitFor(() => expect(prepareBodies).toHaveLength(1))
+    expect(prepareBodies[0]).toMatchObject({
+      input: {
+        journey: 'coronary-outpatient',
+        selection: {
+          draftId: 'chest-ct-3d',
+          handoff: 'automatic',
+          participation: 'human',
+          previsitMode: 'human',
+        },
+      },
+    })
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith('case-zhou-ct-3d', {
+      initialSection: 'laboratory',
+      investigationCategory: 'imaging',
+    }))
+    openSpy.mockRestore()
+  })
+
+  it('周明远已有活动体验时点继续上次直接切回检验页签；本地未安装素材时展示清晰中文安装指引', async () => {
+    const activeZhou = {
+      draftId: 'chest-ct-3d',
+      caseId: 'syn-case-zhou-1',
+      patientName: '周明远',
+      caseTitle: '持续刺激性干咳三周伴胸部影像评估',
+      selection: {
+        draftId: 'chest-ct-3d',
+        version: '2026-12-15.r1',
+        runId: '44444444-4444-4444-8444-444444444444',
+        previsitMode: 'human',
+        participation: 'human',
+        handoff: 'automatic',
+      },
+      stage: 'doctor',
+      startedAt: '2026-12-31T09:00:00+08:00',
+      encounterStatus: 'in-progress',
+      reportedCount: 1,
+      outpatientCaseId: 'outpatient-zhou-1',
+      registrationId: 'reg-zhou-1',
+      encounterId: 'enc-zhou-1',
+      pendingItems: [],
+    }
+    let missingAsset = false
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active')) return Response.json(missingAsset ? [] : [activeZhou])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        return Response.json({
+          error: {
+            code: 'GOLDEN_CASE_IMAGING_ASSET_NOT_INSTALLED',
+            message: '本地尚未安装胸部 CT 影像素材，请先运行 pnpm imaging:sync 安装后再启动三维影像演示病例',
+          },
+        }, { status: 409 })
+      }
+      return Response.json({})
+    }))
+
+    const onContinue = vi.fn()
+    const first = renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    const zhouBtn = await screen.findByRole('button', { name: /周明远 · 持续刺激性干咳三周/ })
+    await waitFor(() => expect(zhouBtn.textContent).toContain('进行中'))
+    await user.click(zhouBtn)
+    await user.click(await screen.findByRole('button', { name: '继续上次' }))
+    expect(onContinue).toHaveBeenCalledWith('outpatient-zhou-1', {
+      initialSection: 'laboratory',
+      investigationCategory: 'imaging',
+    })
+    first.unmount()
+    sessionStorage.clear()
+
+    // 素材缺失 409 时展示明确的 pnpm imaging:sync 指引而非泛化冲突提示
+    missingAsset = true
+    renderEntry()
+    await user.click(await screen.findByRole('button', { name: /周明远 · 持续刺激性干咳三周/ }))
+    await user.click(screen.getByRole('button', { name: '一键开始展示' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('pnpm imaging:sync')
   })
 
   it('previsitMode 为 human 且后端返回患者入口链接时，通过同步预开新标签页打开 /p/previsit（零 iframe、切断 opener），同时保留原页并进入医生站', async () => {

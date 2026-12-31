@@ -310,7 +310,7 @@ export interface IdentityPort {
   resolveActorDisplayName?(actorId: string): string | undefined
   resolveSeededRoleActor?(
     scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
-    roleCode: 'registrar' | 'pharmacist' | 'ward-nurse' | 'inpatient-doctor',
+    roleCode: 'administrator' | 'outpatient-doctor' | 'registrar' | 'pharmacist' | 'ward-nurse' | 'inpatient-doctor',
   ): ActorContext | undefined
   attachAutoProposalVerifier?(verifier: AutoProposalVerifierPort): void
   attachDelegatedSessionVerifier?(verifier: DelegatedSessionVerifierPort | undefined): void
