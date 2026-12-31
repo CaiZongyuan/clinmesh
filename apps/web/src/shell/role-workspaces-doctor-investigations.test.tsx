@@ -355,7 +355,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.queryByText('private-provider-credential')).toBeNull()
     await user.click(await screen.findByRole('button', { name: '重试患者回答' }))
     expect(await screen.findByText('昨天傍晚开始的。')).toBeTruthy()
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText('患者暂未回复，请重试。')).toBeNull()
+    expect(screen.queryByText(/模型认证或访问被拒绝/)).toBeNull()
     expect((screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement).disabled).toBe(false)
   })
 
@@ -1114,9 +1115,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('偏高')).toBeTruthy()
     expect(screen.getByText('正常')).toBeTruthy()
     expect(bloodCount.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
-    expect(screen.getByText('复核后 C 反应蛋白正常。').closest('section')).toBe(
-      screen.getByRole('heading', { name: '本院报告' }).closest('section'),
-    )
+    expect(screen.getByTestId('advice-row-report').textContent).toContain('第 2 版 · C 反应蛋白 6 mg/L · 正常')
     await user.click(screen.getByRole('button', { name: '阅读：lab-cbc' }))
     expect(screen.queryByRole('dialog', { name: /本次报告/ })).toBeNull()
     const collapseButton = await screen.findByRole('button', { name: '收起：lab-cbc' })

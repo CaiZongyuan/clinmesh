@@ -1383,7 +1383,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     expect(await screen.findByText('磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 10 · 疗程 5 天')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
-    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(await screen.findByText('目录或业务规则已变化，请刷新后重新选择。')).toBeTruthy()
     // 签批被拒后待签批条目仍在，剂量与用法参数直接在处方可变表格行内展示。
     const rxPending = within(screen.getByRole('region', { name: '待签批处方清单' }))
     const oseltamivirRow = rxPending.getByRole('row', { name: /磷酸奥司他韦胶囊/ })
