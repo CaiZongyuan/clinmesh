@@ -1,9 +1,12 @@
 import {
+  medicalSpatialClinicalAiAdvisoryResponseSchema,
   medicalSpatialReleaseLeaseResponseSchema,
   medicalSpatialRenewLeaseResponseSchema,
   medicalSpatialSessionResponseSchema,
   medicalSpatialStatusResponseSchema,
   medicalSpatialStudyResearchHandoffResponseSchema,
+  type MedicalSpatialClinicalAiAdvisoryRequest,
+  type MedicalSpatialClinicalAiAdvisoryResponse,
   type MedicalSpatialCreateSessionRequest,
   type MedicalSpatialReleaseLeaseResponse,
   type MedicalSpatialRenewLeaseResponse,
@@ -205,6 +208,57 @@ export async function handoffMedicalSpatialStudyToResearch(
     throw await parseErrorResponse(response, path)
   }
   return medicalSpatialStudyResearchHandoffResponseSchema.parse(await response.json())
+}
+
+export async function getMedicalSpatialStudyAiAdvisory(
+  studyId: string,
+  options: {
+    readonly modelId?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly practitionerRoleId?: string | null | undefined
+  } = {},
+): Promise<MedicalSpatialClinicalAiAdvisoryResponse> {
+  const query = options.modelId ? `?modelId=${encodeURIComponent(options.modelId)}` : ''
+  const path = `/api/medical-spatial/v1/studies/${encodeURIComponent(studyId)}/ai-advisory${query}`
+  const response = await fetch(path, {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      accept: 'application/json',
+      ...buildPractitionerRoleHeader(options.practitionerRoleId),
+    },
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  })
+  if (!response.ok) {
+    throw await parseErrorResponse(response, path)
+  }
+  return medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await response.json())
+}
+
+export async function runMedicalSpatialStudyAiAdvisory(
+  studyId: string,
+  request: MedicalSpatialClinicalAiAdvisoryRequest = {},
+  options: {
+    readonly signal?: AbortSignal | undefined
+    readonly practitionerRoleId?: string | null | undefined
+  } = {},
+): Promise<MedicalSpatialClinicalAiAdvisoryResponse> {
+  const path = `/api/medical-spatial/v1/studies/${encodeURIComponent(studyId)}/ai-advisory`
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      ...buildPractitionerRoleHeader(options.practitionerRoleId),
+    },
+    body: JSON.stringify(request),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  })
+  if (!response.ok) {
+    throw await parseErrorResponse(response, path)
+  }
+  return medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await response.json())
 }
 
 export async function renewMedicalSpatialLease(

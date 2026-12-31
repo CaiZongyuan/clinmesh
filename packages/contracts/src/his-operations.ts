@@ -160,6 +160,18 @@ const medicalSpatialMetadata: HisOperationCliMetadata[] = [
     version: 1,
     worlds: ['sandbox', 'live'],
   },
+  {
+    id: 'medical-spatial.study-ai-advisory.run',
+    cliPath: ['medical-spatial', 'study-ai-advisory', 'run'],
+    identities: ['human'],
+    roles: ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse'],
+    mode: 'command',
+    risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '人类临床医生/护士本人操作：在 Zone 2 隔离缓存为已授权胸部 CT 生成只读展示用 AI 3D 辅助重建建议（不写临床病历，严禁任何 Agent Grant 调用）',
+    version: 1,
+    worlds: ['sandbox', 'live'],
+  },
 ]
 const encounterReviewMetadata: HisOperationCliMetadata[] = [
   {
@@ -4360,6 +4372,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'service.order': 'clinmesh-doctor',
   'medical-spatial.study-session.create': 'clinmesh-doctor',
   'medical-spatial.study-research-handoff.create': 'clinmesh-doctor',
+  'medical-spatial.study-ai-advisory.run': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
   'triage.record': 'clinmesh-triage',
 }
@@ -4867,6 +4880,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // medical-spatial
   'medical-spatial.study-session.create': 'medical-spatial',
   'medical-spatial.study-research-handoff.create': 'medical-spatial',
+  'medical-spatial.study-ai-advisory.run': 'medical-spatial',
 }
 
 function ownerModuleFor(operationId: string): OperationOwnerModule {
@@ -5160,6 +5174,7 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'outpatient.case.direct-intake',
   'medical-spatial.study-session.create',
   'medical-spatial.study-research-handoff.create',
+  'medical-spatial.study-ai-advisory.run',
 ])
 
 export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {

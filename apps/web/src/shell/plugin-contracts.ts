@@ -149,8 +149,10 @@ export interface MedicalSpatialClinicalViewerProps {
   readonly locale: WorkspaceLocale
   readonly studyId: string
   readonly scopeKey: string
+  readonly writeAllowed?: boolean | undefined
   readonly onFrameShown?: () => void
   readonly onFallbackTo2d?: () => void
+  readonly onOpenWorkbench?: (() => void) | undefined
   readonly onStatusChange?: (status: 'loading' | 'ready' | 'degraded' | 'failed') => void
 }
 

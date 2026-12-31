@@ -1,6 +1,9 @@
 import type { Server as HttpServer } from 'node:http'
 import type { CapabilityStatement, FhirSliceExposureInput, SupportedFhirResourceType } from '@clinmesh/contracts/fhir'
 import type {
+  MedicalSpatialClinicalAiAdvisoryRequest,
+  MedicalSpatialClinicalAiAdvisoryResponse,
+  MedicalSpatialClinicalAiAdvisorySurface,
   MedicalSpatialCreateSessionRequest,
   MedicalSpatialReleaseLeaseResponse,
   MedicalSpatialRenewLeaseResponse,
@@ -279,6 +282,24 @@ export interface RuntimeMedicalSpatialOptions {
       readonly sha256: string
     }>
   }) => Promise<{ readonly projectId: string; readonly volumeRef: string }>) | undefined
+  readonly advisoryRunner?: ((input: {
+    readonly origin: string
+    readonly workspaceId: string
+    readonly projectId: string
+    readonly volumeRef: string
+    readonly sessionToken: string
+    readonly modelId: string
+    readonly backend?: string | undefined
+    readonly device?: 'auto' | 'gpu' | 'cpu' | undefined
+    readonly advisoryCacheKey: string
+  }) => Promise<{
+    readonly modelId: string
+    readonly modelDisplayName: string
+    readonly backend: string
+    readonly deviceUsed: string
+    readonly segmentationRef: string
+    readonly surfaces: readonly MedicalSpatialClinicalAiAdvisorySurface[]
+  }>) | undefined
   readonly simulatedPythonWorkerAvailable?: boolean | undefined
   readonly env?: Readonly<Record<string, string | undefined>> | undefined
   readonly now?: (() => Date) | undefined
@@ -302,6 +323,18 @@ export interface RuntimeMedicalSpatialHandle {
     readonly studyId: string
     readonly title?: string | undefined
   }): Promise<MedicalSpatialStudyResearchHandoffResponse>
+  getClinicalStudyAiAdvisory?(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+    readonly modelId?: string | undefined
+  }): Promise<MedicalSpatialClinicalAiAdvisoryResponse>
+  runClinicalStudyAiAdvisory?(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+    readonly request?: MedicalSpatialClinicalAiAdvisoryRequest | undefined
+  }): Promise<MedicalSpatialClinicalAiAdvisoryResponse>
   renewLease(input: {
     readonly actor: ActorContext
     readonly leaseId: string

@@ -1577,4 +1577,153 @@ describe('Medical Spatial native web plugin (M1)', () => {
     runSignOutCleanups()
     syncMedicalSpatialHandoffHost(null, null)
   })
+
+  it('renders AI 3D advisory card in the 4th quadrant of clinical 3D MPR, generates readOnly 3D surfaces on demand, and supports contour toggle + workbench refine (#1177)', async () => {
+    const volBytes = makeSyntheticVolumeAsset(2, 2, 2)
+    // Minimal valid MSBG v1 binary mesh (1 triangle = 3 vertices, 3 indices)
+    const msbgBuf = new ArrayBuffer(28 + 3 * 12 + 3 * 12 + 3 * 4)
+    const dv = new DataView(msbgBuf)
+    dv.setUint8(0, 0x4d); dv.setUint8(1, 0x53); dv.setUint8(2, 0x42); dv.setUint8(3, 0x47) // "MSBG"
+    dv.setUint32(4, 1, true) // version 1
+    dv.setUint32(8, 3, true) // vertexCount
+    dv.setUint32(12, 3, true) // indexCount
+    dv.setUint32(16, 1, true) // flags (hasNormals)
+    dv.setUint32(20, 0, true)
+    dv.setUint32(24, 0, true)
+    const f32 = new Float32Array(msbgBuf, 28, 18)
+    f32.set([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1])
+    const u32 = new Uint32Array(msbgBuf, 28 + 72, 3)
+    u32.set([0, 1, 2])
+    const msbgBytes = new Uint8Array(msbgBuf)
+
+    let advisoryPostCalls = 0
+    const releasedLeaseIds: string[] = []
+    let holdSecondPost = false
+    const onOpenWorkbench = vi.fn()
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const leaseReleaseMatch = url.match(/\/api\/medical-spatial\/v1\/leases\/([^/]+)\/release$/)
+      if (leaseReleaseMatch && method === 'POST') {
+        releasedLeaseIds.push(leaseReleaseMatch[1]!)
+        return new Response(JSON.stringify({ leaseId: leaseReleaseMatch[1], released: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.endsWith('/api/medical-spatial/v1/studies/study-ct-adv/sessions')) {
+        return new Response(JSON.stringify(makeSpatialSession({ leaseId: 'lease-mpr-adv', readOnly: true })), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/medical-spatial/v1/studies/study-ct-adv/ai-advisory') && method === 'GET') {
+        return new Response(JSON.stringify({
+          ready: false,
+          cached: false,
+          advisoryNotice: 'AI 辅助 3D 重建建议（仅供参考）',
+          surfaces: [],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/api/medical-spatial/v1/studies/study-ct-adv/ai-advisory') && method === 'POST') {
+        advisoryPostCalls += 1
+        if (holdSecondPost) {
+          await new Promise<void>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+          })
+        }
+        return new Response(JSON.stringify({
+          ready: true,
+          cached: false,
+          advisoryNotice: 'AI 辅助 3D 重建建议（仅供参考，未写入正式病历）',
+          modelId: 'lung_nodules',
+          modelDisplayName: '肺结节与肺实质检测 (Dataset 913)',
+          backend: 'heuristic-smoke',
+          deviceUsed: 'cpu',
+          generatedAt: '2026-12-31T07:00:00.000Z',
+          session: makeSpatialSession({ leaseId: `lease-adv-ro-${advisoryPostCalls}`, readOnly: true }),
+          segmentationRef: 'seg-adv-1@1',
+          surfaces: [{
+            segmentId: 'lung_nodules',
+            label: '右肺占位参考区',
+            meshRef: 'mesh-adv-1@1',
+            binaryGeometryAssetId: 'asset-msbg-adv',
+            triangleCount: 1,
+            surfaceAreaMm2: 50,
+            volumeMl: 12.5,
+            maxDiameterMm: 24.3,
+            boundsLPS: [0, 10, 0, 10, 0, 10],
+          }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/artifacts/')) {
+        return new Response(JSON.stringify(makeArtifactRevisionEnvelope('asset-vol-adv', 2, 2, 2)), { status: 200 })
+      }
+      if (url.includes('/v1/assets/asset-vol-adv')) {
+        return sliceRangeResponse(volBytes, new Headers(init?.headers).get('range'))
+      }
+      if (url.includes('/v1/assets/asset-msbg-adv')) {
+        return new Response(msbgBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+      }
+      if (url.includes('/v1/operations/segmentation.readMask')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: { empty: true, encoding: 'u8-base64', rowStrideBytes: 1, dataBase64: '' },
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+    })
+
+    const view = render(
+      <MedicalSpatialClinicalViewer
+        locale="zh-CN"
+        onOpenWorkbench={onOpenWorkbench}
+        scopeKey="ws-demo:epoch-1:pr-doc-1:case-adv"
+        studyId="study-ct-adv"
+        writeAllowed
+      />,
+    )
+
+    // 4th quadrant initially displays AI 3D advisory card with explicit disclaimer & generate button
+    const generateBtn = await screen.findByTestId('clinical-ai-advisory-generate-btn')
+    expect(screen.getByTestId('clinical-ai-advisory-panel').textContent).toContain('AI 辅助 3D 建议 · 仅供参考（未入病历）')
+
+    // Test cancelling an in-flight AI advisory generation
+    holdSecondPost = true
+    fireEvent.click(generateBtn)
+    const cancelBtn = await screen.findByTestId('clinical-ai-advisory-cancel-btn')
+    fireEvent.click(cancelBtn)
+    await waitFor(() => {
+      expect(screen.getByTestId('clinical-ai-advisory-generate-btn')).toBeTruthy()
+    })
+
+    // Now run generation cleanly and inspect Surface3DViewport + disclaimer + measurements
+    holdSecondPost = false
+    fireEvent.click(screen.getByTestId('clinical-ai-advisory-generate-btn'))
+
+    await waitFor(() => {
+      expect(advisoryPostCalls).toBe(2)
+      expect(screen.getByTestId('clinical-ai-advisory-ready')).toBeTruthy()
+    })
+    expect(screen.getByTestId('clinical-ai-advisory-ready').textContent).toContain('AI 辅助 3D 建议 · 仅供参考（未入病历）')
+    expect(screen.getByTestId('clinical-ai-surface-toggle-lung_nodules').textContent).toContain('12.5 mL')
+    expect(screen.getByTestId('clinical-ai-surface-toggle-lung_nodules').textContent).toContain('24.3 mm')
+
+    // Toggle contour overlay and click workbench refine shortcut
+    const contourToggle = screen.getByTestId('clinical-ai-advisory-contour-toggle')
+    expect(contourToggle.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(contourToggle)
+    expect(contourToggle.getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(screen.getByTestId('clinical-ai-advisory-refine-btn'))
+    expect(onOpenWorkbench).toHaveBeenCalledTimes(1)
+
+    // Unmounting releases BOTH the read-only clinical MPR lease and the read-only AI advisory lease
+    view.unmount()
+    await waitFor(() => {
+      expect(releasedLeaseIds).toContain('lease-adv-ro-2')
+      expect(releasedLeaseIds).toContain('lease-mpr-adv')
+    })
+  })
 })

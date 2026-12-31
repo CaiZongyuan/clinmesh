@@ -16,7 +16,7 @@ import {
   SlidersHorizontalIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   CT_WINDOW_PRESETS,
   getWindowPresetsForStudy,
@@ -63,6 +63,8 @@ export interface NativeMprViewerProps {
   readonly onFirstFrame?: (() => void) | undefined
   readonly showSurface3d?: boolean | undefined
   readonly surfaceEmptyHint?: string | undefined
+  readonly contourOnlyOverride?: boolean | undefined
+  readonly fourthQuadrantContent?: ReactNode | undefined
 }
 
 export function NativeMprViewer({
@@ -87,6 +89,8 @@ export function NativeMprViewer({
   onFirstFrame,
   showSurface3d = false,
   surfaceEmptyHint,
+  contourOnlyOverride,
+  fourthQuadrantContent,
 }: NativeMprViewerProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const { preferences } = useMedicalSpatialViewerPreferences()
@@ -118,8 +122,9 @@ export function NativeMprViewer({
     return presets.find(p => p.id === wantedId) ?? presets[0] ?? CT_WINDOW_PRESETS[0]!
   }, [initialWindowPresetId, preferences.defaultCtWindowPreset, presets])
 
+  const has3dPanel = showSurface3d || fourthQuadrantContent !== undefined
   const [layout, setLayout] = useState<HangingLayoutId>(() => {
-    if (readOnly && !showSurface3d && preferences.hangingLayout === '3d') return '1+2'
+    if (readOnly && !has3dPanel && preferences.hangingLayout === '3d') return '1+2'
     return preferences.hangingLayout
   })
   const [singlePlane, setSinglePlane] = useState<MprPlane>('axial')
@@ -140,11 +145,11 @@ export function NativeMprViewer({
 
   // Apply hanging layout changes live when updated in /settings
   useEffect(() => {
-    const nextLayout: HangingLayoutId = readOnly && !showSurface3d && preferences.hangingLayout === '3d'
+    const nextLayout: HangingLayoutId = readOnly && !has3dPanel && preferences.hangingLayout === '3d'
       ? '1+2'
       : preferences.hangingLayout
     setLayout(nextLayout)
-  }, [preferences.hangingLayout, readOnly, showSurface3d])
+  }, [has3dPanel, preferences.hangingLayout, readOnly])
 
   // Initialize crosshair to center voxel once grid metadata arrives
   useEffect(() => {
@@ -221,7 +226,7 @@ export function NativeMprViewer({
       activeTool={activeTool}
       brushRadiusMm={brushRadiusMm}
       commentPins={commentPins}
-      contourOnly={preferences.contourOnly}
+      contourOnly={contourOnlyOverride ?? preferences.contourOnly}
       crosshairVoxel={crosshair}
       globalMaskOpacity={effectiveMaskOpacity}
       locale={locale}
@@ -273,7 +278,7 @@ export function NativeMprViewer({
           <SegmentedControlItem value="1+2">{zh ? '1+2' : '1+2'}</SegmentedControlItem>
           <SegmentedControlItem value="2x2">{zh ? '2×2' : '2×2'}</SegmentedControlItem>
           <SegmentedControlItem value="single">{zh ? '单平面' : 'Single'}</SegmentedControlItem>
-          {showSurface3d ? (
+          {has3dPanel ? (
             <SegmentedControlItem value="3d">{zh ? '3D' : '3D'}</SegmentedControlItem>
           ) : null}
         </SegmentedControl>
@@ -478,8 +483,10 @@ export function NativeMprViewer({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 bg-black/95 p-1.5">
         {layout === 'single' ? (
           renderMprPlane(singlePlane)
-        ) : layout === '3d' && showSurface3d ? (
-          <Surface3DViewport crosshairLps={crosshairLps} emptyHint={surfaceEmptyHint} layers={surfaceLayers} locale={locale} />
+        ) : layout === '3d' && has3dPanel ? (
+          fourthQuadrantContent !== undefined
+            ? <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{fourthQuadrantContent}</div>
+            : <Surface3DViewport crosshairLps={crosshairLps} emptyHint={surfaceEmptyHint} layers={surfaceLayers} locale={locale} />
         ) : layout === '1+2' ? (
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-1.5 md:grid-cols-12">
             <div className="flex min-h-0 flex-col md:col-span-7">
@@ -495,7 +502,9 @@ export function NativeMprViewer({
             {renderMprPlane('axial')}
             {renderMprPlane('coronal')}
             {renderMprPlane('sagittal')}
-            {showSurface3d ? (
+            {fourthQuadrantContent !== undefined ? (
+              <div className="flex min-h-0 flex-col overflow-hidden">{fourthQuadrantContent}</div>
+            ) : showSurface3d ? (
               <Surface3DViewport crosshairLps={crosshairLps} emptyHint={surfaceEmptyHint} layers={surfaceLayers} locale={locale} />
             ) : (
               <div className="flex flex-col justify-between rounded-md border border-border/50 bg-card/10 p-3 text-xs text-white/80">

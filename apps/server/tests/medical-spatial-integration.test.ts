@@ -16,6 +16,7 @@ import {
 } from '@clinmesh/contracts/inpatient-pci-data'
 import {
   containsLocalFilesystemPath,
+  medicalSpatialClinicalAiAdvisoryResponseSchema,
   medicalSpatialReleaseLeaseResponseSchema,
   medicalSpatialRenewLeaseResponseSchema,
   medicalSpatialSessionResponseSchema,
@@ -35,6 +36,8 @@ import {
   buildMedicalSpatialWorkerEnv,
   importCtDicomFilesToCore,
   MEDICAL_SPATIAL_PORT,
+  type MedicalSpatialClinicalAiAdvisoryRunInput,
+  type MedicalSpatialClinicalAiAdvisoryRunResult,
   type MedicalSpatialRuntimeFactory,
   type MedicalSpatialStudioOpenOptions,
   type MedicalSpatialStudioRuntime,
@@ -191,6 +194,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     readonly recorder?: FakeRuntimeRecorder
     readonly simulatedPythonWorkerAvailable?: boolean
     readonly onImport?: (input: MedicalSpatialStudyImportInput) => Promise<{ projectId: string; volumeRef: string }>
+    readonly onAdvisoryRun?: (input: MedicalSpatialClinicalAiAdvisoryRunInput) => Promise<MedicalSpatialClinicalAiAdvisoryRunResult>
     readonly performanceObserver?: SqlitePerformanceProbe
     readonly examCode?: 'chest-ct-plain' | 'chest-radiograph'
   } = {}) {
@@ -199,6 +203,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     const assetDirectory = join(dir, 'imaging-assets')
     const recorder = options.recorder ?? createFakeStudioRuntimeRecorder()
     const importCalls: MedicalSpatialStudyImportInput[] = []
+    const advisoryCalls: MedicalSpatialClinicalAiAdvisoryRunInput[] = []
     const syntheaProvider = new SequenceSyntheaProvider([
       caseBundle({
         gender: 'male',
@@ -233,6 +238,30 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
           return {
             projectId: input.projectId,
             volumeRef: 'vol_ct_bridge_001@1',
+          }
+        },
+        advisoryRunner: async (input: MedicalSpatialClinicalAiAdvisoryRunInput) => {
+          advisoryCalls.push(input)
+          if (options.onAdvisoryRun !== undefined) {
+            return options.onAdvisoryRun(input)
+          }
+          return {
+            modelId: input.modelId,
+            modelDisplayName: '肺结节与肺实质检测 (Dataset 913)',
+            backend: input.backend ?? 'heuristic-smoke',
+            deviceUsed: 'cpu',
+            segmentationRef: 'seg_adv_001@1',
+            surfaces: [{
+              segmentId: 'lung_nodules',
+              label: '右肺占位参考区',
+              meshRef: 'mesh_adv_001@1',
+              binaryGeometryAssetId: 'asset-msbg-001',
+              triangleCount: 1240,
+              surfaceAreaMm2: 980.5,
+              volumeMl: 14.2,
+              maxDiameterMm: 28.4,
+              boundsLPS: [-30, -10, -20, 0, 10, 30],
+            }],
           }
         },
       },
@@ -318,6 +347,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     const studyId = detail.imagingRequests!.requests[0]!.report!.studyId
     return {
       administrator,
+      advisoryCalls,
       assetDirectory,
       catalogDirectory,
       dir,
@@ -345,6 +375,8 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       ['POST', '/api/medical-spatial/v1/sessions'],
       ['POST', '/api/medical-spatial/v1/studies/study-1/sessions'],
       ['POST', '/api/medical-spatial/v1/studies/study-1/research-handoff'],
+      ['GET', '/api/medical-spatial/v1/studies/study-1/ai-advisory'],
+      ['POST', '/api/medical-spatial/v1/studies/study-1/ai-advisory'],
     ] as const) {
       const response = await runtime.app.request(path, {
         method,
@@ -428,6 +460,7 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     for (const forbiddenOpId of [
       'medical-spatial.study-session.create',
       'medical-spatial.study-research-handoff.create',
+      'medical-spatial.study-ai-advisory.run',
     ] as const) {
       const forbiddenGrantResp = await runtime.app.request('/api/agent/v1/grants', {
         method: 'POST',
@@ -475,6 +508,8 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
       ['POST', '/api/medical-spatial/v1/sessions'],
       ['POST', '/api/medical-spatial/v1/studies/study-1/sessions'],
       ['POST', '/api/medical-spatial/v1/studies/study-1/research-handoff'],
+      ['GET', '/api/medical-spatial/v1/studies/study-1/ai-advisory'],
+      ['POST', '/api/medical-spatial/v1/studies/study-1/ai-advisory'],
     ] as const) {
       const resp = await runtime.app.request(path, {
         method,
@@ -1079,6 +1114,176 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     // Non-CT study (chest-radiograph) -> 409 IMAGING_STUDY_UNAVAILABLE
     const xr = await bootClinicalImagingRuntime({ examCode: 'chest-radiograph' })
     const xrResp = await xr.runtime.app.request(`/api/medical-spatial/v1/studies/${xr.studyId}/research-handoff`, {
+      method: 'POST',
+      headers: headersWithRole(xr.doctor),
+    })
+    expect(xrResp.status).toBe(409)
+    expect(apiErrorSchema.parse(await xrResp.json()).error.code).toBe('IMAGING_STUDY_UNAVAILABLE')
+  })
+
+  it('generates and caches Zone 2 clinical AI 3D advisory surfaces with strictly readOnly leases, 0 SQLite writes, and full role/policy/epoch guards (#1177)', async () => {
+    const probe = new SqlitePerformanceProbe()
+    const {
+      administrator,
+      advisoryCalls,
+      doctor,
+      importCalls,
+      recorder,
+      runtime,
+      studyId,
+    } = await bootClinicalImagingRuntime({ performanceObserver: probe })
+
+    // 1. Before generation, GET /ai-advisory rejects invalid Origin: null (no silent URL-origin fallback)
+    const nullOriginGet = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/ai-advisory?modelId=lung_nodules`, {
+      method: 'GET',
+      headers: { ...headersWithRole(doctor, false), origin: 'null' },
+    })
+    expect(nullOriginGet.status).toBe(403)
+    expect(apiErrorSchema.parse(await nullOriginGet.json()).error.code).toBe('UNTRUSTED_ORIGIN')
+
+    // Valid GET returns ready: false without triggering AI compute
+    const emptyGet = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/ai-advisory?modelId=lung_nodules`, {
+      method: 'GET',
+      headers: headersWithRole(doctor, false),
+    })
+    expect(emptyGet.status).toBe(200)
+    expect(medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await emptyGet.json())).toMatchObject({
+      ready: false,
+      cached: false,
+      surfaces: [],
+    })
+    expect(advisoryCalls).toHaveLength(0)
+
+    // 2. Authorized POST generates advisory surfaces in Zone 2, closes writable Core, and issues a strictly readOnly browser lease
+    probe.reset()
+    const runResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'lung_nodules' }),
+    })
+    expect(runResp.status).toBe(200)
+    const runRaw = await runResp.text()
+    expect(runRaw).not.toContain(MASS_CT)
+    expect(containsLocalFilesystemPath(runRaw)).toBe(false)
+    const runData = medicalSpatialClinicalAiAdvisoryResponseSchema.parse(JSON.parse(runRaw))
+    expect(runData).toMatchObject({
+      ready: true,
+      cached: false,
+      modelId: 'lung_nodules',
+      segmentationRef: 'seg_adv_001@1',
+    })
+    expect(runData.session?.readOnly).toBe(true)
+    expect(runData.session?.exportAllowed).toBe(false)
+    expect(runData.session?.assistantEnabled).toBe(false)
+    expect(runData.surfaces).toHaveLength(1)
+    expect(runData.surfaces[0]).toMatchObject({
+      segmentId: 'lung_nodules',
+      volumeMl: 14.2,
+      maxDiameterMm: 28.4,
+    })
+    expect(probe.snapshot().writeCount).toBe(0)
+    expect(importCalls).toHaveLength(1)
+    expect(advisoryCalls).toHaveLength(1)
+    expect(recorder.closeCalls.length).toBeGreaterThanOrEqual(1)
+
+    // 3. Subsequent GET and POST hit Zone 2 advisory cache without re-running AI inference
+    const cachedGet = medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await (await runtime.app.request(
+      `/api/medical-spatial/v1/studies/${studyId}/ai-advisory?modelId=lung_nodules`,
+      { method: 'GET', headers: headersWithRole(doctor, false) },
+    )).json())
+    expect(cachedGet.ready).toBe(true)
+    expect(cachedGet.cached).toBe(true)
+    expect(cachedGet.session?.readOnly).toBe(true)
+    expect(advisoryCalls).toHaveLength(1)
+
+    const cachedPost = medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await (await runtime.app.request(
+      `/api/medical-spatial/v1/studies/${studyId}/ai-advisory`,
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+        body: JSON.stringify({ modelId: 'lung_nodules' }),
+      },
+    )).json())
+    expect(cachedPost.ready).toBe(true)
+    expect(cachedPost.cached).toBe(true)
+    expect(advisoryCalls).toHaveLength(1)
+
+    // 3b. Forced regeneration revokes prior tracked readOnly leases on the advisory workspace
+    const priorLeaseId = cachedGet.session!.leaseId
+    const forcedPost = medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await (await runtime.app.request(
+      `/api/medical-spatial/v1/studies/${studyId}/ai-advisory`,
+      {
+        method: 'POST',
+        headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+        body: JSON.stringify({ modelId: 'lung_nodules', force: true }),
+      },
+    )).json())
+    expect(forcedPost.ready).toBe(true)
+    expect(forcedPost.cached).toBe(false)
+    expect(advisoryCalls).toHaveLength(2)
+    expect(advisoryCalls[1]?.runNonce).toMatch(/^force-/)
+    expect((await runtime.app.request(
+      `/api/medical-spatial/v1/leases/${priorLeaseId}/renew`,
+      { method: 'POST', headers: headersWithRole(doctor) },
+    )).status).toBe(404)
+
+    // 4. Unauthorized role -> 403 on both GET and POST
+    const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local')
+    expect((await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/ai-advisory`, {
+      method: 'GET',
+      headers: headersWithRole(registrar, false),
+    })).status).toBe(403)
+    expect((await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: headersWithRole(registrar),
+    })).status).toBe(403)
+
+    // 5. Disabling pluginWriteBusinessDb blocks POST /ai-advisory with 403 DEPLOYMENT_POLICY_DISABLED
+    expect((await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: administrator,
+        'idempotency-key': `ms-adv-policy-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(administrator),
+      },
+      body: JSON.stringify({ pluginWriteBusinessDb: false }),
+    })).status).toBe(200)
+    const blockedPolicy = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctor), 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(blockedPolicy.status).toBe(403)
+    expect(apiErrorSchema.parse(await blockedPolicy.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+
+    // 6. Restore policy and reset Epoch -> old studyId returns 404
+    expect((await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: administrator,
+        'idempotency-key': `ms-adv-policy-restore-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(administrator),
+      },
+      body: JSON.stringify({ pluginWriteBusinessDb: true }),
+    })).status).toBe(200)
+    expect((await runtime.app.request(
+      '/api/sim/v1/scenario-runs/scenario-run-1/actions/reset',
+      mutation(administrator, {}),
+    )).status).toBe(200)
+    const doctorAfterReset = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    expect((await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/ai-advisory`, {
+      method: 'POST',
+      headers: { ...headersWithRole(doctorAfterReset), 'content-type': 'application/json' },
+      body: '{}',
+    })).status).toBe(404)
+
+    // 7. Non-CT study -> 409 IMAGING_STUDY_UNAVAILABLE
+    const xr = await bootClinicalImagingRuntime({ examCode: 'chest-radiograph' })
+    const xrResp = await xr.runtime.app.request(`/api/medical-spatial/v1/studies/${xr.studyId}/ai-advisory`, {
       method: 'POST',
       headers: headersWithRole(xr.doctor),
     })

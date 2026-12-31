@@ -356,3 +356,61 @@ export const medicalSpatialStudyResearchHandoffResponseSchema = z.object({
 }).strict()
 
 export type MedicalSpatialStudyResearchHandoffResponse = z.infer<typeof medicalSpatialStudyResearchHandoffResponseSchema>
+
+export const medicalSpatialClinicalAiAdvisorySurfaceSchema = z.object({
+  segmentId: medicalSpatialSafeIdSchema,
+  label: z.string().min(1).max(120),
+  meshRef: medicalSpatialPinnedRefSchema,
+  binaryGeometryAssetId: medicalSpatialSafeIdSchema,
+  triangleCount: z.number().int().nonnegative(),
+  surfaceAreaMm2: z.number().finite().nonnegative(),
+  volumeMl: z.number().finite().nonnegative(),
+  maxDiameterMm: z.number().finite().nonnegative().nullable(),
+  boundsLPS: z.tuple([
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+    z.number().finite(),
+  ]).nullable(),
+}).strict()
+
+export type MedicalSpatialClinicalAiAdvisorySurface = z.infer<typeof medicalSpatialClinicalAiAdvisorySurfaceSchema>
+
+export const medicalSpatialAiBackendSchema = z.enum([
+  'totalsegmentator',
+  'heuristic-smoke',
+])
+
+export const medicalSpatialClinicalAiAdvisoryRequestSchema = z.object({
+  modelId: medicalSpatialSafeIdSchema.optional(),
+  backend: medicalSpatialAiBackendSchema.optional(),
+  device: z.enum(['auto', 'gpu', 'cpu']).optional(),
+  force: z.boolean().optional(),
+}).strict()
+
+export type MedicalSpatialClinicalAiAdvisoryRequest = z.infer<typeof medicalSpatialClinicalAiAdvisoryRequestSchema>
+
+export const medicalSpatialClinicalAiAdvisoryOperationInputSchema =
+  medicalSpatialClinicalAiAdvisoryRequestSchema.extend({
+    studyId: medicalSpatialSafeIdSchema,
+  }).strict()
+
+export type MedicalSpatialClinicalAiAdvisoryOperationInput = z.infer<typeof medicalSpatialClinicalAiAdvisoryOperationInputSchema>
+
+export const medicalSpatialClinicalAiAdvisoryResponseSchema = z.object({
+  ready: z.boolean(),
+  cached: z.boolean(),
+  advisoryNotice: z.string().min(1).max(200),
+  modelId: medicalSpatialSafeIdSchema.optional(),
+  modelDisplayName: z.string().min(1).max(160).optional(),
+  backend: z.string().min(1).max(64).optional(),
+  deviceUsed: z.string().min(1).max(64).optional(),
+  generatedAt: z.iso.datetime({ offset: true }).optional(),
+  session: medicalSpatialSessionResponseSchema.optional(),
+  segmentationRef: medicalSpatialPinnedRefSchema.optional(),
+  surfaces: z.array(medicalSpatialClinicalAiAdvisorySurfaceSchema),
+}).strict()
+
+export type MedicalSpatialClinicalAiAdvisoryResponse = z.infer<typeof medicalSpatialClinicalAiAdvisoryResponseSchema>

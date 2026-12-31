@@ -279,8 +279,10 @@ export function ImagingViewer({ clinicalContext, locale, onFrameShown, source }:
             locale={locale}
             onFallbackTo2d={() => setViewMode('2d')}
             onFrameShown={handleFrameShown}
+            onOpenWorkbench={canOpenWorkbenchHandoff ? () => void handleOpenInWorkbench() : undefined}
             scopeKey={clinicalContext.scopeKey}
             studyId={study.studyId}
+            writeAllowed={bridgeStatus.writeAllowed}
           />
         </div>
       ) : (

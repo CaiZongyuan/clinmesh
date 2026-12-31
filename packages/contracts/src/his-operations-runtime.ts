@@ -1318,6 +1318,8 @@ export interface HisOperationRuntimeDefinition {
 }
 
 import {
+  medicalSpatialClinicalAiAdvisoryOperationInputSchema,
+  medicalSpatialClinicalAiAdvisoryResponseSchema,
   medicalSpatialSessionResponseSchema,
   medicalSpatialStudyResearchHandoffOperationInputSchema,
   medicalSpatialStudyResearchHandoffResponseSchema,
@@ -1357,6 +1359,24 @@ const rawOperationRuntimeDefinitions = [
     },
     input: medicalSpatialStudyResearchHandoffOperationInputSchema,
     output: medicalSpatialStudyResearchHandoffResponseSchema,
+  },
+  {
+    id: 'medical-spatial.study-ai-advisory.run',
+    http: {
+      method: 'POST' as const,
+      path: '/api/medical-spatial/v1/studies/:studyId/ai-advisory',
+      encodeBody: (raw: unknown) => {
+        const parsed = medicalSpatialClinicalAiAdvisoryOperationInputSchema.parse(raw)
+        return {
+          ...(parsed.modelId === undefined ? {} : { modelId: parsed.modelId }),
+          ...(parsed.backend === undefined ? {} : { backend: parsed.backend }),
+          ...(parsed.device === undefined ? {} : { device: parsed.device }),
+          ...(parsed.force === undefined ? {} : { force: parsed.force }),
+        }
+      },
+    },
+    input: medicalSpatialClinicalAiAdvisoryOperationInputSchema,
+    output: medicalSpatialClinicalAiAdvisoryResponseSchema,
   },
   { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
   ...ambientActions.map(action => ({

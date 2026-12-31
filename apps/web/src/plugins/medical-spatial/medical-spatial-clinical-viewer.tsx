@@ -2,14 +2,22 @@ import type { MedicalSpatialSessionResponse } from '@clinmesh/contracts/medical-
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import { AlertTriangleIcon, LoaderCircleIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MedicalSpatialClinicalViewerProps } from '../../shell/plugin-contracts.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import {
+  ClinicalAiAdvisoryQuadrant,
+  useClinicalAiAdvisory,
+} from './components/clinical-ai-advisory-quadrant.tsx'
 import { NativeMprViewer } from './components/native-mpr-viewer.tsx'
 import { MedicalSpatialCoreClient } from './core/core-client.ts'
-import { parseArtifactRefString } from './core/mpr-geometry.ts'
+import {
+  parseArtifactRefString,
+  voxelToWorldLPS,
+  type Vec3,
+} from './core/mpr-geometry.ts'
 import { NativeVolumeStore } from './core/volume-store.ts'
 import {
   createMedicalSpatialStudySession,
@@ -24,20 +32,27 @@ interface BoundClinicalSession {
 
 function ClinicalNativeMprHost({
   locale,
+  studyId,
   session,
+  writeAllowed,
   onFrameShown,
   onRetry,
   onFallbackTo2d,
+  onOpenWorkbench,
 }: {
   readonly locale: 'zh-CN' | 'en-US'
+  readonly studyId: string
   readonly session: MedicalSpatialSessionResponse
+  readonly writeAllowed: boolean
   readonly onFrameShown: () => void
   readonly onRetry: () => void
   readonly onFallbackTo2d?: (() => void) | undefined
+  readonly onOpenWorkbench?: (() => void) | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [frameReady, setFrameReady] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [crosshairVoxel, setCrosshairVoxel] = useState<[number, number, number] | null>(null)
 
   const { invalidated, renewError } = useMedicalSpatialLeaseLifecycle({ session })
 
@@ -57,6 +72,12 @@ function ClinicalNativeMprHost({
       volumeRef,
     })
   }, [client, session.projectId, volumeRef])
+
+  const storeSnapshot = useSyncExternalStore(
+    useCallback(cb => (store ? store.subscribe(cb) : () => {}), [store]),
+    useCallback(() => (store ? store.getSnapshot() : null), [store]),
+    useCallback(() => (store ? store.getSnapshot() : null), [store]),
+  )
 
   useEffect(() => {
     setFrameReady(false)
@@ -78,10 +99,54 @@ function ClinicalNativeMprHost({
     }
   }, [store, zh])
 
+  const gridDims = storeSnapshot?.descriptor?.grid.dimensionsXYZ ?? null
+  const advisoryState = useClinicalAiAdvisory({
+    locale,
+    studyId,
+    store,
+    gridDims,
+    writeAllowed,
+  })
+
   const handleFirstFrame = useCallback(() => {
     setFrameReady(true)
     onFrameShown()
   }, [onFrameShown])
+
+  const crosshairLps = useMemo<Vec3 | null>(() => {
+    const grid = storeSnapshot?.descriptor?.grid
+    if (!grid || !crosshairVoxel) return null
+    return voxelToWorldLPS(grid, crosshairVoxel)
+  }, [crosshairVoxel, storeSnapshot?.descriptor?.grid])
+
+  const fourthQuadrantContent = useMemo(
+    () => (
+      <ClinicalAiAdvisoryQuadrant
+        crosshairLps={crosshairLps}
+        grid={storeSnapshot?.descriptor?.grid ?? null}
+        hydratedSlices={storeSnapshot?.hydratedSlices ?? 0}
+        intensityUnit={storeSnapshot?.descriptor?.intensityUnit}
+        locale={locale}
+        modality={storeSnapshot?.descriptor?.modality}
+        onOpenWorkbench={onOpenWorkbench}
+        state={advisoryState}
+        totalSlices={storeSnapshot?.totalSlices ?? 0}
+        writeAllowed={writeAllowed}
+      />
+    ),
+    [
+      advisoryState,
+      crosshairLps,
+      locale,
+      onOpenWorkbench,
+      storeSnapshot?.descriptor?.grid,
+      storeSnapshot?.descriptor?.intensityUnit,
+      storeSnapshot?.descriptor?.modality,
+      storeSnapshot?.hydratedSlices,
+      storeSnapshot?.totalSlices,
+      writeAllowed,
+    ],
+  )
 
   if (invalidated) {
     return (
@@ -145,10 +210,17 @@ function ClinicalNativeMprHost({
         variant="panel"
       >
         <NativeMprViewer
+          contourOnlyOverride
+          fourthQuadrantContent={fourthQuadrantContent}
           locale={locale}
+          onCrosshairChange={setCrosshairVoxel}
           onFirstFrame={handleFirstFrame}
           readOnly
+          segmentationRef={advisoryState.overlayContours ? advisoryState.advisorySegRef : null}
+          segments={advisoryState.advisorySegmentOverlays}
+          showSurface3d={advisoryState.advisorySurfaceLayers.length > 0}
           store={store}
+          surfaceLayers={advisoryState.advisorySurfaceLayers}
         />
       </SectionErrorBoundary>
     </div>
@@ -165,8 +237,10 @@ export function MedicalSpatialClinicalViewer({
   locale,
   studyId,
   scopeKey,
+  writeAllowed = false,
   onFrameShown,
   onFallbackTo2d,
+  onOpenWorkbench,
   onStatusChange,
 }: MedicalSpatialClinicalViewerProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -318,8 +392,11 @@ export function MedicalSpatialClinicalViewer({
       locale={locale}
       onFallbackTo2d={onFallbackTo2d}
       onFrameShown={() => handleFrameShown(boundGen)}
+      onOpenWorkbench={onOpenWorkbench}
       onRetry={handleRetry}
       session={boundSession.session}
+      studyId={studyId}
+      writeAllowed={writeAllowed}
     />
   )
 }

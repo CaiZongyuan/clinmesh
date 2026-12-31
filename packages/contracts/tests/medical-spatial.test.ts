@@ -8,6 +8,8 @@ import {
   isMedicalSpatialCoreExportPath,
   isMedicalSpatialLoopbackOrigin,
   isMedicalSpatialParentOrigin,
+  medicalSpatialClinicalAiAdvisoryRequestSchema,
+  medicalSpatialClinicalAiAdvisoryResponseSchema,
   medicalSpatialCreateSessionRequestSchema,
   medicalSpatialReleaseLeaseResponseSchema,
   medicalSpatialRenewLeaseResponseSchema,
@@ -57,6 +59,24 @@ describe('medical-spatial contracts', () => {
       title: '临床胸部 CT',
       alreadyImported: false,
     }).alreadyImported).toBe(false)
+
+    expect(HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has('medical-spatial.study-ai-advisory.run')).toBe(true)
+    const advisoryOp = getHisOperation('medical-spatial.study-ai-advisory.run')
+    expect(advisoryOp.ownerModule).toBe('medical-spatial')
+    expect(advisoryOp.identities).toEqual(['human'])
+    expect(advisoryOp.http).toMatchObject({
+      method: 'POST',
+      path: '/api/medical-spatial/v1/studies/:studyId/ai-advisory',
+    })
+    expect(medicalSpatialClinicalAiAdvisoryRequestSchema.parse({ modelId: 'lung_nodules' })).toEqual({
+      modelId: 'lung_nodules',
+    })
+    expect(medicalSpatialClinicalAiAdvisoryResponseSchema.parse({
+      ready: false,
+      cached: false,
+      advisoryNotice: 'AI 辅助 3D 重建建议（仅供参考）',
+      surfaces: [],
+    }).ready).toBe(false)
   })
 
   it('validates loopback sidecar origins and exact parent origins while rejecting wildcards', () => {
