@@ -106,7 +106,7 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
   # 默认按冻结配置（gpt-5.6-luna、思考档 medium、每条 3 次）驱动全部 PV 组用例
   pnpm acceptance:run
 
-  # E2E-01、E2E-02 各 3 次，仅验收自动预问诊。全院沙盒按黄金案例挂号，等待两方对话交出后比对交接事实
+  # E2E-01、E2E-02 各 3 次，显式启用双 AI 多轮对话验收。工作站默认的一次整理由独立测试覆盖
   pnpm acceptance:run -- --group E2E
 
   # 单次调试，仅查看本次差异，不能作为 G8 验收证据

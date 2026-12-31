@@ -27,6 +27,7 @@ export interface PrevisitImportDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly drafts: readonly PrevisitImportFieldDraft[]
   readonly fieldStates: Readonly<Record<PrevisitImportableField, PrevisitFieldCurrentState>>
+  readonly simulated?: boolean
   readonly reviewedByPatient: boolean
   readonly pending: boolean
   readonly error: string | null
@@ -39,6 +40,7 @@ export function PrevisitImportDialog({
   onOpenChange,
   drafts,
   fieldStates,
+  simulated,
   reviewedByPatient,
   pending,
   error,
@@ -97,7 +99,9 @@ export function PrevisitImportDialog({
             <Alert className="border-warning/40 bg-warning/10 text-warning">
               <AlertTriangleIcon aria-hidden="true" />
               <AlertDescription>
-                {zh
+                {simulated
+                  ? (zh ? '内容来自模拟患者自述，请核实后再导入。' : 'Verify the simulated history before importing.')
+                  : zh
                   ? '接诊自动交出 · 患者尚未核对，导入前请当面核实。'
                   : 'Auto-handed off at reception · not yet reviewed by patient. Verify in person before importing.'}
               </AlertDescription>

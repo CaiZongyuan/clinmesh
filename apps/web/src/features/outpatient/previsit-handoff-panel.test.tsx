@@ -329,6 +329,27 @@ it('PF-10 未经智能整理时顶部提示并只列患者原话，不展示四�
   expect(screen.queryByText('未问及')).toBeNull()
 })
 
+it('模拟交接展示自述和待核实标记，不表示真人已经核对', async () => {
+  const handoff = makeFullHandoff({
+    method: 'patient', reviewed: true, priority: undefined, proxy: undefined,
+    simulation: [{ turn: 1, source: 'preset', status: 'success' }],
+  })
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(
+    url.endsWith('/external-documents') ? { documents: [] } : { sessions: [], handoff },
+  )))
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <PrevisitHandoffPanel caseId="case-ai" patientId="patient-1" session={session} scope="scope-ai" canWrite zh />
+    </QueryClientProvider>,
+  )
+  const trigger = await screen.findByRole('button', { name: /诊前交接/ })
+  expect(trigger.textContent).toContain('模拟自述')
+  fireEvent.click(trigger)
+  expect(await screen.findByText('待医生核实')).toBeTruthy()
+  expect(screen.queryByText('患者已核对')).toBeNull()
+  expect(screen.getByText(handoff.summary!)).toBeTruthy()
+})
+
 it('PF-12 接诊时自动交出的交接包在医生端显示“接诊时交出”与“患者未核对”', async () => {
   const client = new QueryClient()
   const handoff = makeFullHandoff({

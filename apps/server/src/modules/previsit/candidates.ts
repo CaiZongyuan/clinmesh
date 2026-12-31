@@ -8,6 +8,10 @@ import {
   type VisitFacts,
 } from '@clinmesh/contracts/visit-facts'
 
+export function hasPatientQuote(text: string, quote: string): boolean {
+  return quote.trim().length > 0 && text.includes(quote)
+}
+
 export interface CandidateWorkspaceInit {
   readonly sessionId: string
   readonly turn: number
@@ -130,7 +134,7 @@ export class PrevisitCandidateWorkspace {
   }
 
   stageChange(input: StageCandidateChangeInput): CandidateToolReceipt {
-    if (!input.quote || input.quote.trim().length === 0 || !this.#text.includes(input.quote)) {
+    if (!hasPatientQuote(this.#text, input.quote)) {
       return { ok: false, code: 'INVALID_QUOTE', message: '引文不属于当前轮患者原话' }
     }
 
@@ -250,7 +254,7 @@ export class PrevisitCandidateWorkspace {
     if (!title || title.length > 4000) {
       return { ok: false, code: 'INVALID_CLUE', message: '资料线索标题无效' }
     }
-    if (!input.quote || input.quote.trim().length === 0 || !this.#text.includes(input.quote)) {
+    if (!hasPatientQuote(this.#text, input.quote)) {
       return { ok: false, code: 'INVALID_QUOTE', message: '引文不属于当前轮患者原话' }
     }
     const existing = [...this.#baseClues, ...this.#stagedClues].find(item => item.title.trim() === title)

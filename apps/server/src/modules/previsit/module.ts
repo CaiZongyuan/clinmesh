@@ -14,7 +14,7 @@ import {
   VISIT_FACTS_PORT,
 } from '../clinical-evidence/ports.ts'
 import { IDENTITY_PORT, IdentityError, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
-import { PREVISIT_TASK_PORT } from './ports.ts'
+import { PREVISIT_TASK_PORT, type AuthorizePrevisitAction } from './ports.ts'
 import { EphemeralPrevisitTaskStore, PREVISIT_TRIAL_MONITOR_PORT } from './infra/ephemeral-tasks.ts'
 import {
   AGENT_RUNTIME_TRACE_TOKEN,
@@ -24,6 +24,7 @@ import {
 } from './infra/monitoring.ts'
 import { createPrevisitMonitoringRoutes } from './http/monitoring-routes.ts'
 import { PrevisitTasks } from './infra/tasks.ts'
+import { createTaskAction } from './task-action.ts'
 
 class PrevisitTaskNotFoundError extends Error {}
 
@@ -59,7 +60,6 @@ export const previsitModule: ModuleDefinition = {
     const evidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
     const tasks = new PrevisitTasks(unit, evidence,
       declarations, visitFacts, runtimeAccessor)
-    context.ports.register(PREVISIT_TASK_PORT, tasks, { providerModuleId: 'previsit' })
     const identity = context.ports.resolve(IDENTITY_PORT)
     const channel = context.ports.resolve(PATIENT_CHANNEL_PORT)
     const ephemeral = new EphemeralPrevisitTaskStore(declarations, runtimeAccessor, channel, {
@@ -80,6 +80,8 @@ export const previsitModule: ModuleDefinition = {
       credentials: context.credentials,
       deploymentPolicy: context.deploymentPolicy,
     })
+    const prepareAction = createTaskAction(unit, tasks, observation => monitor.recordTurnObservationSafe(observation))
+    context.ports.register(PREVISIT_TASK_PORT, Object.assign(tasks, { prepareAction }), { providerModuleId: 'previsit' })
     context.ports.register(PREVISIT_MONITOR_SERVICE_PORT, monitor, { providerModuleId: 'previsit' })
     context.ports.register(PREVISIT_SERVICE_MODEL_RESOLVER_PORT, monitor, { providerModuleId: 'previsit' })
     const unsubscribeEviction = channel.onTrialSessionEvicted(sessionId => {
@@ -339,99 +341,19 @@ export const previsitModule: ModuleDefinition = {
           return receipt.data
         }))
       }
-      const view = tasks.view(session)
-      const idempotencyKey = parsedClientKey
-        ? `previsit-task-${session.sessionId}-${parsedClientKey}`
-        : `previsit-task-${session.sessionId}-${input.revision}`
-      const existingReceipt = parsedClientKey
-        ? unit.commands.lookupCommandReceiptForScope(
-            { workspaceId: session.workspaceId, epoch: session.epoch },
-            'system:patient-channel',
-            [['outpatient.previsit.answer', idempotencyKey]],
-          )
-        : undefined
-      const writable = !existingReceipt
-        && !view.receipt
-        && view.revision === input.revision
-        && (input.expectedFactsVersion === undefined || view.visitFacts.version === input.expectedFactsVersion)
-      if (writable && input.action === 'message' && input.source === 'guide'
-        && !(view.latestTurn ?? view.opening)?.guides.some(guide => guide === input.text)) return invalidInputResponse(c)
-      const acceptedUtterance = writable && input.action === 'message'
-        ? tasks.acceptUtterance(session, {
-            revision: input.revision,
-            text: input.text,
-            source: input.source,
-            expectedFactsVersion: input.expectedFactsVersion,
-          })
-        : undefined
-      const wantsSse = (c.req.header('accept') ?? '').includes('text/event-stream')
-      const commitTaskAction = (suggestion: Awaited<ReturnType<typeof tasks.suggest>> | undefined) =>
-        channel.withPrevisitAnswer(cookie, page, (raw, _recorder, currentSession) => {
-          const { patientId, sessionId, scopeId: visitId } = currentSession
-          const receipt = unit.commands.execute({
-            context: raw, operation: 'outpatient.previsit.answer', sourceModule: 'previsit',
-            idempotencyKey,
-            input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
-          }, () => {
-            const now = new Date(unit.businessClock.now(raw)).toISOString()
-            if (input.action === 'message') {
-              const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source, {
-                acceptedUtterance,
-                expectedFactsVersion: input.expectedFactsVersion,
-              })
-              tasks.patientTurn?.(currentSession, view, input.text, turn, now)
-              monitor.recordTurnObservationSafe({
-                workspaceId: currentSession.workspaceId,
-                epoch: currentSession.epoch,
-                scopeId: currentSession.scopeId,
-                patientId: currentSession.patientId,
-                sessionId: currentSession.sessionId,
-                turnIndex: view.messages.length + 1,
-                at: now,
-              })
-            }
-            else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion, input.expectedFactsVersion)
-            else tasks.submit(raw, { visitId, patientId }, now, {
-              revision: input.revision,
-              ...(input.expectedFactsVersion !== undefined && { expectedFactsVersion: input.expectedFactsVersion }),
-            })
-            return { data: tasks.view(currentSession), effects: [
-              { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },
-            ] }
-          })
-          return receipt.data
+      const run = prepareAction(session, input, parsedClientKey)
+      const authorize: AuthorizePrevisitAction = execute => channel.withPrevisitAnswer(cookie, page,
+        (raw, _recorder, current) => execute(raw, current))
+      if (!run) return invalidInputResponse(c)
+      if (!(c.req.header('accept') ?? '').includes('text/event-stream')) return c.json(await run(authorize))
+      return buildPrevisitSseResponse(async send => {
+        const result = await run(authorize, {
+          onAccepted: utteranceId => send('progress', { phase: 'accepted', utteranceId }),
+          onProgress: event => send('progress', event),
+          onPreview: text => send('preview', { text }),
         })
-
-      if (wantsSse) {
-        return buildPrevisitSseResponse(async send => {
-          if (acceptedUtterance) {
-            send('progress', { phase: 'accepted', utteranceId: acceptedUtterance.utteranceId })
-          }
-          const respondent = input.action === 'message'
-            ? input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self')
-            : 'self'
-          const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
-            ? await tasks.suggest(session, '', 'self', {
-                onProgress: event => send('progress', event),
-                onPreview: text => send('preview', { text }),
-              })
-            : input.action === 'message' && writable
-              ? await tasks.suggest(session, input.text, respondent, {
-                  onProgress: event => send('progress', event),
-                  onPreview: text => send('preview', { text }),
-                })
-              : undefined
-          const resultView = commitTaskAction(suggestion)
-          send('complete', resultView)
-        })
-      }
-
-      const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
-        ? await tasks.suggest(session, '', 'self')
-        : input.action === 'message' && writable
-        ? await tasks.suggest(session, input.text, input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self'))
-        : undefined
-      return c.json(commitTaskAction(suggestion))
+        send('complete', result)
+      })
     })
     router.post('/api/previsit/tasks/:visitId/organize', async c => {
       c.header('Cache-Control', 'no-store')

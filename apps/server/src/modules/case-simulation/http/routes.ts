@@ -284,24 +284,6 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const body = goldenCasePackPrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       const result = caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey)
-      const caseId = result.data.cases[0]?.case?.caseId
-      const effectivePrevisitMode = body.input.selection?.previsitMode ?? body.input.selection?.participation
-      if (caseId && effectivePrevisitMode === 'ai' && caseSimulation.waitForPrevisit) {
-        // Bound synchronous wait well below the 30s browser request timeout so multi-turn real-LLM previsit
-        // never times out the HTTP response; remaining rounds continue asynchronously in the background.
-        let waitTimer: ReturnType<typeof setTimeout> | undefined
-        try {
-          await Promise.race([
-            caseSimulation.waitForPrevisit(caseId),
-            new Promise<void>((resolve) => {
-              waitTimer = setTimeout(resolve, 10_000)
-              waitTimer.unref?.()
-            }),
-          ])
-        } finally {
-          if (waitTimer !== undefined) clearTimeout(waitTimer)
-        }
-      }
       context.header('cache-control', 'private, no-store')
       return context.json(result)
     } catch (error) {
@@ -606,7 +588,6 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
         idempotencyKey,
         request,
       })
-      await caseSimulation.waitForPrevisit?.(context.req.param('caseId'))
       return context.json(result)
     } catch (error) {
       return caseSimulationErrorResponse(context, error, 'The Synthetic Case visit request is invalid')

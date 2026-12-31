@@ -133,6 +133,7 @@ export async function drivePrevisitCaseOverHttp(
           })
     : undefined
   const runtime = await createClinMeshRuntime({
+    ...(golden && { previsitSimulationMode: 'dialogue' as const }),
     ...(provider && { chatCompletionsProvider: provider }),
     ...(unavailable ? {} : modelOptions),
     ...((golden || doctor) && { consultationModel: 'gpt-5.6-luna' }),

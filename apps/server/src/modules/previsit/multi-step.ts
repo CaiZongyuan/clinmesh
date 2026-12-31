@@ -14,13 +14,14 @@ import {
 import type { DiseasePackDeclarationReadPort } from '../clinical-evidence/ports.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 import { PrevisitCandidateWorkspace } from './candidates.ts'
+import { resolveGroundedSubject, parseFactInput, stageFactInput, subjectEnumSchema, factStatusEnumSchema, unknownReasonEnumSchema } from './fact-input.ts'
 import { emptyProcessing } from './diagnostics.ts'
 import { buildDeterministicFallback } from './deterministic-fallback.ts'
-import type { FallbackReason } from './fallback.ts'
+import { budgetFailure, type FallbackReason } from './fallback.ts'
 import { adaptCrossSpecialtyKnowledge } from './knowledge.ts'
 import { guardRule, unsafe } from './output-guard.ts'
 import { computeTopicTracking, selectPrevisitSkills, type PrevisitTopicTracking } from './skills.ts'
-import type { Suggestion, TurnContext } from './turn.ts'
+import { forcedSimulationClosure, type Suggestion, type TurnContext } from './turn.ts'
 import { validateAndBuildWidget } from './widgets.ts'
 
 export interface MultiStepSuspectedRiskDraft {
@@ -184,32 +185,6 @@ const QUALIFIER_WIRE_SHAPE = {
 } satisfies Record<keyof VisitFact['q'], z.ZodType>
 
 const QUALIFIER_KEYS = Object.keys(QUALIFIER_WIRE_SHAPE) as [keyof VisitFact['q'], ...(keyof VisitFact['q'])[]]
-const subjectEnumSchema = z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'])
-const SPECIFIC_RELATIVE_PATTERNS: Readonly<Record<Exclude<VisitFact['subject'], 'self' | 'relative'>, RegExp>> = {
-  mother: /母|妈|老娘|娘亲|婆婆|岳母/u,
-  father: /父|爸|爹|公公|岳父/u,
-  spouse: /配偶|爱人|老伴|丈夫|老公|妻子|老婆|媳妇|先生|太太/u,
-  child: /孩子|小孩|儿子|女儿|闺女|宝宝|娃|小朋友|男孩|女孩/u,
-  brother: /兄弟|哥哥|弟弟|大哥|二哥|小弟|兄长/u,
-  sister: /姐妹|姐姐|妹妹|大姐|二姐|小妹/u,
-}
-
-function resolveGroundedSubject(
-  requested: VisitFact['subject'] | undefined,
-  sessionText: string,
-  groundedSubjects: ReadonlySet<VisitFact['subject']>,
-): VisitFact['subject'] | undefined {
-  if (requested === undefined || requested === 'self' || requested === 'relative') {
-    return requested
-  }
-  if (groundedSubjects.has(requested) || SPECIFIC_RELATIVE_PATTERNS[requested].test(sessionText)) {
-    return requested
-  }
-  return 'relative'
-}
-const unknownReasonEnumSchema = z.enum(['unsure', 'declined'])
-const factStatusEnumSchema = z.enum(['present', 'absent', 'unknown', 'not-asked'])
-
 const stageFactWireSchema = z.object({
   candidateId: z.string().optional().describe('修订本轮已有候选事实时填写其编号'),
   factId: z.string().optional().describe('修订既有就诊事实时填写其 UUID'),
@@ -222,20 +197,6 @@ const stageFactWireSchema = z.object({
   clearQ: z.array(z.enum(QUALIFIER_KEYS)).optional().describe('修订既有事实时需要清空的限定属性键名列表'),
   time: z.string().optional().describe('患者原话中的时间表述（如“三天前”“昨天晚上”）；无时间信息时直接省略'),
   quote: z.string().describe('本轮患者原话连续引用片段'),
-})
-
-const stageFactArgsSchema = z.strictObject({
-  candidateId: z.string().min(1).max(128).optional(),
-  factId: z.string().min(1).max(128).optional(),
-  subject: subjectEnumSchema.optional(),
-  concept: z.string().min(1).max(128),
-  conceptName: z.string().min(1).max(40).optional(),
-  status: factStatusEnumSchema,
-  unknownReason: unknownReasonEnumSchema.optional(),
-  q: z.record(z.string(), z.unknown()).optional(),
-  clearQ: z.array(z.string()).optional(),
-  time: z.string().max(4000).nullable().optional(),
-  quote: z.string().min(1).max(4000),
 })
 
 const removeCandidateArgsSchema = z.strictObject({
@@ -602,7 +563,7 @@ const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
   defineTool({
     name: 'finish_intake',
     description: '收尾或应患者要求提前结束，生成 final_review 核对清单',
-    wireSchema: finishIntakeArgsSchema,
+    wireSchema: finishIntakeArgsSchema.required({ summary: true }),
     terminal: true,
   }),
 ]
@@ -658,7 +619,8 @@ export async function suggestMultiStep(
   context: MultiStepContext = {},
 ): Promise<Suggestion> {
   const rejected: string[] = []
-  const baseResult = { rejected, revision: view.revision, expectedVersion: view.visitFacts.version }
+  const processing = emptyProcessing()
+  const baseResult = { rejected, processing, revision: view.revision, expectedVersion: view.visitFacts.version }
   const initialTracking = computeTopicTracking(view, context.previousTracking, [], text)
   const { skillIds, instructions } = selectPrevisitSkills({
     departmentCode: context.departmentCode,
@@ -683,9 +645,18 @@ export async function suggestMultiStep(
   const forbiddenTerms = [...new Set([...(context.forbiddenTerms ?? []), ...knowledgeBase.forbiddenTerms])]
   const { filteredRecords: authorizedRecords, materialExcerpts } = buildAuthorizedMaterialContext(context.records ?? [])
   const hasAuthorizedPrescriptions = authorizedRecords.some(item => item.type === 'prescription')
-  const activeTools = hasAuthorizedPrescriptions ? TOOL_DEFS : TOOL_DEFS.filter(tool => tool.name !== 'ask_medication')
+  const phase = context.simulationPhase
+  const forcedClosure = forcedSimulationClosure(phase)
+  const activeTools = TOOL_DEFS
+    .filter(tool => (hasAuthorizedPrescriptions || tool.name !== 'ask_medication')
+      && (!forcedClosure || !tool.terminal || tool.name === 'finish_intake'))
   const hasMedicationBox = materialExcerpts.some(item => item.sourceKind === 'medication-box-packaging-unverified')
-  const fullInstructions = `${instructions}\n${TURN_WORKFLOW_INSTRUCTION}\n${MATERIAL_CONTEXT_INSTRUCTION}`
+  const workflow = [instructions, TURN_WORKFLOW_INSTRUCTION, MATERIAL_CONTEXT_INSTRUCTION]
+  workflow.push(forcedClosure
+      ? (phase === 'declined' ? '患者要求结束。' : '已达自动问诊上限。')
+        + '本轮必须收尾。先记录这次补充，再调用 finish_intake 整理主诉和摘要。保留未核实项，不再提问。'
+      : '每轮先判断继续追问能否补充对接诊有用的信息。结合主诉、相关病史、用药和过敏史判断，不逐项凑齐清单。仍有重要缺口时只问一个新问题。信息足够或继续追问收益很低时，直接调用 finish_intake 整理主诉和摘要，不再提问。')
+  const fullInstructions = workflow.join('\n')
   const visibleFactIds = new Set(view.visitFacts.facts.map(fact => fact.factId))
   const allPatientText = [text, ...view.messages.map(item => item.text)].join('\n')
   const groundedSubjects = new Set<VisitFact['subject']>([
@@ -752,8 +723,9 @@ export async function suggestMultiStep(
     }
 
     if (name === 'stage_visit_fact') {
-      const parsed = stageFactArgsSchema.safeParse(args)
+      const parsed = parseFactInput(args, processing, 'dialogue')
       if (!parsed.success) {
+        rejected.push('change')
         return { error: true, result: { error: `stage_visit_fact 参数无效：${formatZodIssues(parsed.error)}` } }
       }
       if (
@@ -763,6 +735,7 @@ export async function suggestMultiStep(
         && !CONFIRMED_USE_RE.test(parsed.data.quote)
       ) {
         rejected.push('change')
+        processing.rejected.push('write-schema')
         return {
           error: true,
           result: {
@@ -773,13 +746,10 @@ export async function suggestMultiStep(
         }
       }
       const groundedSubject = resolveGroundedSubject(parsed.data.subject, allPatientText, groundedSubjects)
-      const receipt = workspace.stageChange({
+      const receipt = stageFactInput(workspace, {
         ...parsed.data,
         ...(groundedSubject !== undefined ? { subject: groundedSubject } : {}),
-        time: parsed.data.time ?? null,
-        q: parsed.data.q as VisitFact['q'] | undefined,
-        clearQ: parsed.data.clearQ as readonly (keyof VisitFact['q'])[] | undefined,
-      })
+      }, processing)
       if (!receipt.ok) {
         rejected.push('change')
         if (receipt.code === 'INVALID_FACT' && Object.hasOwn(visitFactVocabulary.shape, parsed.data.concept)) {
@@ -1138,8 +1108,10 @@ export async function suggestMultiStep(
     if (name === 'finish_intake') {
       const parsed = finishIntakeArgsSchema.safeParse(args ?? {})
       if (!parsed.success) return { error: true, result: { error: 'finish_intake 参数无效' } }
+      const finalSummary = safeText(parsed.data.summary)
+      if (!finalSummary) return { error: true, result: { error: '请提供基于患者自述、不含诊疗建议的交接摘要。' } }
       selectedTerminal = 'finish_intake'
-      closure = parsed.data.closure ?? 'clear'
+      closure = forcedClosure ?? parsed.data.closure ?? 'clear'
       selectedGap = null
       selectedWidget = {
         kind: 'final_review',
@@ -1148,13 +1120,13 @@ export async function suggestMultiStep(
         prompt: '请核对以下自述内容，确认无误后提交给接诊医生，也可以继续补充。',
       }
       chiefComplaint = safeText(parsed.data.chiefComplaint)
-      summary = safeText(parsed.data.summary)
+      summary = finalSummary
       return {
         terminal: true,
         result: {
           selected: name,
           closure,
-          instruction: '核对卡片已在下方展示。请用 2～3 句自然口语简短回顾已为医生整理好的核心要点（不含诊断或治疗建议），请患者核对下方清单后交给医生，并温和提醒如有外院报告、药盒照片或想当面问医生的问题也可继续补充。',
+          instruction: '请用简短陈述句总结已记录的自述，提醒患者可核对清单并交给医生。不要再提出新问题。',
         },
       }
     }
@@ -1200,8 +1172,6 @@ export async function suggestMultiStep(
     tools: activeTools,
     executeTool,
     signal,
-    maxSteps: 6,
-    maxToolCalls: 12,
     skills: skillIds,
     onProgress: context.onProgress,
     onPreview: context.onPreview,
@@ -1224,9 +1194,7 @@ export async function suggestMultiStep(
     if (outcome.status === 'invalid_format' && outcome.reason === 'final_reply_guard' && selectedTerminal) {
       rejected.push('reply')
       const candidateWrite = workspace.buildCommitWrite()
-      const processing = emptyProcessing()
-      processing.candidates = workspace.snapshot().candidates.length
-      processing.accepted = processing.candidates
+      processing.accepted = candidateWrite?.changes.length ?? 0
       processing.replyGuard = 'diagnosis'
       const trackingPatch = computeTopicTracking(
         {
@@ -1272,7 +1240,7 @@ export async function suggestMultiStep(
     }
 
     const fallbackReason: FallbackReason = outcome.status === 'budget_exhausted'
-      ? { category: 'agent' }
+      ? budgetFailure(outcome)
       : outcome.status === 'invalid_format'
         ? { category: 'invalid-response' }
         : { category: 'provider' }
@@ -1300,9 +1268,7 @@ export async function suggestMultiStep(
   const finalReply = guardHit ? SCOPE_DISCLAIMER_REPLY : outcome.reply
   if (guardHit) rejected.push('reply')
   const candidateWrite = workspace.buildCommitWrite()
-  const processing = emptyProcessing()
-  processing.candidates = workspace.snapshot().candidates.length
-  processing.accepted = processing.candidates
+  processing.accepted = candidateWrite?.changes.length ?? 0
   if (guardHit) processing.replyGuard = guardHit
 
   const trackingPatch = computeTopicTracking(

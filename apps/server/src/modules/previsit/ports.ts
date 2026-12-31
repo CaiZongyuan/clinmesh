@@ -1,3 +1,5 @@
+import type { z } from 'zod'
+import type { previsitTaskInputSchema } from '@clinmesh/contracts/previsit-task'
 import type { TurnProcessing } from './diagnostics.ts'
 export type { TurnProcessing } from './diagnostics.ts'
 import type { FallbackReason } from './fallback.ts'
@@ -28,10 +30,25 @@ export interface RecordTurnOptions {
   readonly candidateWrite?: VisitFactWrite | undefined
 }
 
+export type PrevisitTaskAction = Exclude<z.infer<typeof previsitTaskInputSchema>, { action: 'supplement' }>
+export type AuthorizePrevisitAction = (
+  execute: (actor: ActorContext, current: PatientChannelSession) => void,
+) => void
+type RunTaskAction = (authorize: AuthorizePrevisitAction, options?: Pick<TurnContext, 'signal' | 'onProgress' | 'onPreview' | 'simulationPhase'> & {
+  onAccepted?: (utteranceId: string) => void
+  patientFailed?: boolean
+  directSummary?: boolean
+}) => Promise<PrevisitTaskView>
+
 export interface PrevisitTaskPort {
-  bindPatientTurn(record: (session: PatientChannelSession, view: PrevisitTaskView, text: string, reply: PrevisitTurn, now: string) => void): void
+  view(session: PatientChannelSession): PrevisitTaskView
+  prepareAction(session: PatientChannelSession, input: PrevisitTaskAction, clientKey?: string): RunTaskAction | undefined
+  bindPatientTurn(
+    record: (session: PatientChannelSession, view: PrevisitTaskView, text: string, reply: PrevisitTurn, now: string, simulated: boolean) => void,
+    submitted: (session: PatientChannelSession, now: string) => void,
+  ): void
   bindHospitalRecords(read: (session: PatientChannelSession) => readonly PrevisitRecord[]): void
-  bindWaitingRoom(read: (session: PatientChannelSession) => (TurnContext & Pick<PrevisitTaskView, 'waiting'>) | undefined): void
+  bindWaitingRoom(read: (session: PatientChannelSession, text?: string) => (TurnContext & Pick<PrevisitTaskView, 'waiting'>) | undefined): void
 
   create(actor: ActorContext, input: TaskScope & {
     records?: readonly PrevisitRecord[]
@@ -49,7 +66,7 @@ export interface PrevisitTaskPort {
   }): PrevisitAcceptedUtterance
   abortActive(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: TaskScope): boolean
   suggest(session: PatientChannelSession, text: string, respondent: 'self' | 'family', context?: TurnContext): Promise<Suggestion>
-  begin(session: PatientChannelSession, simulated: boolean): void
+  begin(session: PatientChannelSession, simulated: boolean, brief?: { chiefComplaint: string; summary: string }): void
   record(actor: ActorContext, session: PatientChannelSession, at: string, text: string, suggestion?: Suggestion, revision?: number, sourceKind?: 'guide', options?: RecordTurnOptions): PrevisitTurn
   organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization, expectedRevision?: number): void
   submit(actor: ActorContext, scope: TaskScope, handedAt: string, options?: { revision?: number; expectedFactsVersion?: number; patientFailed?: boolean }): void

@@ -369,6 +369,8 @@ export interface CreateClinMeshRuntimeOptions {
   pathologyCatalogDirectory?: string
   migrationMode: 'apply' | 'verify'
   chatCompletionsProvider?: JsonChatCompletionsProvider
+  /** 仅供多轮模拟验收。工作站默认直接生成交接。 */
+  previsitSimulationMode?: 'summary' | 'dialogue'
   previsitMultiStepProvider?: PrevisitMultiStepProvider
   mockResponder?: CustomMockResponder
   mockTokensPerSecond?: number
@@ -1623,6 +1625,7 @@ async function bootClinMeshRuntime(
         createPharmacyModule(),
         previsitModule,
         createOutpatientModule({
+          previsitSimulationMode: options.previsitSimulationMode ?? 'summary',
           tokenSecret: options.cursorSecret,
           ...clockOptions,
         }),

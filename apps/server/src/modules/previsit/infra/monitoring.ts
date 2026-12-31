@@ -438,6 +438,7 @@ function safeBaseUrlHost(rawUrl: string | null): string | null {
 
 function fallbackReasonLabel(reason: z.infer<typeof fallbackReasonSchema> | undefined): string | null {
   if (!reason) return null
+  if (reason.budget) return reason.budget.reason
   if (reason.httpStatus !== undefined) return `${reason.category} (HTTP ${reason.httpStatus})`
   if (reason.field !== undefined) return `${reason.category}: ${reason.field}`
   return reason.category
@@ -969,6 +970,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       const turnReply = parsedContent.turns[idx]
       const turnNumber = idx + 1
       const trace = alignedTraces[idx]
+      const fallback = fallbackMap.get(turnNumber)
       const obs = observations.find(item => item.turnIndex === turnNumber)
       const safePatientText = sanitizeMonitorText(msg.text, knownSecrets)
       const safeReply = sanitizeMonitorText(turnReply?.reply ?? '', knownSecrets)
@@ -1033,7 +1035,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       }))
 
       const rejectionReasons = [...(processingMap.get(turnNumber)?.rejected ?? [])]
-      const fallbackReason = fallbackReasonLabel(fallbackMap.get(turnNumber))
+      const fallbackReason = fallbackReasonLabel(fallback)
         ?? (trace?.reason ? sanitizeMonitorText(trace.reason, knownSecrets) : null)
 
       turns.push(previsitMonitorTurnSchema.parse({
@@ -1055,8 +1057,8 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         usage,
         fallbackReason,
         rejectionReasons,
-        stepsUsed: trace?.stepsUsed ?? null,
-        toolCallsUsed: trace?.toolCallsUsed ?? null,
+        stepsUsed: fallback?.budget?.stepsUsed ?? trace?.stepsUsed ?? null,
+        toolCallsUsed: fallback?.budget?.toolCallsUsed ?? trace?.toolCallsUsed ?? null,
       }))
 
       if (callId !== null) {
@@ -1215,6 +1217,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       const turnReply = snap.view.turns[idx]
       const turnNumber = idx + 1
       const trace = alignedTraces[idx]
+      const fallback = fallbackMap.get(turnNumber)
       const obs = observations.find(item => item.turnIndex === turnNumber)
       const safePatientText = sanitizeMonitorText(msg.text, knownSecrets)
       const safeReply = sanitizeMonitorText(turnReply?.reply ?? '', knownSecrets)
@@ -1293,11 +1296,11 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         model,
         durationMs,
         usage,
-        fallbackReason: fallbackReasonLabel(fallbackMap.get(turnNumber))
+        fallbackReason: fallbackReasonLabel(fallback)
           ?? (trace?.reason ? sanitizeMonitorText(trace.reason, knownSecrets) : null),
         rejectionReasons: [...(processingMap.get(turnNumber)?.rejected ?? [])],
-        stepsUsed: trace?.stepsUsed ?? null,
-        toolCallsUsed: trace?.toolCallsUsed ?? null,
+        stepsUsed: fallback?.budget?.stepsUsed ?? trace?.stepsUsed ?? null,
+        toolCallsUsed: fallback?.budget?.toolCallsUsed ?? trace?.toolCallsUsed ?? null,
       }))
 
       if (callId !== null) {

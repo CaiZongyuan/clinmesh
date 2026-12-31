@@ -1,5 +1,6 @@
 import type { PatientPersonaContent } from '@clinmesh/contracts/scenario'
-import type { PrevisitTaskPort } from '../../previsit/ports.ts'
+import { previsitTaskInputSchema } from '@clinmesh/contracts/previsit-task'
+import type { AuthorizePrevisitAction, PrevisitTaskAction, PrevisitTaskPort } from '../../previsit/ports.ts'
 import { buildPrevisitForbiddenTerms, openingReply, rawTurn } from '../../previsit/ports.ts'
 import { patientReply } from './previsit-patient.ts'
 import type { PrevisitClinicalContextPort, PrevisitIntakePort } from '../ports.ts'
@@ -16,11 +17,14 @@ import {
   type PrevisitQueueStatus,
   type PrevisitRegistrationContext,
 } from '@clinmesh/contracts/patient-channel'
-import type { ActorContext, KernelModelExecutionPort, UnitOfWork } from '../../../kernel/index.ts'
+import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type UnitOfWork } from '../../../kernel/index.ts'
 import { IdentityError, type PatientChannelSession } from '../../identity/ports.ts'
 import type { OutpatientCaseRepository } from '../infra/outpatient-case-repository.ts'
 
 export { IntakeConflict }
+
+// 含预置开场。最后一轮仍处理患者回答，但只允许整理交接。
+const MAX_SIMULATED_ROUNDS = 16
 
 const json = <Value>(schema: z.ZodType<Value>) => z.string().transform(value => schema.parse(JSON.parse(value)))
 const strings = json(z.array(z.string().min(1)))
@@ -46,22 +50,6 @@ export interface PrevisitDisplayContext {
   readonly registration?: PrevisitRegistrationContext | undefined
   readonly queue?: PrevisitQueueStatus | undefined
   readonly sandbox?: boolean | undefined
-}
-
-function sanitizePatientRole(role: PatientPersonaContent): PatientPersonaContent {
-  return {
-    chiefComplaint: role.chiefComplaint,
-    knownHistorySummary: role.knownHistorySummary,
-    medicationMemory: role.medicationMemory,
-    openingStatement: role.openingStatement,
-    persona: {
-      attitude: role.persona.attitude,
-      character: role.persona.character,
-      healthLiteracy: role.persona.healthLiteracy,
-      speechStyle: role.persona.speechStyle,
-    },
-    symptomExperience: role.symptomExperience,
-  }
 }
 
 export class IntakeService implements PrevisitIntakePort {
@@ -90,14 +78,14 @@ export class IntakeService implements PrevisitIntakePort {
   }
 
   // 既有门诊病历和专病依据使用已绑定的逐轮索引。只投影任务已接受的原话和助手字段。
-  recordPatientTurn: Parameters<PrevisitTaskPort['bindPatientTurn']>[0] = (session, view, text, reply, now) => {
+  recordPatientTurn: Parameters<PrevisitTaskPort['bindPatientTurn']>[0] = (session, view, text, reply, now, simulated) => {
     const { visit, row } = this.load(session)
     const revision = row?.revision ?? 1
     const card = row?.pending_card_json ?? textCard(view.opening?.reply ?? openingReply(), revision)
     const answer = intakeInputSchema.safeParse({ action:'answer', revision, cardId:card.id, version:card.version, value:text })
     if (!answer.success || answer.data.action !== 'answer' || revision > 60) return
     if (!row) {
-      this.repository.create(session, { ...visit, packs:['conversation'], roleplayMode:this.role(session) ? 'human-roleplay' : null,
+      this.repository.create(session, { ...visit, packs:['conversation'], roleplayMode: simulated ? 'simulated-agent' : this.role(session) ? 'human-roleplay' : null,
         respondent:reply.speakingFor && reply.speakingFor !== 'self' ? 'family' : 'self', card, now, unresolved:[] })
     }
     const turns = row?.turns_json ?? []
@@ -105,6 +93,14 @@ export class IntakeService implements PrevisitIntakePort {
       ...(reply.chiefComplaint && {chiefComplaint:reply.chiefComplaint})})
     if (!this.repository.save(session,{turns,revision,now,pending:textCard(reply.reply,revision+1,reply.mode==='model'),
       unresolved:[],summary:reply.summary ?? reply.chiefComplaint ?? ''})) throw new IntakeConflict()
+  }
+
+  recordSubmission = (session: PatientChannelSession, now: string) => {
+    const row = rowSchema.optional().parse(this.repository.load(session))
+    if (!row || row.status !== 'active') return
+    if (!this.repository.save(session, {
+      turns: row.turns_json, revision: row.revision, now, pending: undefined, unresolved: [], summary: row.summary,
+    })) throw new IntakeConflict()
   }
 
   bindForCase(actor: ActorContext, caseId: string, now: string) {
@@ -161,7 +157,18 @@ export class IntakeService implements PrevisitIntakePort {
     }
   }
 
-  async suggest(session: PatientChannelSession, input: IntakeInput, signal?: AbortSignal): Promise<IntakeSuggestion | undefined> {
+  forbiddenTerms(session: PatientChannelSession, visit: NonNullable<ReturnType<OutpatientCaseRepository['previsitRegistration']>>, text: string) {
+    const snapshot = this.clinicalContext()?.resolveContext({
+      context: { workspaceId: session.workspaceId, epoch: session.epoch, scenarioRunId: visit.scenarioRunId,
+        actorId: 'actor-previsit-intake-system', actorKind: 'system', roleCode: 'system-background' },
+      patientId: session.patientId, departmentId: visit.departmentId,
+    })
+    return buildPrevisitForbiddenTerms(snapshot, { verified: session.verified, patientSpokenText: text })
+  }
+
+  async suggest(
+    session: PatientChannelSession, input: IntakeInput,
+  ): Promise<IntakeSuggestion | undefined> {
     if (input.action === 'start') return
     const { row, visit } = this.load(session)
     if (row?.revision !== input.revision) return
@@ -169,96 +176,130 @@ export class IntakeService implements PrevisitIntakePort {
     if (typeof text !== 'string' || !row.pending_card_json) return
     if (input.action === 'answer' && (input.cardId !== row.pending_card_json.id || input.version !== row.pending_card_json.version)) return
     try {
-      const snapshot = this.clinicalContext()?.resolveContext({
-        context: { workspaceId: session.workspaceId, epoch: session.epoch, scenarioRunId: visit.scenarioRunId,
-          actorId: 'actor-previsit-intake-system', actorKind: 'system', roleCode: 'system-background' },
-        patientId: session.patientId, departmentId: visit.departmentId,
-      })
       const { departmentCode, clinicCode, registration } = this.context(session, visit)
       return await this.tasks?.()?.suggest(session, text, row.respondent, {
-        signal, registration, departmentCode, clinicCode, revisit: visit.revisit,
-        forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false, patientSpokenText: text }),
+        registration, departmentCode, clinicCode, revisit: visit.revisit,
+        forbiddenTerms: this.forbiddenTerms(session, visit, text),
       })
     } catch {
       return undefined
     }
   }
 
-  simulate(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, role: PatientPersonaContent) {
-    if (this.repository.hasVisit(session)) throw new IntakeConflict()
+  prepareFeedback(session: PatientChannelSession, role: PatientPersonaContent) {
+    const tasks = this.tasks?.()
+    if (!tasks || this.repository.hasVisit(session)) throw new IntakeConflict()
     const { visit } = this.load(session)
-    const first = this.write(raw, recorder, session, { action: 'start', respondent: 'self', conversation: true, revision: 0 }, undefined, true)
-    if (first.status !== 'active') throw new IntakeConflict()
-    const runtime = this.model()
-    const answer = intakeInputSchema.parse({ action: 'answer', cardId: first.card.id, version: first.card.version,
-      value: role.openingStatement.replace(/\s+/g, ' ').trim(), revision: first.revision })
-    const hasMultiStep = Boolean(
-      runtime?.previsitMultiStepProvider
-      && runtime.executePrevisitMultiStepTurn
-      && (runtime.previsitMultiStepProvider.isAvailable?.(session.workspaceId) ?? true),
-    )
-    const hasLegacyModel = Boolean(runtime?.consultationModel && runtime.rawChatCompletions?.supportsUsageAccounting)
-    if (!hasMultiStep && !hasLegacyModel) {
-      const next = this.write(raw, recorder, session, answer, undefined, true)
-      if (next.status === 'active') this.write(raw, recorder, session, { action: 'submit', revision: next.revision }, undefined, true)
-      return
+    if (tasks.view(session).messages.length || this.activeSimulations.has(visit.caseId)) throw new IntakeConflict()
+    // 仅使用患者角色卡中可披露的字段。资料原件继续由独立资料通道交给医生。
+    const excerpt = (value: string, max: number) => {
+      const line = value.replace(/\s+/g, ' ').trim()
+      return line.length <= max ? line : line.slice(0, max - 1) + '…'
     }
-    const sanitizedRole = sanitizePatientRole(role)
-    const abortController = new AbortController()
-    this.activeSimulations.set(visit.caseId, abortController)
-    const MAX_SIMULATED_ROUNDS = 4
-
-    return async (
-      runWithSession: (
-        execute: (patient: ActorContext, system: ActorContext, current: PatientChannelSession) => void,
-      ) => boolean,
-    ) => {
+    const chiefComplaint = excerpt(role.chiefComplaint, 240)
+    const summary = [
+      excerpt(role.symptomExperience, 1600),
+      '病史及相关情况：' + excerpt(role.knownHistorySummary, 1200),
+      '用药自述：' + excerpt(role.medicationMemory, 900),
+    ].join('\n')
+    const text = [chiefComplaint, summary].join(' ').replaceAll('\n', ' ')
+    tasks.begin(session, true, { chiefComplaint, summary })
+    const view = tasks.view(session)
+    // 原话在挂号事务内受理。即使接诊快于模型，也能读到来源和初步摘要。
+    const send = tasks.prepareAction(session, {
+      action: 'message', text, revision: view.revision, expectedFactsVersion: view.visitFacts.version,
+    }, 'direct-summary')
+    if (!send) throw new InvalidAnswer()
+    return async (authorize: AuthorizePrevisitAction) => {
+      const controller = new AbortController()
+      this.activeSimulations.set(visit.caseId, controller)
       try {
-        let input = answer
+        if (!tasks.view(session).receipt) await send(authorize, { signal: controller.signal, directSummary: true })
+      } finally {
+        if (this.activeSimulations.get(visit.caseId) === controller) this.activeSimulations.delete(visit.caseId)
+      }
+    }
+  }
+
+  simulate(session: PatientChannelSession, role: PatientPersonaContent) {
+    const tasks = this.tasks?.()
+    if (!tasks || this.repository.hasVisit(session)) throw new IntakeConflict()
+    const { visit } = this.load(session)
+    if (tasks.view(session).messages.length || this.activeSimulations.has(visit.caseId)) throw new IntakeConflict()
+    tasks.begin(session, true)
+    const runtime = this.model()
+    return async (authorize: AuthorizePrevisitAction) => {
+      const controller = new AbortController()
+      const { signal } = controller
+      this.activeSimulations.set(visit.caseId, controller)
+      // 与 H5 读取患者凭证等价，受理原话前核验挂号；提交时再次走模拟通道。
+      const prepare = (input: PrevisitTaskAction, key: string) => {
+        let run: ReturnType<PrevisitTaskPort['prepareAction']>
+        authorize((_raw, current) => { run = tasks.prepareAction(current, input, key) })
+        if (!run) throw new InvalidAnswer()
+        return run
+      }
+      try {
+        let view = tasks.view(session)
+        if (view.receipt) return
+        if (!view.opened && !view.messages.length) {
+          const open = prepare({
+            action: 'open', revision: view.revision, expectedFactsVersion: view.visitFacts.version,
+          }, 'simulation-open')
+          view = await open(authorize, { signal })
+        }
+        let text = role.openingStatement.replace(/\s+/g, ' ').trim()
         let done = false
         let patientFailed = false
+        let recoveredOnce = false
         for (let round = 1; round <= MAX_SIMULATED_ROUNDS; round++) {
-          const suggestion = await this.suggest(session, input, abortController.signal)
-          if (abortController.signal.aborted) return
-          const committed = runWithSession((patient, system, current) => {
-            if (current.sessionId !== session.sessionId) return
-            this.write(patient, system, current, input, suggestion, true)
+          if (signal.aborted || view.receipt) return
+          const input = previsitTaskInputSchema.parse({
+            action: 'message', text, revision: view.revision, expectedFactsVersion: view.visitFacts.version,
+            ...((view.latestTurn ?? view.opening)?.guides.includes(text) && { source: 'guide' }),
           })
-          if (!committed) return
-          if (!suggestion?.output || done || round === MAX_SIMULATED_ROUNDS || suggestion.output.needsOnsite || suggestion.output.closure) break
-          const active = this.read(session)
-          if (active.status !== 'active') return
-          if (!runtime?.executeStructuredOnce) break
-          const reply = await patientReply(runtime, session, sanitizedRole, {
-            question: active.card.question, history: active.history, turnNumber: round + 1, abortSignal: abortController.signal,
-          })
-          if (abortController.signal.aborted) return
+          if (input.action !== 'message') throw new InvalidAnswer()
+          const send = prepare(input, 'simulation-message-' + round)
+          const simulationPhase = done ? 'declined' : round === MAX_SIMULATED_ROUNDS ? 'limit' : undefined
+          let accepted: string | undefined
+          try {
+            view = await send(authorize, { signal, simulationPhase, onAccepted: id => { accepted = id } })
+          } catch (error) {
+            if (signal.aborted) return
+            if (!(error instanceof CommandConflictError)) throw error
+            // 同患者页中断后的对账。仅交出本次已受理的原话，不重发已完成的回答。
+            const latest = tasks.view(session)
+            if (latest.receipt) return
+            if (latest.revision !== input.revision || !accepted
+              || !latest.pendingMessages?.some(item => item.utteranceId === accepted)) throw error
+            view = latest
+            patientFailed = true
+            break
+          }
+          const turn = view.latestTurn
+          if (signal.aborted || view.receipt) return
+          if (!turn || turn.urgentInPerson || turn.wrapUp || simulationPhase) break
+          // 仅回答页面实际展示的降级追问，禁止反复自动补答同一缺口。
+          if (turn.modelUnavailable) {
+            if (!turn.nextTarget || recoveredOnce) break
+            recoveredOnce = true
+          }
+          const reply = runtime && await patientReply(runtime, session, role, view, signal)
+          if (signal.aborted) return
           if (!reply) {
             patientFailed = true
             break
           }
-          const parsed = intakeInputSchema.safeParse({
-            action: 'answer', revision: active.revision, value: reply.text, cardId: active.card.id, version: active.card.version,
-          })
-          if (!parsed.success) {
-            patientFailed = true
-            break
-          }
-          input = parsed.data
+          text = reply.text
           done = reply.done
         }
-
-        if (abortController.signal.aborted) return
-        runWithSession((patient, system, current) => {
-          if (current.sessionId !== session.sessionId) return
-          const activeRow = rowSchema.optional().parse(this.repository.load(current))
-          if (!activeRow || activeRow.status !== 'active' || activeRow.roleplay_mode !== 'simulated-agent') return
-          this.write(patient, system, current, { action: 'submit', revision: activeRow.revision }, undefined, true, patientFailed)
-        })
+        if (signal.aborted || view.receipt) return
+        const submit = prepare({
+          action: 'submit', revision: view.revision, expectedFactsVersion: view.visitFacts.version,
+        }, 'simulation-submit-' + view.revision)
+        await submit(authorize, { signal, patientFailed })
       } finally {
-        if (this.activeSimulations.get(visit.caseId) === abortController) {
-          this.activeSimulations.delete(visit.caseId)
-        }
+        if (this.activeSimulations.get(visit.caseId) === controller) this.activeSimulations.delete(visit.caseId)
       }
     }
   }
@@ -269,8 +310,6 @@ export class IntakeService implements PrevisitIntakePort {
     session: PatientChannelSession,
     input: IntakeInput,
     suggestion?: IntakeSuggestion,
-    simulated = false,
-    patientFailed = false,
   ) {
     const { sessionId, patientId } = session
     const key = `previsit-${sessionId}-${input.revision}`
@@ -305,15 +344,15 @@ export class IntakeService implements PrevisitIntakePort {
           ? [chiefComplaint, text].join('\n')
           : conversation(turns).map(turn => turn.answer).join('\n'))
         if (!this.repository.save(session, { turns, pending, unresolved: [], summary, now, revision: input.revision })) throw new IntakeConflict()
-        if (input.action === 'submit') tasks?.submit(recorder, { visitId: session.scopeId, patientId }, now, { patientFailed })
+        if (input.action === 'submit') tasks?.submit(recorder, { visitId: session.scopeId, patientId }, now)
         return { data: this.read(session, false), effects: [{ kind: 'updated' as const, reference: `PrevisitIntake/${sessionId}`, versionId: String(input.revision + 1) }] }
       }
       if (row) throw new IntakeConflict()
-      this.tasks?.()?.begin(session, simulated)
+      this.tasks?.()?.begin(session, false)
       const packs = ['conversation']
       const card = textCard(openingReply(input.respondent), 1)
       this.repository.create(session, { ...visit, packs,
-        roleplayMode: simulated ? 'simulated-agent' : this.role(session) ? 'human-roleplay' : null, respondent: input.respondent, card, now,
+        roleplayMode: this.role(session) ? 'human-roleplay' : null, respondent: input.respondent, card, now,
         unresolved: [] })
       return { data: this.read(session, false), effects: [{ kind: 'created' as const, reference: `PrevisitIntake/${sessionId}`, versionId: '1' }] }
     })

@@ -58,15 +58,13 @@ const autoPrevisit = test.extend<{ clinic: Awaited<ReturnType<typeof startBrowse
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
-          if (input.schemaName === 'previsit_patient') {
-            const review = Object.hasOwn(input.userPayload as object, 'reply')
-            return { model: input.model, content: JSON.stringify(review ? { verdict: 'supported' } : { reply: '没有其他补充了。', done: false }) }
+          if (input.schemaName === 'background_draft') {
+            return { model: input.model, content: JSON.stringify({ summaryZh: '诊前自述待核实', proposals: [] }) }
           }
           if (input.schemaName !== 'previsit_intake') throw new Error(input.schemaName)
           rounds += 1
           return { model: input.model, content: JSON.stringify({
-            reply: '还有什么需要补充的吗？', intents: [], changes: [], guides: [], card: null, needsOnsite: false,
-            gap: rounds === 1 ? 'history' : null, closure: rounds === 1 ? null : 'clear',
+            facts: [{ concept: 'symptom.chest-discomfort', status: 'present', quote: '胸口发闷' }],
           }) }
         },
       },
@@ -87,12 +85,13 @@ autoPrevisit('门诊医生从沙盒队列选择胸闷病例，刷新继续本次
   await expect(entry.getByRole('button', { name: 'AI 患者' })).toHaveAttribute('aria-pressed', 'true')
   await expect(entry.getByRole('button', { name: '自动交接' })).toHaveAttribute('aria-pressed', 'true')
   await entry.getByRole('button', { name: 'AI 自动完成预问诊' }).click()
+  await expect(entry).toContainText('跳过问答，挂号后在医生站查看诊前交接。')
   await entry.getByRole('button', { name: /病例二/ }).click()
   await entry.getByRole('button', { name: '开始体验' }).click()
   // 医生站在待接诊时跟随服务端交接进度，刷新后继续原挂号。
   await expect(page.getByText('预问诊已交给医生', { exact: true })).toHaveCount(2)
   await expect(page.getByRole('tab', { name: '待诊', exact: true })).toHaveAttribute('aria-selected', 'true')
-  expect(browserApp.rounds).toBe(2)
+  expect(browserApp.rounds).toBe(1)
   await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toBeVisible()
   await page.reload()
   await open.click()
@@ -104,5 +103,18 @@ autoPrevisit('门诊医生从沙盒队列选择胸闷病例，刷新继续本次
   await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toBeVisible()
   await expect(page.getByText('预问诊已交给医生', { exact: true })).toHaveCount(2)
   await expect(page.getByRole('tab', { name: '待诊', exact: true })).toHaveAttribute('aria-selected', 'true')
+  expect(browserApp.rounds).toBe(1)
   if (process.env.CLINMESH_T06_SHOTS_DIR) await page.screenshot({ path: process.env.CLINMESH_T06_SHOTS_DIR + '/continue.png' })
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  const review = page.getByRole('dialog', { name: '核对并导入诊前自述' })
+  await expect(review).toContainText('内容来自模拟患者自述')
+  await page.keyboard.press('Escape')
+  const handoff = page.getByRole('button', { name: /诊前交接/ }).first()
+  await expect(handoff).toContainText('模拟自述')
+  await handoff.click()
+  const feedback = page.getByRole('region', { name: '诊前交接', exact: true })
+  await expect(feedback.getByText('待医生核实', { exact: true })).toBeVisible()
+  await expect(feedback.getByText(/^主诉：最近两个星期快步走或爬楼梯时胸口发闷/)).toBeVisible()
+  await expect(feedback.getByText(/用药自述：/)).toBeVisible()
+  expect(browserApp.rounds).toBe(1)
 })
