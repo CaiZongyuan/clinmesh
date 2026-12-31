@@ -34,6 +34,7 @@ import {
 } from '../src/optional-plugin-loader.ts'
 import {
   buildMedicalSpatialWorkerEnv,
+  computeMsbgMaxDiameterMm,
   importCtDicomFilesToCore,
   MEDICAL_SPATIAL_PORT,
   SanitizedDiagnosticRingBuffer,
@@ -1462,6 +1463,38 @@ describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', ()
     expect(baseRecorder.renewCalls.length).toBeGreaterThan(renewCountBeforeForced)
     const normalData = medicalSpatialClinicalAiAdvisoryResponseSchema.parse(await normalWhileForcedRes.json())
     expect(normalData.segmentationRef).toBe('seg_adv_hb_2@1')
+
+    // 10. Cross-restart forced runs generate distinct unique runNonce values (never colliding on force-1),
+    //     and computeMsbgMaxDiameterMm measures true 3D surface diameter (10 mm sphere -> 10.0 mm, NOT 17.3 mm bbox diagonal).
+    expect(advisoryCalls[1]?.runNonce).toMatch(/^force-[a-f0-9]{16}$/)
+    expect(concurrent.advisoryCalls[1]?.runNonce).toMatch(/^force-[a-f0-9]{16}$/)
+    expect(advisoryCalls[1]?.runNonce).not.toBe(concurrent.advisoryCalls[1]?.runNonce)
+
+    // Build an MSBG v1 buffer with 600 points on a sphere of radius 5 mm (diameter 10 mm; bbox diagonal would be 17.32 mm)
+    const sphereVertexCount = 600
+    const sphereBuf = new ArrayBuffer(24 + sphereVertexCount * 12)
+    const sdv = new DataView(sphereBuf)
+    sdv.setUint8(0, 0x4d); sdv.setUint8(1, 0x53); sdv.setUint8(2, 0x42); sdv.setUint8(3, 0x47)
+    sdv.setUint32(4, 1, true)
+    sdv.setUint32(8, sphereVertexCount, true)
+    sdv.setUint32(12, 0, true)
+    sdv.setUint32(16, 3, true)
+    sdv.setUint32(20, 0, true)
+    const golden = Math.PI * (3 - Math.sqrt(5))
+    for (let i = 0; i < sphereVertexCount; i += 1) {
+      const y = 1 - (i / (sphereVertexCount - 1)) * 2
+      const r = Math.sqrt(Math.max(0, 1 - y * y))
+      const theta = golden * i
+      const off = 24 + i * 12
+      sdv.setFloat32(off, 5 * r * Math.cos(theta), true)
+      sdv.setFloat32(off + 4, 5 * y, true)
+      sdv.setFloat32(off + 8, 5 * r * Math.sin(theta), true)
+    }
+    const measuredDiameter = computeMsbgMaxDiameterMm(new Uint8Array(sphereBuf))
+    expect(measuredDiameter).not.toBeNull()
+    expect(measuredDiameter!).toBeGreaterThan(9.9)
+    expect(measuredDiameter!).toBeLessThan(10.05)
+    expect(computeMsbgMaxDiameterMm(new Uint8Array([1, 2, 3, 4]))).toBeNull()
   })
 
   it('rejects non-CT studies (chest-radiograph) with 409 and rejects CT bridge when Python worker is missing', async () => {

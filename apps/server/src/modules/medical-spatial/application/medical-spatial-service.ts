@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -245,7 +245,6 @@ export class MedicalSpatialService implements MedicalSpatialPort {
     readonly optionsKey: string
     readonly promise: Promise<CachedClinicalAdvisory>
   }>()
-  #advisoryRunSeq = 0
   readonly #researchHandoffCache = new Map<string, CachedResearchHandoff>()
   readonly #inFlightResearchHandoffs = new Map<string, Promise<CachedResearchHandoff>>()
   #closed = false
@@ -1249,7 +1248,9 @@ export class MedicalSpatialService implements MedicalSpatialPort {
         .digest('hex')
         .slice(0, 32)
       const clinicalWorkspaceDir = join(this.#config.workspaceDir, 'clinical-studies', clinicalCacheKey)
-      const runNonce = force ? `force-${++this.#advisoryRunSeq}` : 'initial'
+      // Use a globally unique nonce for `force: true` so re-running after a ClinMesh server restart
+      // never collides with an earlier `force-*` idempotency key persisted in the advisory workspace's core.sqlite.
+      const runNonce = force ? `force-${randomUUID().replaceAll('-', '').slice(0, 16)}` : 'initial'
 
       const runEntry: { readonly optionsKey: string; promise: Promise<CachedClinicalAdvisory> } = {
         optionsKey,

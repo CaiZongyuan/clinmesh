@@ -25,6 +25,7 @@ export {
 export {
   SanitizedDiagnosticRingBuffer,
   buildMedicalSpatialWorkerEnv,
+  computeMsbgMaxDiameterMm,
   createDefaultMedicalSpatialRuntimeFactory,
   diagnoseMedicalSpatialRuntime,
   importCtDicomFilesToCore,

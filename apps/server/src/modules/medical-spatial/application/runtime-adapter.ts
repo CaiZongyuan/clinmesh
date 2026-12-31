@@ -1266,6 +1266,107 @@ const coreReconstructResultSchema = z.object({
   binaryGeometryAssetRef: z.object({ assetId: z.string().min(1) }).passthrough().nullable().optional(),
 }).passthrough()
 
+const MSBG_DIAMETER_DIRECTIONS: ReadonlyArray<readonly [number, number, number]> = (() => {
+  const dirs: Array<readonly [number, number, number]> = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ]
+  const samples = 64
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5))
+  for (let i = 0; i < samples; i += 1) {
+    // Upper hemisphere Fibonacci lattice; tracking both min & max projections covers the full sphere.
+    const z = (i + 0.5) / samples
+    const r = Math.sqrt(Math.max(0, 1 - z * z))
+    const theta = goldenAngle * i
+    dirs.push([r * Math.cos(theta), r * Math.sin(theta), z])
+  }
+  return dirs
+})()
+
+/**
+ * Computes the actual 3D Feret maximum diameter (mm) directly from MSBG v1 patient-LPS surface vertices
+ * using directional extremal support points (never overestimating with an axis-aligned bounding-box diagonal).
+ */
+export function computeMsbgMaxDiameterMm(bytes: Uint8Array): number | null {
+  if (bytes.byteLength < 24) return null
+  if (bytes[0] !== 0x4d || bytes[1] !== 0x53 || bytes[2] !== 0x42 || bytes[3] !== 0x47) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (view.getUint32(4, true) !== 1) return null
+  const vertexCount = view.getUint32(8, true)
+  if (vertexCount < 2) return null
+  const vertexByteLength = vertexCount * 12
+  if (bytes.byteLength < 24 + vertexByteLength) return null
+
+  const getCoord = (vertexIndex: number): readonly [number, number, number] => {
+    const off = 24 + vertexIndex * 12
+    return [
+      view.getFloat32(off, true),
+      view.getFloat32(off + 4, true),
+      view.getFloat32(off + 8, true),
+    ]
+  }
+
+  let candidateIndices: number[]
+  if (vertexCount <= 256) {
+    candidateIndices = Array.from({ length: vertexCount }, (_, idx) => idx)
+  } else {
+    const dirCount = MSBG_DIAMETER_DIRECTIONS.length
+    const minVal = new Float64Array(dirCount).fill(Number.POSITIVE_INFINITY)
+    const maxVal = new Float64Array(dirCount).fill(Number.NEGATIVE_INFINITY)
+    const minIdx = new Int32Array(dirCount).fill(-1)
+    const maxIdx = new Int32Array(dirCount).fill(-1)
+
+    for (let i = 0; i < vertexCount; i += 1) {
+      const off = 24 + i * 12
+      const x = view.getFloat32(off, true)
+      const y = view.getFloat32(off + 4, true)
+      const z = view.getFloat32(off + 8, true)
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+      for (let d = 0; d < dirCount; d += 1) {
+        const [dx, dy, dz] = MSBG_DIAMETER_DIRECTIONS[d]!
+        const proj = x * dx + y * dy + z * dz
+        if (proj < minVal[d]!) {
+          minVal[d] = proj
+          minIdx[d] = i
+        }
+        if (proj > maxVal[d]!) {
+          maxVal[d] = proj
+          maxIdx[d] = i
+        }
+      }
+    }
+
+    const unique = new Set<number>()
+    for (let d = 0; d < dirCount; d += 1) {
+      if (minIdx[d]! >= 0) unique.add(minIdx[d]!)
+      if (maxIdx[d]! >= 0) unique.add(maxIdx[d]!)
+    }
+    candidateIndices = [...unique]
+  }
+
+  if (candidateIndices.length < 2) return null
+  const coords = candidateIndices
+    .map(idx => getCoord(idx))
+    .filter(([x, y, z]) => Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))
+  if (coords.length < 2) return null
+
+  let maxSq = 0
+  for (let i = 0; i < coords.length; i += 1) {
+    const [ax, ay, az] = coords[i]!
+    for (let j = i + 1; j < coords.length; j += 1) {
+      const [bx, by, bz] = coords[j]!
+      const dx = ax - bx
+      const dy = ay - by
+      const dz = az - bz
+      const sq = dx * dx + dy * dy + dz * dz
+      if (sq > maxSq) maxSq = sq
+    }
+  }
+  const diameter = Math.sqrt(maxSq)
+  return Number.isFinite(diameter) && diameter > 0 ? diameter : null
+}
+
 function parsePinnedVolumeRef(ref: string): { readonly id: string; readonly revision: number } {
   const at = ref.lastIndexOf('@')
   if (at <= 0) {
@@ -1388,9 +1489,28 @@ export async function runClinicalAiAdvisoryInCore(
         continue
       }
       const bounds = recon.data.boundsLPS ?? null
-      const maxDiameterMm = bounds !== null
-        ? Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4])
-        : null
+      let maxDiameterMm: number | null = null
+      try {
+        const assetQuery = new URLSearchParams({
+          workspaceId: input.workspaceId,
+          projectId: input.projectId,
+        })
+        const assetResp = await fetch(
+          `${input.origin}/v1/assets/${encodeURIComponent(recon.data.binaryGeometryAssetRef.assetId)}?${assetQuery.toString()}`,
+          {
+            method: 'GET',
+            headers: {
+              Origin: input.origin,
+              'X-MS-Session': input.sessionToken,
+            },
+          },
+        )
+        if (assetResp.ok) {
+          maxDiameterMm = computeMsbgMaxDiameterMm(new Uint8Array(await assetResp.arrayBuffer()))
+        }
+      } catch {
+        maxDiameterMm = null
+      }
       surfaces.push(medicalSpatialClinicalAiAdvisorySurfaceSchema.parse({
         segmentId: recon.data.segmentId ?? seg.segmentId,
         label: recon.data.label ?? seg.label ?? seg.segmentId,
@@ -1399,7 +1519,7 @@ export async function runClinicalAiAdvisoryInCore(
         triangleCount: recon.data.triangleCount ?? 0,
         surfaceAreaMm2: recon.data.surfaceAreaMm2 ?? 0,
         volumeMl: recon.data.sourceMaskVolumeMl ?? 0,
-        maxDiameterMm: maxDiameterMm !== null && Number.isFinite(maxDiameterMm) ? maxDiameterMm : null,
+        maxDiameterMm,
         boundsLPS: bounds,
       }))
     } catch (error) {
